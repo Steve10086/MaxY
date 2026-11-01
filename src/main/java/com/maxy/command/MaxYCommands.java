@@ -57,7 +57,9 @@ public final class MaxYCommands {
                 .compareTo(second.getLevel().dimension().location().toString()));
         for (SectionRuntime runtime : runtimes) {
             String dimension = runtime.getLevel().dimension().location().toString();
-            source.sendSuccess(() -> Component.literal(dimension + " " + describe(runtime.snapshot())), false);
+            SectionRuntime.SectionStats stats = runtime.snapshot();
+            SectionRuntime.LoadProof proof = runtime.getLoadProof();
+            source.sendSuccess(() -> Component.literal(dimension + " " + describe(stats, proof)), false);
         }
 
         return 1;
@@ -171,9 +173,12 @@ public final class MaxYCommands {
         return 1;
     }
 
-    private static String describe(SectionRuntime.SectionStats stats) {
+    private static String describe(SectionRuntime.SectionStats stats, SectionRuntime.LoadProof proof) {
         return "columns=" + stats.columns()
                 + " compatColumns=" + stats.compatColumns()
+                + " maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
+                + " columnsAtCapacity=" + proof.columnsAtCapacity()
+                + " guardHits=" + proof.columnGuardHits()
                 + " active=" + stats.activeSections()
                 + " holders=" + stats.holders()
                 + " visible=" + stats.visibleHolders()

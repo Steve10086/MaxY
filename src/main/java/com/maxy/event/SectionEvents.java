@@ -165,7 +165,7 @@ public final class SectionEvents {
         if (event.getEntity() instanceof ServerPlayer player) {
             SectionRuntime runtime = SectionRuntime.get(player.serverLevel());
             if (runtime != null) {
-                runtime.updateView(player.getUUID(), SectionPos.asLong(player.blockPosition()));
+                runtime.updateView(player, SectionPos.asLong(player.blockPosition()));
             }
         }
     }

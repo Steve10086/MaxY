@@ -38,14 +38,6 @@ public class Config {
             .comment("Whether MaxY drives section-level load/generate/save lifecycles.")
             .define("sectionLifecycleEnabled", true);
 
-    public static final ModConfigSpec.IntValue SECTION_ACTIVATION_RADIUS_XZ = BUILDER
-            .comment("Horizontal radius in sections used to activate section lifecycles around a player.")
-            .defineInRange("sectionActivationRadiusXz", 4, 1, 32);
-
-    public static final ModConfigSpec.IntValue SECTION_ACTIVATION_RADIUS_Y = BUILDER
-            .comment("Vertical radius in sections used to activate section lifecycles around a player.")
-            .defineInRange("sectionActivationRadiusY", 4, 1, 32);
-
     public static final ModConfigSpec.IntValue SECTION_TICK_BUDGET_MS = BUILDER
             .comment("Per-tick time budget in milliseconds for section lifecycle work.")
             .defineInRange("sectionTickBudgetMs", 5, 1, 50);

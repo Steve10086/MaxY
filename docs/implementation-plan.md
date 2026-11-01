@@ -34,7 +34,7 @@
 - `com.maxy.section.SectionLevel`
 - `com.maxy.section.SectionPosKey`
 - `com.maxy.section.SectionResult`
-- `com.maxy.Config`：加入 section 生命周期、激活半径、调试开关；保留原模板配置或明确删除模板项
+- `com.maxy.Config`：加入 section 生命周期、调试开关；激活范围直接跟随游戏 chunk 加载范围（view distance），不提供自定义半径；保留原模板配置或明确删除模板项
 - `src/test/java/com/maxy/section/*Test.java`
 
 验收：

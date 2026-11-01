@@ -1,6 +1,8 @@
 package com.maxy.selftest;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import com.maxy.Config;
@@ -74,6 +76,7 @@ public final class MaxYSelfTest {
     private final long dormantSectionPos;
     private final int forcedChunkX;
     private final int forcedChunkZ;
+    private final List<UUID> loadProofViewIds = new ArrayList<>();
     private LevelChunk chunk;
     private UUID zombieId;
     private boolean ticketAdded;
@@ -248,6 +251,7 @@ public final class MaxYSelfTest {
                 case TELEPORT_UP_2 -> teleportUp();
                 case ACTIVE_CHECK_2 -> activeCheck(true);
                 case COMPAT_CHECK -> compatCheck();
+                case LOAD_PROOF -> loadProof();
                 case FORCED_START -> forcedStart();
                 case FORCED_CHECK -> forcedCheck();
                 case FORCED_RELEASE -> forcedRelease();
@@ -544,6 +548,45 @@ public final class MaxYSelfTest {
                 "active section was damaged by compat exit");
     }
 
+    private void loadProof() {
+        this.loadProofViewIds.clear();
+        for (int sectionY = this.level.getMinSection(); sectionY < this.level.getMaxSection(); sectionY++) {
+            UUID viewId = UUID.randomUUID();
+            this.loadProofViewIds.add(viewId);
+            this.runtime.updateView(
+                    viewId,
+                    SectionPos.asLong(this.chunkPos.x, sectionY, this.chunkPos.z));
+        }
+
+        this.runtime.tick();
+        SectionRuntime.LoadProof proof = this.runtime.getLoadProof();
+        MaxYMod.LOGGER.info(
+                "MaxY selftest load proof: sectionsCount={} maxPerColumn={} columnsAtCapacity={} "
+                        + "guardHits={} compatColumns={} activeColumns={}",
+                proof.sectionsCount(),
+                proof.maxActiveSectionsPerColumn(),
+                proof.columnsAtCapacity(),
+                proof.columnGuardHits(),
+                proof.compatColumns(),
+                proof.activeColumns());
+        check(proof.maxActiveSectionsPerColumn() < proof.sectionsCount(),
+                "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
+                        + " columnsAtCapacity=" + proof.columnsAtCapacity()
+                        + " guardHits=" + proof.columnGuardHits()
+                        + " compatColumns=" + proof.compatColumns(),
+                "load proof failed: maxPerColumn=" + proof.maxActiveSectionsPerColumn()
+                        + "/" + proof.sectionsCount()
+                        + " columnsAtCapacity=" + proof.columnsAtCapacity()
+                        + " guardHits=" + proof.columnGuardHits()
+                        + " compatColumns=" + proof.compatColumns());
+
+        for (UUID viewId : this.loadProofViewIds) {
+            this.runtime.removeView(viewId);
+        }
+        this.loadProofViewIds.clear();
+        this.runtime.tick();
+    }
+
     private void forcedStart() {
         this.forcedViewsBefore = this.runtime.snapshot().forcedViews();
         if (!this.level.setChunkForced(this.forcedChunkX, this.forcedChunkZ, true)) {
@@ -602,6 +645,11 @@ public final class MaxYSelfTest {
                 this.level.setChunkForced(this.forcedChunkX, this.forcedChunkZ, false);
                 this.forcedTestActive = false;
             }
+
+            for (UUID viewId : this.loadProofViewIds) {
+                this.runtime.removeView(viewId);
+            }
+            this.loadProofViewIds.clear();
 
             this.runtime.materializeSection(this.platformSectionPos);
             this.runtime.materializeSection(this.dormantSectionPos);
@@ -889,8 +937,9 @@ public final class MaxYSelfTest {
     }
 
     private static int computeDormantY(ServerLevel level) {
-        int radiusY = Config.SECTION_ACTIVATION_RADIUS_Y.get();
-        int gap = Math.max(MIN_DORMANT_GAP, (radiusY + 2) * SectionPos.SECTION_SIZE);
+        int horizontalRadius = Math.max(0, level.getServer().getPlayerList().getViewDistance());
+        int verticalRadius = Math.min(horizontalRadius, SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
+        int gap = Math.max(MIN_DORMANT_GAP, (verticalRadius + 2) * SectionPos.SECTION_SIZE);
         return Math.max(level.getMinBuildHeight() + 16, PLATFORM_Y - gap);
     }
 
@@ -915,6 +964,7 @@ public final class MaxYSelfTest {
         TELEPORT_UP_2(10),
         ACTIVE_CHECK_2(20),
         COMPAT_CHECK(10),
+        LOAD_PROOF(15),
         FORCED_START(10),
         FORCED_CHECK(15),
         FORCED_RELEASE(15),

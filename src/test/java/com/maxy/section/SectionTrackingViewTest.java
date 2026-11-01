@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -155,6 +157,23 @@ class SectionTrackingViewTest {
         assertEquals(bruteForceDifference(oldView, newView, false), removed);
         assertFalse(added.isEmpty());
         assertFalse(removed.isEmpty());
+    }
+
+    @Test
+    void differenceRemovesOldPositionsBeforeAddingNewOnes() {
+        SectionTrackingView oldView = SectionTrackingView.of(key(0, -8, 0), 0, 1);
+        SectionTrackingView newView = SectionTrackingView.of(key(0, 8, 0), 0, 1);
+        List<String> events = new ArrayList<>();
+
+        newView.difference(oldView, pos -> events.add("add"), pos -> events.add("remove"));
+
+        assertEquals(oldView.size() + newView.size(), events.size());
+        for (int index = 0; index < oldView.size(); index++) {
+            assertEquals("remove", events.get(index));
+        }
+        for (int index = (int) oldView.size(); index < events.size(); index++) {
+            assertEquals("add", events.get(index));
+        }
     }
 
     @Test

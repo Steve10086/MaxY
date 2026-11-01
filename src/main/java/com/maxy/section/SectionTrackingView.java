@@ -39,6 +39,29 @@ public final class SectionTrackingView {
             return;
         }
 
+        if (oldView != null) {
+            int oldCenterX = SectionPosKey.x(oldView.center);
+            int oldCenterY = SectionPosKey.y(oldView.center);
+            int oldCenterZ = SectionPosKey.z(oldView.center);
+            int oldMinX = oldCenterX - oldView.radiusXZ;
+            int oldMaxX = oldCenterX + oldView.radiusXZ;
+            int oldMinY = oldCenterY - oldView.radiusY;
+            int oldMaxY = oldCenterY + oldView.radiusY;
+            int oldMinZ = oldCenterZ - oldView.radiusXZ;
+            int oldMaxZ = oldCenterZ + oldView.radiusXZ;
+
+            for (int x = oldMinX; x <= oldMaxX; x++) {
+                for (int y = oldMinY; y <= oldMaxY; y++) {
+                    for (int z = oldMinZ; z <= oldMaxZ; z++) {
+                        long pos = SectionPosKey.asLong(x, y, z);
+                        if (!this.contains(pos)) {
+                            removed.accept(pos);
+                        }
+                    }
+                }
+            }
+        }
+
         int centerX = SectionPosKey.x(this.center);
         int centerY = SectionPosKey.y(this.center);
         int centerZ = SectionPosKey.z(this.center);
@@ -55,31 +78,6 @@ public final class SectionTrackingView {
                     long pos = SectionPosKey.asLong(x, y, z);
                     if (oldView == null || !oldView.contains(pos)) {
                         added.accept(pos);
-                    }
-                }
-            }
-        }
-
-        if (oldView == null) {
-            return;
-        }
-
-        int oldCenterX = SectionPosKey.x(oldView.center);
-        int oldCenterY = SectionPosKey.y(oldView.center);
-        int oldCenterZ = SectionPosKey.z(oldView.center);
-        int oldMinX = oldCenterX - oldView.radiusXZ;
-        int oldMaxX = oldCenterX + oldView.radiusXZ;
-        int oldMinY = oldCenterY - oldView.radiusY;
-        int oldMaxY = oldCenterY + oldView.radiusY;
-        int oldMinZ = oldCenterZ - oldView.radiusXZ;
-        int oldMaxZ = oldCenterZ + oldView.radiusXZ;
-
-        for (int x = oldMinX; x <= oldMaxX; x++) {
-            for (int y = oldMinY; y <= oldMaxY; y++) {
-                for (int z = oldMinZ; z <= oldMaxZ; z++) {
-                    long pos = SectionPosKey.asLong(x, y, z);
-                    if (!this.contains(pos)) {
-                        removed.accept(pos);
                     }
                 }
             }

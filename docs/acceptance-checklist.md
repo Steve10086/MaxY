@@ -12,6 +12,7 @@
 ```
 
 该命令需要 2 级权限；单人世界开启作弊即可，服务器请让管理员给你权限。
+section 加载范围直接跟随游戏设置中的 chunk 加载范围（服务端 view distance / 玩家视距），MaxY 没有自定义激活半径，也不需要为范围改任何配置。
 然后看聊天栏，等待约 10-15 秒（自测按服务器 tick 推进，约 200 游戏刻）。测试期间人物会被固定在测试区，**请不要移动、跳跃或传送**。
 
 - 自测会在 `maxy:maxy_tall` 的一个远处测试区临时放置石头、箱子、熔炉、火把和一只僵尸，结束后自动清理。
@@ -24,6 +25,7 @@ MaxY selftest: X passed, 0 failed
 ```
 
 - 看到 `0 failed` 即表示这一项通过。
+- 自测会输出一条 `load proof: maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
 
@@ -71,6 +73,7 @@ MaxY selftest: X passed, 0 failed
 ## 5. 可选检查
 
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
+- `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
 
 ## 6. 验收结论
 
@@ -84,10 +87,10 @@ P3/P4 不属于本次玩家验收范围：
 
 - 地形生成仍由原版区块生成器完成，还没有 section 级独立生成。
 - 已实现最小的 section 方块/方块实体更新包，但还没有 `ClientSectionCache`、垂直渲染窗口、实体 section 同步和光照 section 同步；初始区块包仍是整列结构。
-- 休眠数据目前是内存态，依赖区块卸载/保存前的恢复路径，没有独立 section 存档格式。
+- 休眠数据目前是内存态，依赖区块卸载/保存前的恢复路径，没有独立 section 存档格式；保存/兼容模式可能短暂物化整列数据，但不计入 active section 范围，active 数仍受 `< sectionsCount` 硬上限保护。
 - 计划刻、流体刻、光照仍是区块级数据，只按 section 做入口门控。
 - 兼容模式（`getSections()`）会让该列放弃高度解耦，属于已知取舍。
-- 强制加载区块会按整列激活，高度越高成本越高。
+- 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护。
 - 自由相机只移动相机，不改变服务端加载范围；要看区块装卸请移动玩家。
 
 以上边界即使出现现象，也不影响 P0-P2 验收。
