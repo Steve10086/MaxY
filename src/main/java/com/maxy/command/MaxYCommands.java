@@ -3,12 +3,14 @@ package com.maxy.command;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -16,7 +18,9 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 public final class MaxYCommands {
     private static final int MAX_DUMP_ENTRIES = 100;
@@ -34,6 +38,7 @@ public final class MaxYCommands {
                 .then(Commands.literal("sections")
                         .then(Commands.literal("status").executes(MaxYCommands::status))
                         .then(Commands.literal("dump").executes(MaxYCommands::dump))
+                        .then(Commands.literal("compat").executes(MaxYCommands::compat))
                         .then(Commands.literal("verify").executes(MaxYCommands::verify)))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim)));
     }
@@ -79,6 +84,33 @@ public final class MaxYCommands {
         }
 
         return 1;
+    }
+
+    private static int compat(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+
+        if (!Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
+            source.sendFailure(Component.literal("MaxY: getSections compatibility mode is disabled."));
+            return 0;
+        }
+
+        BlockPos blockPos = BlockPos.containing(source.getPosition());
+        ChunkPos chunkPos = new ChunkPos(
+                SectionPos.blockToSectionCoord(blockPos.getX()),
+                SectionPos.blockToSectionCoord(blockPos.getZ()));
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        runtime.enterCompatMode(chunk);
+
+        boolean compat = runtime.isCompatColumn(chunkPos.toLong());
+        source.sendSuccess(() -> Component.literal("MaxY: chunk " + chunkPos.x + "," + chunkPos.z
+                + " compat=" + compat + " sections=" + chunk.getSectionsCount()), false);
+        return compat ? 1 : 0;
     }
 
     private static int verify(CommandContext<CommandSourceStack> context) {
@@ -129,6 +161,7 @@ public final class MaxYCommands {
 
     private static String describe(SectionRuntime.SectionStats stats) {
         return "columns=" + stats.columns()
+                + " compatColumns=" + stats.compatColumns()
                 + " active=" + stats.activeSections()
                 + " holders=" + stats.holders()
                 + " visible=" + stats.visibleHolders()
@@ -136,6 +169,7 @@ public final class MaxYCommands {
                 + " store=" + stats.storeSections()
                 + " storeChunks=" + stats.storeChunks()
                 + " players=" + stats.players()
+                + " forcedViews=" + stats.forcedViews()
                 + " tickets=" + stats.tickets()
                 + " tick=" + stats.tickCount()
                 + " lastTick=" + String.format("%.3f", stats.lastTickNanos() / 1_000_000.0D) + "ms"

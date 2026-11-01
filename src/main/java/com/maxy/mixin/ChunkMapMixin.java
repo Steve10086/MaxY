@@ -1,5 +1,7 @@
 package com.maxy.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
 
@@ -11,9 +13,6 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ChunkMap.class)
 public abstract class ChunkMapMixin {
@@ -21,8 +20,18 @@ public abstract class ChunkMapMixin {
     @Final
     ServerLevel level;
 
-    @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"))
-    private void maxy$restoreSectionsBeforeSave(ChunkAccess chunk, CallbackInfoReturnable<Boolean> cir) {
+    @WrapMethod(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z")
+    private boolean maxy$saveWithInternalSectionsAccess(ChunkAccess chunk, Operation<Boolean> original) {
+        SectionRuntime.beginInternalSectionsAccess();
+        try {
+            this.maxy$restoreSectionsBeforeSave(chunk);
+            return original.call(chunk);
+        } finally {
+            SectionRuntime.endInternalSectionsAccess();
+        }
+    }
+
+    private void maxy$restoreSectionsBeforeSave(ChunkAccess chunk) {
         if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
             return;
         }

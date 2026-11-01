@@ -20,6 +20,8 @@ import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStore;
 
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.shorts.ShortList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -29,6 +31,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -41,15 +44,19 @@ public final class SectionRuntime {
     private static final Map<ResourceKey<Level>, SectionRuntime> RUNTIMES = new HashMap<>();
     private static final int ACTIVE_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
+    private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
+    private static final ThreadLocal<Integer> INTERNAL_SECTIONS_ACCESS_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private final ServerLevel level;
     private SectionDistanceManager distanceManager;
     private SectionMap sectionMap;
     private final SectionStore store;
-    private final Map<UUID, SectionTrackingView> playerViews;
+    private final Map<UUID, SectionTrackingView> views;
+    private final Map<Long, UUID> forcedViewIds;
     private final Map<Long, ColumnFacade> columns;
     private final Map<Long, Integer> activeCounts;
     private final Map<Long, LinkedHashSet<Long>> activeByChunk;
+    private final Set<Long> compatColumns;
     private final Set<Long> pendingUnloadPositions;
     private final Set<Long> chunksNeedingReextraction;
     private final Set<Long> chunksNeedingEntityExtraction;
@@ -64,10 +71,12 @@ public final class SectionRuntime {
         this.distanceManager = new SectionDistanceManager();
         this.sectionMap = new SectionMap();
         this.store = new SectionStore();
-        this.playerViews = new HashMap<>();
+        this.views = new HashMap<>();
+        this.forcedViewIds = new HashMap<>();
         this.columns = new HashMap<>();
         this.activeCounts = new HashMap<>();
         this.activeByChunk = new HashMap<>();
+        this.compatColumns = new HashSet<>();
         this.pendingUnloadPositions = new HashSet<>();
         this.chunksNeedingReextraction = new HashSet<>();
         this.chunksNeedingEntityExtraction = new HashSet<>();
@@ -111,6 +120,23 @@ public final class SectionRuntime {
         }
     }
 
+    public static void beginInternalSectionsAccess() {
+        INTERNAL_SECTIONS_ACCESS_DEPTH.set(INTERNAL_SECTIONS_ACCESS_DEPTH.get() + 1);
+    }
+
+    public static void endInternalSectionsAccess() {
+        int depth = INTERNAL_SECTIONS_ACCESS_DEPTH.get() - 1;
+        if (depth <= 0) {
+            INTERNAL_SECTIONS_ACCESS_DEPTH.remove();
+        } else {
+            INTERNAL_SECTIONS_ACCESS_DEPTH.set(depth);
+        }
+    }
+
+    public static boolean isInternalSectionsAccess() {
+        return INTERNAL_SECTIONS_ACCESS_DEPTH.get() > 0;
+    }
+
     public ServerLevel getLevel() {
         return this.level;
     }
@@ -120,21 +146,32 @@ public final class SectionRuntime {
             return;
         }
 
-        SectionTrackingView newView = SectionTrackingView.of(
-                centerSectionPos,
+        int minSection = this.level.getMinSection();
+        int maxSection = this.level.getMaxSection();
+        int sectionY = Math.max(minSection, Math.min(maxSection - 1, SectionPosKey.y(centerSectionPos)));
+        long clampedCenter = SectionPosKey.asLong(
+                SectionPosKey.x(centerSectionPos),
+                sectionY,
+                SectionPosKey.z(centerSectionPos));
+
+        this.updateView(playerId, SectionTrackingView.of(
+                clampedCenter,
                 Config.SECTION_ACTIVATION_RADIUS_XZ.get(),
-                Config.SECTION_ACTIVATION_RADIUS_Y.get());
-        SectionTrackingView oldView = this.playerViews.get(playerId);
+                Config.SECTION_ACTIVATION_RADIUS_Y.get()));
+    }
+
+    private void updateView(UUID viewId, SectionTrackingView newView) {
+        SectionTrackingView oldView = this.views.get(viewId);
         if (newView.equals(oldView)) {
             return;
         }
 
         newView.difference(oldView, this::addActive, this::removeActive);
-        this.playerViews.put(playerId, newView);
+        this.views.put(viewId, newView);
     }
 
-    public void removeView(UUID playerId) {
-        SectionTrackingView view = this.playerViews.remove(playerId);
+    public void removeView(UUID viewId) {
+        SectionTrackingView view = this.views.remove(viewId);
         if (view == null) {
             return;
         }
@@ -151,6 +188,8 @@ public final class SectionRuntime {
         long startNanos = System.nanoTime();
         int budgetMs = Config.SECTION_TICK_BUDGET_MS.get();
         long budgetNanos = Math.max(1, budgetMs) * 1_000_000L;
+
+        this.syncForcedViews();
 
         for (ServerPlayer player : this.level.players()) {
             this.updateView(player.getUUID(), SectionPos.asLong(player.blockPosition()));
@@ -198,6 +237,50 @@ public final class SectionRuntime {
         this.lastTickNanos = System.nanoTime() - startNanos;
     }
 
+    private void syncForcedViews() {
+        LongSet forcedChunks = this.level.getForcedChunks();
+
+        LongIterator forcedIterator = forcedChunks.longIterator();
+        while (forcedIterator.hasNext()) {
+            long chunkKey = forcedIterator.nextLong();
+            if (this.forcedViewIds.containsKey(chunkKey)) {
+                continue;
+            }
+
+            UUID viewId = this.createForcedViewId(chunkKey);
+            this.forcedViewIds.put(chunkKey, viewId);
+            this.updateView(viewId, this.createForcedView(chunkKey));
+        }
+
+        Iterator<Map.Entry<Long, UUID>> viewIterator = this.forcedViewIds.entrySet().iterator();
+        while (viewIterator.hasNext()) {
+            Map.Entry<Long, UUID> entry = viewIterator.next();
+            if (!forcedChunks.contains(entry.getKey().longValue())) {
+                this.removeView(entry.getValue());
+                viewIterator.remove();
+            }
+        }
+    }
+
+    private SectionTrackingView createForcedView(long chunkKey) {
+        int chunkX = ChunkPos.getX(chunkKey);
+        int chunkZ = ChunkPos.getZ(chunkKey);
+        int minSection = this.level.getMinSection();
+        int maxSection = this.level.getMaxSection();
+        int midSection = (minSection + maxSection - 1) / 2;
+        int radiusY = Math.max(midSection - minSection, maxSection - 1 - midSection);
+        return SectionTrackingView.of(SectionPos.asLong(chunkX, midSection, chunkZ), 0, radiusY);
+    }
+
+    private UUID createForcedViewId(long chunkKey) {
+        long mostSignificantBits = FORCED_VIEW_UUID_NAMESPACE;
+        UUID viewId = new UUID(mostSignificantBits, chunkKey);
+        while (this.views.containsKey(viewId)) {
+            viewId = new UUID(++mostSignificantBits, chunkKey);
+        }
+        return viewId;
+    }
+
     public void onChunkLoad(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
         this.columns.put(chunkKey, new ColumnFacade(chunk));
@@ -225,6 +308,7 @@ public final class SectionRuntime {
 
     public void onChunkUnload(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
+        this.compatColumns.remove(chunkKey);
         this.restoreAllSections(chunk);
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
@@ -242,6 +326,33 @@ public final class SectionRuntime {
             this.store.remove(pos);
         }
         this.columns.remove(chunkKey);
+    }
+
+    public boolean isCompatColumn(long chunkKey) {
+        return this.compatColumns.contains(chunkKey);
+    }
+
+    public void enterCompatMode(LevelChunk chunk) {
+        if (!Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
+            return;
+        }
+
+        long chunkKey = chunk.getPos().toLong();
+        if (!this.columns.containsKey(chunkKey) || !this.compatColumns.add(chunkKey)) {
+            return;
+        }
+
+        int chunkX = chunk.getPos().x;
+        int chunkZ = chunk.getPos().z;
+        int sectionCount = chunk.getSectionsCount();
+        for (int index = 0; index < sectionCount; index++) {
+            int sectionY = chunk.getSectionYFromSectionIndex(index);
+            this.materializeSection(SectionPos.asLong(chunkX, sectionY, chunkZ));
+        }
+    }
+
+    public boolean exitCompatMode(long chunkKey) {
+        return this.compatColumns.remove(chunkKey);
     }
 
     public void materializeSection(long pos) {
@@ -271,6 +382,9 @@ public final class SectionRuntime {
             LevelChunkSection section;
             if (data != null && data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
                 section = vanillaAccess.getSection();
+                if (current != null && current != section && !current.hasOnlyAir()) {
+                    mergeSections(section, current);
+                }
             } else if (current != null && (data == null || !current.hasOnlyAir())) {
                 section = current;
             } else {
@@ -301,6 +415,10 @@ public final class SectionRuntime {
     }
 
     public void dematerializeSection(long pos) {
+        if (this.compatColumns.contains(SectionPosKey.chunkKey(pos))) {
+            return;
+        }
+
         boolean materializeBlocks = isBlockMaterializationEnabled();
         boolean materializeEntities = isEntityMaterializationEnabled();
         if (!materializeBlocks && !materializeEntities) {
@@ -362,7 +480,7 @@ public final class SectionRuntime {
         }
 
         long chunkKey = chunk.getPos().toLong();
-        if (!this.columns.containsKey(chunkKey)) {
+        if (!this.columns.containsKey(chunkKey) || this.compatColumns.contains(chunkKey)) {
             return;
         }
 
@@ -419,13 +537,15 @@ public final class SectionRuntime {
     public SectionStats snapshot() {
         return new SectionStats(
                 this.columns.size(),
+                this.compatColumns.size(),
                 this.activeCounts.size(),
                 this.sectionMap.size(),
                 this.sectionMap.visibleSize(),
                 this.sectionMap.pendingUnloadCount(),
                 this.store.size(),
                 this.store.chunkCount(),
-                this.playerViews.size(),
+                this.views.size() - this.forcedViewIds.size(),
+                this.forcedViewIds.size(),
                 this.distanceManager.size(),
                 this.tickCount,
                 this.lastTickNanos,
@@ -540,6 +660,10 @@ public final class SectionRuntime {
                 return;
             }
 
+            if (this.compatColumns.contains(chunkKey)) {
+                return;
+            }
+
             if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
                 LevelChunkSection chunkSection = column.getSection(SectionPosKey.y(pos));
                 if (chunkSection == null) {
@@ -566,7 +690,7 @@ public final class SectionRuntime {
     }
 
     public void close() {
-        for (SectionTrackingView view : List.copyOf(this.playerViews.values())) {
+        for (SectionTrackingView view : List.copyOf(this.views.values())) {
             view.difference(null, this::removeActive, pos -> {
             });
         }
@@ -583,9 +707,11 @@ public final class SectionRuntime {
             this.restoreAllSections(column.getChunk());
         }
 
-        this.playerViews.clear();
+        this.views.clear();
+        this.forcedViewIds.clear();
         this.activeCounts.clear();
         this.activeByChunk.clear();
+        this.compatColumns.clear();
         this.pendingUnloadPositions.clear();
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
@@ -601,6 +727,11 @@ public final class SectionRuntime {
     }
 
     private void addActive(long pos) {
+        int sectionY = SectionPosKey.y(pos);
+        if (sectionY < this.level.getMinSection() || sectionY >= this.level.getMaxSection()) {
+            return;
+        }
+
         this.activeCounts.merge(pos, 1, Integer::sum);
         this.activeByChunk.computeIfAbsent(SectionPosKey.chunkKey(pos), key -> new LinkedHashSet<>()).add(pos);
         this.pendingUnloadPositions.remove(pos);
@@ -717,7 +848,7 @@ public final class SectionRuntime {
 
             long chunkKey = iterator.next();
             examined++;
-            if (!this.columns.containsKey(chunkKey)) {
+            if (!this.columns.containsKey(chunkKey) || this.compatColumns.contains(chunkKey)) {
                 iterator.remove();
                 continue;
             }
@@ -834,6 +965,19 @@ public final class SectionRuntime {
         }
     }
 
+    private static void mergeSections(LevelChunkSection target, LevelChunkSection source) {
+        for (int x = 0; x < 16; x++) {
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    BlockState state = source.getBlockState(x, y, z);
+                    if (!state.isAir()) {
+                        target.setBlockState(x, y, z, state);
+                    }
+                }
+            }
+        }
+    }
+
     private LevelChunkSection createEmptySection() {
         return new LevelChunkSection(this.level.registryAccess().registryOrThrow(Registries.BIOME));
     }
@@ -857,6 +1001,7 @@ public final class SectionRuntime {
 
     public record SectionStats(
             int columns,
+            int compatColumns,
             int activeSections,
             int holders,
             int visibleHolders,
@@ -864,6 +1009,7 @@ public final class SectionRuntime {
             int storeSections,
             int storeChunks,
             int players,
+            int forcedViews,
             int tickets,
             long tickCount,
             long lastTickNanos,

@@ -10,6 +10,7 @@
     "ServerLevelMixin",
     "LevelChunkMixin",
     "ChunkAccessAccessor",
+    "ChunkAccessMixin",
     "ChunkMapMixin"
   ],
   "client": [

@@ -113,6 +113,34 @@ class SectionTrackingViewTest {
     }
 
     @Test
+    void differenceOfDistantViewsOnlyVisitsEachBoxOnce() {
+        long oldCenter = key(0, 64, 0);
+        long newCenter = key(1000, 64, 0);
+        SectionTrackingView oldView = SectionTrackingView.of(oldCenter, 2, 2);
+        SectionTrackingView newView = SectionTrackingView.of(newCenter, 2, 2);
+        Set<Long> added = new LinkedHashSet<>();
+        Set<Long> removed = new LinkedHashSet<>();
+        int[] calls = new int[2];
+
+        newView.difference(oldView, pos -> {
+            calls[0]++;
+            added.add(pos);
+        }, pos -> {
+            calls[1]++;
+            removed.add(pos);
+        });
+
+        assertEquals(oldView.size(), calls[1]);
+        assertEquals(newView.size(), calls[0]);
+        assertEquals(oldView.size() + newView.size(), calls[0] + calls[1]);
+        assertEquals(added.size(), calls[0]);
+        assertEquals(removed.size(), calls[1]);
+        assertTrue(calls[0] + calls[1] < 1000);
+        assertEquals(bruteForceDifference(oldView, newView, true), added);
+        assertEquals(bruteForceDifference(oldView, newView, false), removed);
+    }
+
+    @Test
     void differenceHandlesOverlappingNegativeViews() {
         long oldCenter = key(-2, -3, -4);
         long newCenter = key(-1, -2, -3);
