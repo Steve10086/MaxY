@@ -306,7 +306,7 @@ public final class MaxYPersistTest {
         }
 
         zombie.moveTo(CENTER_X + 0.5D, CENTER_Y + 2.0D, CENTER_Z + 0.5D, 0.0F, 0.0F);
-        zombie.setUUID(ZOMBIE_UUID);
+        zombie.setUUID(UUID.randomUUID());
         zombie.setCustomName(Component.literal(ZOMBIE_NAME));
         zombie.setCustomNameVisible(false);
         zombie.setNoAi(true);
@@ -316,6 +316,8 @@ public final class MaxYPersistTest {
         if (!level.addFreshEntity(zombie)) {
             throw new IllegalStateException("could not add the persist zombie to the level");
         }
+
+        MaxYMod.LOGGER.info("MaxY persisttest setup zombie uuid={}", zombie.getUUID());
     }
 
     private static void clearScene(ServerLevel level, LevelChunk chunk) {
@@ -374,11 +376,6 @@ public final class MaxYPersistTest {
     }
 
     private static Entity findZombie(ServerLevel level) {
-        Entity marker = level.getEntity(ZOMBIE_UUID);
-        if (marker instanceof Zombie) {
-            return marker;
-        }
-
         for (Zombie zombie : level.getEntitiesOfClass(Zombie.class, area())) {
             if (isNamedZombie(zombie)) {
                 return zombie;
