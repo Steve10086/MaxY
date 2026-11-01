@@ -1,0 +1,147 @@
+package com.maxy.section;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.CompletableFuture;
+
+import org.junit.jupiter.api.Test;
+
+class SectionHolderTest {
+    private static final long POS = SectionPosKey.asLong(3, -2, 7);
+
+    @Test
+    void initialStateIsUnloaded() {
+        SectionHolder holder = new SectionHolder(POS);
+
+        assertEquals(POS, holder.getPos());
+        assertEquals(SectionLevel.MAX_LEVEL + 1, holder.getTicketLevel());
+        assertEquals(SectionLevel.MAX_LEVEL + 1, holder.getQueueLevel());
+        assertSame(SectionStatus.EMPTY, holder.getPersistedStatus());
+        assertSame(FullSectionStatus.INACCESSIBLE, holder.getFullStatus());
+        assertEquals(0, holder.getReferenceCount());
+        assertFalse(holder.isLoaded());
+        assertNull(holder.getSectionIfPresent());
+        assertNull(holder.getFuture(SectionStatus.FULL));
+    }
+
+    @Test
+    void ticketLevelDrivesFullStatusAndLoadState() {
+        SectionHolder holder = new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL);
+
+        assertSame(FullSectionStatus.FULL, holder.getFullStatus());
+        assertTrue(holder.isLoaded());
+
+        holder.setTicketLevel(SectionLevel.BLOCK_TICKING_LEVEL);
+        assertSame(FullSectionStatus.BLOCK_TICKING, holder.getFullStatus());
+
+        holder.setTicketLevel(SectionLevel.ENTITY_TICKING_LEVEL);
+        assertSame(FullSectionStatus.ENTITY_TICKING, holder.getFullStatus());
+
+        holder.setTicketLevel(SectionLevel.MAX_LEVEL + 1);
+        assertSame(FullSectionStatus.INACCESSIBLE, holder.getFullStatus());
+        assertFalse(holder.isLoaded());
+
+        holder.setQueueLevel(SectionLevel.BLOCK_TICKING_LEVEL);
+        assertEquals(SectionLevel.BLOCK_TICKING_LEVEL, holder.getQueueLevel());
+    }
+
+    @Test
+    void persistedStatusStartsEmptyAndCanAdvance() {
+        SectionHolder holder = new SectionHolder(POS);
+
+        holder.setPersistedStatus(SectionStatus.BIOMES);
+        assertSame(SectionStatus.BIOMES, holder.getPersistedStatus());
+
+        holder.setPersistedStatus(SectionStatus.FULL);
+        assertSame(SectionStatus.FULL, holder.getPersistedStatus());
+        assertThrows(NullPointerException.class, () -> holder.setPersistedStatus(null));
+    }
+
+    @Test
+    void completedFuturesExposeTheHighestAccessibleSection() {
+        SectionHolder holder = new SectionHolder(POS);
+        TestAccess featuresAccess = new TestAccess(POS, SectionStatus.FEATURES, false);
+        TestAccess fullAccess = new TestAccess(POS, SectionStatus.FULL, false);
+        CompletableFuture<SectionResult<SectionAccess>> featuresFuture =
+                CompletableFuture.completedFuture(SectionResult.of(featuresAccess));
+        CompletableFuture<SectionResult<SectionAccess>> fullFuture =
+                CompletableFuture.completedFuture(SectionResult.of(fullAccess));
+
+        holder.setFuture(SectionStatus.FEATURES, featuresFuture);
+        assertSame(featuresFuture, holder.getFuture(SectionStatus.FEATURES));
+        assertSame(featuresAccess, holder.getSectionIfPresent());
+
+        holder.setFuture(SectionStatus.FULL, fullFuture);
+        assertSame(fullAccess, holder.getSectionIfPresent());
+
+        holder.setFuture(SectionStatus.FULL, new CompletableFuture<>());
+        assertSame(featuresAccess, holder.getSectionIfPresent());
+    }
+
+    @Test
+    void failedAndExceptionalFuturesFallBackToLowerStatuses() {
+        SectionHolder holder = new SectionHolder(POS);
+        TestAccess featuresAccess = new TestAccess(POS, SectionStatus.FEATURES, false);
+        CompletableFuture<SectionResult<SectionAccess>> featuresFuture =
+                CompletableFuture.completedFuture(SectionResult.of(featuresAccess));
+        CompletableFuture<SectionResult<SectionAccess>> failedFuture =
+                CompletableFuture.completedFuture(SectionResult.error("generation failed"));
+        CompletableFuture<SectionResult<SectionAccess>> exceptionalFuture = new CompletableFuture<>();
+
+        exceptionalFuture.completeExceptionally(new IllegalStateException("boom"));
+        holder.setFuture(SectionStatus.FEATURES, featuresFuture);
+        holder.setFuture(SectionStatus.FULL, failedFuture);
+
+        assertSame(featuresAccess, holder.getSectionIfPresent());
+
+        holder.setFuture(SectionStatus.FULL, exceptionalFuture);
+        assertSame(featuresAccess, holder.getSectionIfPresent());
+    }
+
+    @Test
+    void referencesAreCountedAndOverReleaseFails() {
+        SectionHolder holder = new SectionHolder(POS);
+
+        assertEquals(1, holder.acquireReference());
+        assertEquals(2, holder.acquireReference());
+        assertEquals(2, holder.getReferenceCount());
+        assertEquals(1, holder.releaseReference());
+        assertEquals(0, holder.releaseReference());
+        assertEquals(0, holder.getReferenceCount());
+
+        assertThrows(IllegalStateException.class, holder::releaseReference);
+        assertEquals(0, holder.getReferenceCount());
+    }
+
+    private static final class TestAccess implements SectionAccess {
+        private final long pos;
+        private final SectionStatus status;
+        private final boolean empty;
+
+        private TestAccess(long pos, SectionStatus status, boolean empty) {
+            this.pos = pos;
+            this.status = status;
+            this.empty = empty;
+        }
+
+        @Override
+        public long getPos() {
+            return this.pos;
+        }
+
+        @Override
+        public SectionStatus getStatus() {
+            return this.status;
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return this.empty;
+        }
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "itemGroup.maxy": "MaxY Tab",
+  "block.maxy.example_block": "Example Block",
+  "item.maxy.example_item": "Example Item",
+
+  "maxy.configuration.title": "MaxY Configs",
+  "maxy.configuration.section.maxy.common.toml": "MaxY Configs",
+  "maxy.configuration.section.maxy.common.toml.title": "MaxY Configs",
+  "maxy.configuration.items": "Item List",
+  "maxy.configuration.logDirtBlock": "Log Dirt Block",
+  "maxy.configuration.magicNumberIntroduction": "Magic Number Text",
+  "maxy.configuration.magicNumber": "Magic Number",
+  "maxy.configuration.debugSectionBorders": "Debug Section Borders",
+  "maxy.configuration.debugSectionHud": "Debug Section HUD"
+}

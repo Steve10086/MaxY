@@ -1,0 +1,113 @@
+package com.maxy.mixin;
+
+import com.maxy.Config;
+import com.maxy.section.SectionRuntime;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.material.Fluid;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(ServerLevel.class)
+public abstract class ServerLevelMixin {
+    @Inject(method = "isPositionTickingWithEntitiesLoaded(J)Z", at = @At("HEAD"), cancellable = true)
+    private void maxy$gateScheduledTicks(long chunkKey, CallbackInfoReturnable<Boolean> cir) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+        if (runtime == null) {
+            return;
+        }
+
+        if (!runtime.isColumnActive(chunkKey)) {
+            cir.setReturnValue(false);
+        }
+    }
+
+    @Inject(
+            method = "tickBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;)V",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void maxy$gateScheduledBlockTick(BlockPos pos, Block block, CallbackInfo ci) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+        if (runtime == null) {
+            return;
+        }
+
+        if (!runtime.isActive(SectionPos.asLong(pos))) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(
+            method = "tickFluid(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/Fluid;)V",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void maxy$gateScheduledFluidTick(BlockPos pos, Fluid fluid, CallbackInfo ci) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+        if (runtime == null) {
+            return;
+        }
+
+        if (!runtime.isActive(SectionPos.asLong(pos))) {
+            ci.cancel();
+        }
+    }
+
+    @Redirect(
+            method = "tickChunk(Lnet/minecraft/world/level/chunk/LevelChunk;I)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
+    private LevelChunkSection[] maxy$sparseRandomTickSections(LevelChunk chunk) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return chunk.getSections();
+        }
+
+        SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+        if (runtime == null) {
+            return chunk.getSections();
+        }
+
+        return runtime.getSectionsForRandomTick(chunk);
+    }
+
+    @Redirect(
+            method = "tickChunk(Lnet/minecraft/world/level/chunk/LevelChunk;I)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionYFromSectionIndex(I)I"))
+    private int maxy$sparseRandomTickSectionY(LevelChunk chunk, int index) {
+        if (Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+            if (runtime != null) {
+                int sectionY = runtime.getRandomTickSectionY(index);
+                if (sectionY != Integer.MIN_VALUE) {
+                    return sectionY;
+                }
+            }
+        }
+
+        return chunk.getMinSection() + index;
+    }
+}

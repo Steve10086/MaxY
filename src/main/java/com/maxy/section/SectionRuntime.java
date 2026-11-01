@@ -1,0 +1,686 @@
+package com.maxy.section;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+import com.maxy.Config;
+import com.maxy.MaxYMod;
+import com.maxy.mixin.ChunkAccessAccessor;
+import com.maxy.section.store.SectionData;
+import com.maxy.section.store.SectionStore;
+
+import it.unimi.dsi.fastutil.shorts.ShortList;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.entity.Visibility;
+
+public final class SectionRuntime {
+    private static final Map<ResourceKey<Level>, SectionRuntime> RUNTIMES = new HashMap<>();
+    private static final int ACTIVE_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
+
+    private final ServerLevel level;
+    private SectionDistanceManager distanceManager;
+    private SectionMap sectionMap;
+    private final SectionStore store;
+    private final Map<UUID, SectionTrackingView> playerViews;
+    private final Map<Long, ColumnFacade> columns;
+    private final Map<Long, Integer> activeCounts;
+    private final Map<Long, LinkedHashSet<Long>> activeByChunk;
+    private final Set<Long> pendingUnloadPositions;
+    private final Set<Long> chunksNeedingReextraction;
+    private final ThreadLocal<int[]> randomTickSectionYs = ThreadLocal.withInitial(() -> new int[0]);
+    private long tickCount;
+    private long lastTickNanos;
+    private long randomTickCalls;
+    private long randomTickSections;
+
+    private SectionRuntime(ServerLevel level) {
+        this.level = level;
+        this.distanceManager = new SectionDistanceManager();
+        this.sectionMap = new SectionMap();
+        this.store = new SectionStore();
+        this.playerViews = new HashMap<>();
+        this.columns = new HashMap<>();
+        this.activeCounts = new HashMap<>();
+        this.activeByChunk = new HashMap<>();
+        this.pendingUnloadPositions = new HashSet<>();
+        this.chunksNeedingReextraction = new HashSet<>();
+    }
+
+    public static SectionRuntime get(ServerLevel level) {
+        return RUNTIMES.get(level.dimension());
+    }
+
+    public static Collection<SectionRuntime> all() {
+        return List.copyOf(RUNTIMES.values());
+    }
+
+    public static void onServerStarted(MinecraftServer server) {
+        for (ServerLevel level : server.getAllLevels()) {
+            onLevelLoad(level);
+            MaxYMod.LOGGER.info(
+                    "MaxY dimension {} minBuildHeight={} height={}",
+                    level.dimension().location(),
+                    level.getMinBuildHeight(),
+                    level.getHeight());
+        }
+    }
+
+    public static void onLevelLoad(ServerLevel level) {
+        RUNTIMES.computeIfAbsent(level.dimension(), key -> new SectionRuntime(level));
+    }
+
+    public static void onLevelUnload(ServerLevel level) {
+        SectionRuntime runtime = RUNTIMES.remove(level.dimension());
+        if (runtime != null) {
+            runtime.close();
+        }
+    }
+
+    public static void onServerStopping() {
+        List<SectionRuntime> runtimes = List.copyOf(RUNTIMES.values());
+        RUNTIMES.clear();
+        for (SectionRuntime runtime : runtimes) {
+            runtime.close();
+        }
+    }
+
+    public ServerLevel getLevel() {
+        return this.level;
+    }
+
+    public void updateView(UUID playerId, long centerSectionPos) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        SectionTrackingView newView = SectionTrackingView.of(
+                centerSectionPos,
+                Config.SECTION_ACTIVATION_RADIUS_XZ.get(),
+                Config.SECTION_ACTIVATION_RADIUS_Y.get());
+        SectionTrackingView oldView = this.playerViews.get(playerId);
+        if (newView.equals(oldView)) {
+            return;
+        }
+
+        newView.difference(oldView, this::addActive, this::removeActive);
+        this.playerViews.put(playerId, newView);
+    }
+
+    public void removeView(UUID playerId) {
+        SectionTrackingView view = this.playerViews.remove(playerId);
+        if (view == null) {
+            return;
+        }
+
+        view.difference(null, this::removeActive, pos -> {
+        });
+    }
+
+    public void tick() {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        long startNanos = System.nanoTime();
+        int budgetMs = Config.SECTION_TICK_BUDGET_MS.get();
+        long budgetNanos = Math.max(1, budgetMs) * 1_000_000L;
+
+        for (ServerPlayer player : this.level.players()) {
+            this.updateView(player.getUUID(), SectionPos.asLong(player.blockPosition()));
+        }
+
+        this.distanceManager.runAllUpdates();
+        this.reextractPendingChunks(startNanos, budgetNanos);
+
+        for (Map.Entry<Long, Integer> entry : this.activeCounts.entrySet()) {
+            long pos = entry.getKey();
+            int ticketLevel = this.distanceManager.getLevel(pos);
+            SectionHolder holder = this.sectionMap.getUpdatingSection(pos);
+            if (holder == null) {
+                holder = this.sectionMap.getVisibleSection(pos);
+            }
+            if (holder == null) {
+                holder = new SectionHolder(pos, ticketLevel);
+            }
+
+            holder.setTicketLevel(ticketLevel);
+            this.sectionMap.putUpdatingSection(pos, holder);
+            this.attachAccess(holder);
+        }
+
+        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
+            long pos = holder.getPos();
+            if (!this.activeCounts.containsKey(pos)) {
+                this.sectionMap.scheduleUnload(pos, holder);
+                this.pendingUnloadPositions.add(pos);
+            }
+        }
+
+        this.sectionMap.promote();
+
+        int batchSize = budgetMs;
+        int processed;
+        do {
+            processed = this.sectionMap.processUnloads(batchSize, this::onSectionUnloaded);
+        } while (processed > 0
+                && this.sectionMap.pendingUnloadCount() > 0
+                && System.nanoTime() - startNanos < budgetNanos);
+
+        this.tickCount++;
+        this.lastTickNanos = System.nanoTime() - startNanos;
+    }
+
+    public void onChunkLoad(LevelChunk chunk) {
+        long chunkKey = chunk.getPos().toLong();
+        this.columns.put(chunkKey, new ColumnFacade(chunk));
+        if (isBlockMaterializationEnabled()) {
+            if (needsPostLoadProcessing(chunk)) {
+                this.chunksNeedingReextraction.add(chunkKey);
+            } else {
+                this.extractInactiveSections(chunk);
+            }
+        }
+
+        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
+            if (SectionPosKey.chunkKey(holder.getPos()) == chunkKey) {
+                this.attachAccess(holder);
+            }
+        }
+
+        SectionEntityBridge.refreshChunk(this.level, chunkKey, this::isActive);
+    }
+
+    public void onChunkUnload(LevelChunk chunk) {
+        long chunkKey = chunk.getPos().toLong();
+        this.restoreAllSections(chunk);
+        this.chunksNeedingReextraction.remove(chunkKey);
+
+        for (SectionData data : this.store.getByChunk(chunkKey)) {
+            long pos = data.getPos();
+            data.setAccess(null);
+            SectionHolder holder = this.sectionMap.getVisibleSection(pos);
+            if (holder == null) {
+                holder = this.sectionMap.getUpdatingSection(pos);
+            }
+            if (holder != null) {
+                holder.setFuture(SectionStatus.FULL, null);
+            }
+            this.store.remove(pos);
+        }
+        this.columns.remove(chunkKey);
+    }
+
+    public void materializeSection(long pos) {
+        if (!isBlockMaterializationEnabled()) {
+            return;
+        }
+
+        ColumnFacade column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column == null) {
+            return;
+        }
+
+        LevelChunk chunk = column.getChunk();
+        int sectionY = SectionPosKey.y(pos);
+        int index = sectionIndex(chunk, sectionY);
+        if (index < 0) {
+            return;
+        }
+
+        LevelChunkSection[] sections = sectionsOf(chunk);
+        LevelChunkSection current = sections[index];
+        SectionData data = this.store.get(pos);
+        LevelChunkSection section;
+        if (data != null && data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
+            section = vanillaAccess.getSection();
+        } else if (current != null && (data == null || !current.hasOnlyAir())) {
+            section = current;
+        } else {
+            section = createEmptySection();
+        }
+
+        if (current != section) {
+            sections[index] = section;
+        }
+
+        if (data == null) {
+            this.store.put(new SectionData(pos, SectionStatus.FULL, new VanillaSectionAccess(pos, section)));
+        } else {
+            data.setStatus(SectionStatus.FULL);
+            if (!(data.getAccess() instanceof VanillaSectionAccess existing) || existing.getSection() != section) {
+                data.setAccess(new VanillaSectionAccess(pos, section));
+            }
+        }
+    }
+
+    public void dematerializeSection(long pos) {
+        if (!isBlockMaterializationEnabled()) {
+            return;
+        }
+
+        ColumnFacade column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column == null) {
+            return;
+        }
+
+        LevelChunk chunk = column.getChunk();
+        int sectionY = SectionPosKey.y(pos);
+        int index = sectionIndex(chunk, sectionY);
+        if (index < 0) {
+            return;
+        }
+
+        LevelChunkSection[] sections = sectionsOf(chunk);
+        LevelChunkSection current = sections[index];
+        if (current != null && !current.hasOnlyAir()) {
+            SectionData data = this.store.get(pos);
+            VanillaSectionAccess access = new VanillaSectionAccess(pos, current);
+            if (data == null) {
+                this.store.put(new SectionData(pos, SectionStatus.FULL, access));
+            } else {
+                data.setStatus(SectionStatus.FULL);
+                data.setAccess(access);
+            }
+        } else {
+            this.store.remove(pos);
+        }
+
+        sections[index] = createEmptySection();
+    }
+
+    public void extractInactiveSections(LevelChunk chunk) {
+        if (!isBlockMaterializationEnabled()) {
+            return;
+        }
+
+        long chunkKey = chunk.getPos().toLong();
+        if (!this.columns.containsKey(chunkKey)) {
+            return;
+        }
+
+        int chunkX = chunk.getPos().x;
+        int chunkZ = chunk.getPos().z;
+        int sectionCount = chunk.getSectionsCount();
+        for (int index = 0; index < sectionCount; index++) {
+            int sectionY = chunk.getSectionYFromSectionIndex(index);
+            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+            if (this.isActive(pos)) {
+                this.materializeSection(pos);
+            } else {
+                this.dematerializeSection(pos);
+            }
+        }
+    }
+
+    public void restoreAllSections(ChunkAccess chunk) {
+        long chunkKey = chunk.getPos().toLong();
+        LevelChunkSection[] sections = sectionsOf(chunk);
+        int sectionCount = chunk.getSectionsCount();
+
+        for (SectionData data : this.store.getByChunk(chunkKey)) {
+            long pos = data.getPos();
+            int sectionY = SectionPosKey.y(pos);
+            int index = sectionIndex(chunk, sectionY);
+            if (index < 0 || index >= sectionCount) {
+                continue;
+            }
+
+            if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
+                sections[index] = vanillaAccess.getSection();
+            } else {
+                sections[index] = createEmptySection();
+            }
+        }
+
+        if (this.columns.containsKey(chunkKey)) {
+            this.chunksNeedingReextraction.add(chunkKey);
+        }
+    }
+
+    public SectionStats snapshot() {
+        return new SectionStats(
+                this.columns.size(),
+                this.activeCounts.size(),
+                this.sectionMap.size(),
+                this.sectionMap.visibleSize(),
+                this.sectionMap.pendingUnloadCount(),
+                this.store.size(),
+                this.store.chunkCount(),
+                this.playerViews.size(),
+                this.distanceManager.size(),
+                this.tickCount,
+                this.lastTickNanos,
+                this.randomTickCalls,
+                this.randomTickSections);
+    }
+
+    public boolean isActive(long sectionPos) {
+        return this.activeCounts.containsKey(sectionPos);
+    }
+
+    public boolean isColumnActive(long chunkKey) {
+        return this.activeByChunk.containsKey(chunkKey);
+    }
+
+    public Set<Long> getActiveSections() {
+        return Set.copyOf(this.activeCounts.keySet());
+    }
+
+    public int getActiveSectionCount() {
+        return this.activeCounts.size();
+    }
+
+    public LevelChunkSection[] getSectionsForRandomTick(LevelChunk chunk) {
+        this.randomTickSectionYs.set(new int[0]);
+        this.randomTickCalls++;
+        Set<Long> active = this.activeByChunk.get(chunk.getPos().toLong());
+        if (active == null || active.isEmpty()) {
+            return new LevelChunkSection[0];
+        }
+
+        List<Long> positions = new ArrayList<>(active);
+        positions.sort((first, second) -> Integer.compare(SectionPosKey.y(first), SectionPosKey.y(second)));
+        LevelChunkSection[] chunkSections = sectionsOf(chunk);
+        LevelChunkSection[] result = new LevelChunkSection[positions.size()];
+        int[] sectionYs = new int[positions.size()];
+        int count = 0;
+        for (long pos : positions) {
+            int sectionY = SectionPosKey.y(pos);
+            int index = sectionIndex(chunk, sectionY);
+            if (index < 0) {
+                continue;
+            }
+
+            LevelChunkSection section = chunkSections[index];
+            if (section == null) {
+                continue;
+            }
+
+            result[count] = section;
+            sectionYs[count] = sectionY;
+            count++;
+        }
+
+        if (count == 0) {
+            return new LevelChunkSection[0];
+        }
+
+        if (count < result.length) {
+            result = Arrays.copyOf(result, count);
+            sectionYs = Arrays.copyOf(sectionYs, count);
+        }
+
+        this.randomTickSectionYs.set(sectionYs);
+        this.randomTickSections += count;
+        return result;
+    }
+
+    public int getRandomTickSectionY(int index) {
+        int[] sectionYs = this.randomTickSectionYs.get();
+        if (index < 0 || index >= sectionYs.length) {
+            return Integer.MIN_VALUE;
+        }
+
+        return sectionYs[index];
+    }
+
+    public List<String> verify() {
+        List<String> problems = new ArrayList<>();
+        Set<Long> ticketSources = this.distanceManager.getSourceLevels().keySet();
+
+        for (Map.Entry<Long, Integer> entry : this.activeCounts.entrySet()) {
+            long pos = entry.getKey();
+            int count = entry.getValue();
+            if (count <= 0) {
+                problems.add("Non-positive active count " + count + " at " + formatPos(pos));
+            }
+            if (!ticketSources.contains(pos) && this.distanceManager.getLevel(pos) == SectionLevel.MAX_LEVEL) {
+                problems.add("Active section has no ticket at " + formatPos(pos));
+            }
+        }
+
+        this.store.forEach((pos, data) -> {
+            long chunkKey = SectionPosKey.chunkKey(pos);
+            ColumnFacade column = this.columns.get(chunkKey);
+            if (column == null) {
+                problems.add("Store entry has no loaded column at " + formatPos(pos));
+                return;
+            }
+
+            if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
+                LevelChunkSection chunkSection = column.getSection(SectionPosKey.y(pos));
+                if (chunkSection == null) {
+                    problems.add("Store entry is outside its column at " + formatPos(pos));
+                } else if (this.activeCounts.containsKey(pos)) {
+                    if (chunkSection != vanillaAccess.getSection()) {
+                        problems.add("Active store access is not materialized at " + formatPos(pos));
+                    }
+                } else if (chunkSection == vanillaAccess.getSection()
+                        && !this.chunksNeedingReextraction.contains(chunkKey)) {
+                    problems.add("Inactive store access is still materialized at " + formatPos(pos));
+                }
+            }
+        });
+
+        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
+            long pos = holder.getPos();
+            if (!this.activeCounts.containsKey(pos) && !this.pendingUnloadPositions.contains(pos)) {
+                problems.add("Visible holder is not active at " + formatPos(pos));
+            }
+        }
+
+        return List.copyOf(problems);
+    }
+
+    public void close() {
+        for (SectionTrackingView view : List.copyOf(this.playerViews.values())) {
+            view.difference(null, this::removeActive, pos -> {
+            });
+        }
+
+        for (Long pos : List.copyOf(this.distanceManager.getSourceLevels().keySet())) {
+            this.distanceManager.removeTicket(pos);
+        }
+
+        for (Long pos : List.copyOf(this.activeCounts.keySet())) {
+            SectionEntityBridge.updateVisibility(this.level, pos, Visibility.HIDDEN);
+        }
+
+        for (ColumnFacade column : List.copyOf(this.columns.values())) {
+            this.restoreAllSections(column.getChunk());
+        }
+
+        this.playerViews.clear();
+        this.activeCounts.clear();
+        this.activeByChunk.clear();
+        this.pendingUnloadPositions.clear();
+        this.chunksNeedingReextraction.clear();
+        this.columns.clear();
+        this.store.clear();
+        this.sectionMap = new SectionMap();
+        this.distanceManager = new SectionDistanceManager();
+        this.randomTickSectionYs.set(new int[0]);
+        this.tickCount = 0L;
+        this.lastTickNanos = 0L;
+        this.randomTickCalls = 0L;
+        this.randomTickSections = 0L;
+    }
+
+    private void addActive(long pos) {
+        this.activeCounts.merge(pos, 1, Integer::sum);
+        this.activeByChunk.computeIfAbsent(SectionPosKey.chunkKey(pos), key -> new LinkedHashSet<>()).add(pos);
+        this.pendingUnloadPositions.remove(pos);
+        this.distanceManager.addTicket(pos, ACTIVE_TICKET_LEVEL);
+
+        if (this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
+            this.materializeSection(pos);
+            SectionEntityBridge.updateVisibility(this.level, pos, Visibility.TICKING);
+        }
+    }
+
+    private void removeActive(long pos) {
+        Integer count = this.activeCounts.get(pos);
+        if (count == null) {
+            return;
+        }
+
+        if (count <= 1) {
+            this.activeCounts.remove(pos);
+            long chunkKey = SectionPosKey.chunkKey(pos);
+            Set<Long> chunkSections = this.activeByChunk.get(chunkKey);
+            if (chunkSections != null) {
+                chunkSections.remove(pos);
+                if (chunkSections.isEmpty()) {
+                    this.activeByChunk.remove(chunkKey);
+                }
+            }
+            this.distanceManager.removeTicket(pos);
+            this.dematerializeSection(pos);
+            this.sectionMap.markToDrop(pos);
+            SectionEntityBridge.updateVisibility(this.level, pos, Visibility.HIDDEN);
+        } else {
+            this.activeCounts.put(pos, count - 1);
+        }
+    }
+
+    private void attachAccess(SectionHolder holder) {
+        long pos = holder.getPos();
+        ColumnFacade column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column == null) {
+            this.store.getOrCreate(pos, SectionStatus.EMPTY);
+            return;
+        }
+
+        if (this.isActive(pos)) {
+            this.materializeSection(pos);
+        }
+
+        LevelChunkSection section = column.getSection(SectionPosKey.y(pos));
+        if (section == null) {
+            this.store.getOrCreate(pos, SectionStatus.EMPTY);
+            return;
+        }
+
+        SectionData data = this.store.get(pos);
+        SectionAccess access;
+        if (data == null) {
+            access = new VanillaSectionAccess(pos, section);
+            data = new SectionData(pos, SectionStatus.FULL, access);
+            this.store.put(data);
+        } else {
+            data.setStatus(SectionStatus.FULL);
+            if (!(data.getAccess() instanceof VanillaSectionAccess existing) || existing.getSection() != section) {
+                data.setAccess(new VanillaSectionAccess(pos, section));
+            }
+            access = data.getAccess();
+        }
+
+        if (holder.getSectionIfPresent() != access) {
+            holder.setFuture(SectionStatus.FULL, CompletableFuture.completedFuture(SectionResult.of(access)));
+        }
+        holder.setPersistedStatus(SectionStatus.FULL);
+    }
+
+    private void onSectionUnloaded(SectionHolder holder) {
+        long pos = holder.getPos();
+        this.pendingUnloadPositions.remove(pos);
+        if (!this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
+            this.store.remove(pos);
+        }
+    }
+
+    private void reextractPendingChunks(long startNanos, long budgetNanos) {
+        if (this.chunksNeedingReextraction.isEmpty()) {
+            return;
+        }
+
+        Iterator<Long> iterator = this.chunksNeedingReextraction.iterator();
+        do {
+            if (!iterator.hasNext()) {
+                break;
+            }
+
+            long chunkKey = iterator.next();
+            iterator.remove();
+            ColumnFacade column = this.columns.get(chunkKey);
+            if (column != null) {
+                this.extractInactiveSections(column.getChunk());
+            }
+        } while (iterator.hasNext() && System.nanoTime() - startNanos < budgetNanos);
+    }
+
+    private static boolean isBlockMaterializationEnabled() {
+        return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+    }
+
+    private static boolean needsPostLoadProcessing(LevelChunk chunk) {
+        if (!chunk.getUpgradeData().isEmpty() || !chunk.getBlockEntitiesPos().isEmpty()) {
+            return true;
+        }
+
+        for (ShortList positions : chunk.getPostProcessing()) {
+            if (positions != null && !positions.isEmpty()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private LevelChunkSection createEmptySection() {
+        return new LevelChunkSection(this.level.registryAccess().registryOrThrow(Registries.BIOME));
+    }
+
+    private static LevelChunkSection[] sectionsOf(ChunkAccess chunk) {
+        return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+    }
+
+    private static int sectionIndex(ChunkAccess chunk, int sectionY) {
+        if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
+            return -1;
+        }
+
+        int index = chunk.getSectionIndexFromSectionY(sectionY);
+        return index >= 0 && index < chunk.getSectionsCount() ? index : -1;
+    }
+
+    private static String formatPos(long pos) {
+        return "(" + SectionPosKey.x(pos) + ", " + SectionPosKey.y(pos) + ", " + SectionPosKey.z(pos) + ")";
+    }
+
+    public record SectionStats(
+            int columns,
+            int activeSections,
+            int holders,
+            int visibleHolders,
+            int pendingUnloads,
+            int storeSections,
+            int storeChunks,
+            int players,
+            int tickets,
+            long tickCount,
+            long lastTickNanos,
+            long randomTickCalls,
+            long randomTickSections) {
+    }
+}

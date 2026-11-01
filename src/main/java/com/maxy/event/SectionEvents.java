@@ -1,0 +1,187 @@
+package com.maxy.event;
+
+import com.maxy.Config;
+import com.maxy.MaxYMod;
+import com.maxy.command.MaxYCommands;
+import com.maxy.section.SectionEntityBridge;
+import com.maxy.section.SectionRuntime;
+
+import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.entity.Visibility;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.EntityEvent;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.ChunkEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
+
+@EventBusSubscriber(modid = MaxYMod.MODID)
+public final class SectionEvents {
+    private SectionEvents() {
+    }
+
+    @SubscribeEvent
+    public static void onServerStarted(ServerStartedEvent event) {
+        SectionRuntime.onServerStarted(event.getServer());
+    }
+
+    @SubscribeEvent
+    public static void onLevelLoad(LevelEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            SectionRuntime.onLevelLoad(level);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            SectionRuntime.onLevelUnload(level);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onServerStopping(ServerStoppingEvent event) {
+        SectionRuntime.onServerStopping();
+    }
+
+    @SubscribeEvent
+    public static void onChunkLoad(ChunkEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk chunk) {
+            SectionRuntime runtime = SectionRuntime.get(level);
+            if (runtime != null) {
+                runtime.onChunkLoad(chunk);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onChunkUnload(ChunkEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk chunk) {
+            SectionRuntime runtime = SectionRuntime.get(level);
+            if (runtime != null) {
+                runtime.onChunkUnload(chunk);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        long sectionPos = SectionPos.asLong(entity.blockPosition());
+        SectionEntityBridge.updateVisibility(
+                level,
+                sectionPos,
+                runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
+    }
+
+    @SubscribeEvent
+    public static void onEntityEnteringSection(EntityEvent.EnteringSection event) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        if (entity instanceof ServerPlayer || entity.isAlwaysTicking()) {
+            return;
+        }
+
+        if (!(entity.level() instanceof ServerLevel level)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            return;
+        }
+
+        long sectionPos = event.getPackedNewPos();
+        SectionEntityBridge.updateVisibility(
+                level,
+                sectionPos,
+                runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
+    }
+
+    @SubscribeEvent
+    public static void onEntityTickPre(EntityTickEvent.Pre event) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        if (entity instanceof ServerPlayer || entity.isAlwaysTicking()) {
+            return;
+        }
+
+        if (!(entity.level() instanceof ServerLevel level)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            return;
+        }
+
+        if (!runtime.isActive(SectionPos.asLong(entity.blockPosition()))) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onLevelTick(LevelTickEvent.Post event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            SectionRuntime runtime = SectionRuntime.get(level);
+            if (runtime != null) {
+                runtime.tick();
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            SectionRuntime runtime = SectionRuntime.get(player.serverLevel());
+            if (runtime != null) {
+                runtime.updateView(player.getUUID(), SectionPos.asLong(player.blockPosition()));
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            SectionRuntime runtime = SectionRuntime.get(player.serverLevel());
+            if (runtime != null) {
+                runtime.removeView(player.getUUID());
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onRegisterCommands(RegisterCommandsEvent event) {
+        MaxYCommands.register(event.getDispatcher());
+    }
+}

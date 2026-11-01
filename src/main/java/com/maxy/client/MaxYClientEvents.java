@@ -1,0 +1,64 @@
+package com.maxy.client;
+
+import java.util.List;
+
+import org.lwjgl.glfw.GLFW;
+
+import com.maxy.Config;
+import com.maxy.MaxYMod;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.SectionPos;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+
+@EventBusSubscriber(modid = MaxYMod.MODID, value = Dist.CLIENT)
+public final class MaxYClientEvents {
+    private MaxYClientEvents() {
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(ClientTickEvent.Post event) {
+        FreeCamera.tick(Minecraft.getInstance());
+    }
+
+    @SubscribeEvent
+    public static void onInputKey(InputEvent.Key event) {
+        if (event.getKey() == GLFW.GLFW_KEY_F6 && event.getAction() == GLFW.GLFW_PRESS) {
+            FreeCamera.toggle(Minecraft.getInstance());
+        }
+    }
+
+    @SubscribeEvent
+    public static void onRenderLevelStage(RenderLevelStageEvent event) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+            SectionDebugRenderer.render(event);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onDebugText(CustomizeGuiOverlayEvent.DebugText event) {
+        if (!Config.DEBUG_SECTION_HUD.get()) {
+            return;
+        }
+
+        Minecraft mc = Minecraft.getInstance();
+        List<String> lines = event.getLeft();
+        lines.add("MaxY freecam: " + (FreeCamera.isActive() ? "ON" : "OFF"));
+
+        if (mc.player != null) {
+            SectionPos sectionPos = SectionPos.of(mc.player.blockPosition());
+            lines.add("MaxY player section: " + sectionPos.x() + ", " + sectionPos.y() + ", " + sectionPos.z());
+        }
+
+        if (mc.level != null) {
+            lines.add("MaxY view sections: " + (long) mc.levelRenderer.getTotalSections());
+            lines.add("MaxY loaded chunks: " + mc.level.getChunkSource().getLoadedChunksCount());
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.maxy.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MinecraftServerMixin",
+    "ServerLevelAccessor",
+    "PersistentEntitySectionManagerAccess",
+    "ServerLevelMixin",
+    "LevelChunkMixin",
+    "ChunkAccessAccessor",
+    "ChunkMapMixin"
+  ],
+  "client": [
+    "client.CameraMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
