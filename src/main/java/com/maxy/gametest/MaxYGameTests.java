@@ -4,6 +4,7 @@ import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
+import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
@@ -15,18 +16,28 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -177,6 +188,177 @@ public final class MaxYGameTests {
         runtime.removeView(playerId);
         runtime.tick();
         helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void blockEntityRoundTripsThroughStore(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int chunkX = SectionPos.blockToSectionCoord(origin.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(origin.getZ());
+        LevelChunk chunk = level.getChunk(chunkX, chunkZ);
+        int sectionY = chunk.getMaxSection() - 12;
+        int index = chunk.getSectionIndexFromSectionY(sectionY);
+        long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+        BlockPos blockPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+
+        helper.assertTrue(
+                !runtime.isActive(sectionPos),
+                "Test section should start inactive: " + sectionPos);
+
+        level.setBlock(blockPos, Blocks.CHEST.defaultBlockState(), 3);
+        BlockEntity placed = chunk.getBlockEntity(blockPos);
+        if (!(placed instanceof ChestBlockEntity chest)) {
+            helper.fail("Expected a chest block entity at " + blockPos + ", got " + placed);
+            return;
+        }
+
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 3));
+        chest.setChanged();
+        CompoundTag saved = chest.saveWithFullMetadata(level.registryAccess());
+        String savedId = saved.getString("id");
+        helper.assertTrue(
+                chunk.getBlockEntities().containsKey(blockPos),
+                "Expected the chest to be registered in the chunk before activation");
+
+        UUID playerId = UUID.randomUUID();
+        runtime.updateView(playerId, sectionPos);
+        runtime.tick();
+        helper.assertTrue(
+                chunk.getBlockEntity(blockPos) instanceof ChestBlockEntity,
+                "Expected the chest to stay materialized while the section is active");
+
+        runtime.removeView(playerId);
+        runtime.tick();
+        helper.assertTrue(
+                chunk.getBlockEntity(blockPos) == null,
+                "Expected the chest to be moved out of the chunk when the section becomes inactive");
+        helper.assertTrue(
+                level.getBlockState(blockPos).isAir(),
+                "Expected the inactive section to be an empty shell");
+
+        runtime.updateView(playerId, sectionPos);
+        runtime.tick();
+        BlockEntity restored = chunk.getBlockEntity(blockPos);
+        if (!(restored instanceof ChestBlockEntity restoredChest)) {
+            helper.fail("Expected the chest to be restored from SectionStore, got " + restored);
+            return;
+        }
+
+        ItemStack stack = restoredChest.getItem(0);
+        helper.assertTrue(
+                stack.is(Items.DIAMOND) && stack.getCount() == 3,
+                "Expected 3 diamonds after the block entity round trip, got " + stack);
+        CompoundTag restoredTag = restoredChest.saveWithFullMetadata(level.registryAccess());
+        helper.assertTrue(
+                savedId.equals(restoredTag.getString("id")),
+                "Expected block entity id " + savedId + ", got " + restoredTag.getString("id"));
+
+        level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
+        runtime.removeView(playerId);
+        runtime.tick();
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void entityRoundTripsThroughStore(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_ENTITY_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int chunkX = SectionPos.blockToSectionCoord(origin.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(origin.getZ());
+        LevelChunk chunk = level.getChunk(chunkX, chunkZ);
+        int sectionY = chunk.getMaxSection() - 14;
+        long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+        BlockPos spawnPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+
+        helper.assertTrue(
+                !runtime.isActive(sectionPos),
+                "Test section should start inactive: " + sectionPos);
+
+        Zombie zombie = EntityType.ZOMBIE.create(level);
+        if (zombie == null) {
+            helper.fail("Expected EntityType.ZOMBIE to create a test zombie");
+            return;
+        }
+
+        zombie.setPos(spawnPos.getX() + 0.5D, spawnPos.getY(), spawnPos.getZ() + 0.5D);
+        zombie.setCustomName(Component.literal("maxy-test-zombie"));
+        zombie.setPersistenceRequired();
+        zombie.setNoAi(true);
+        zombie.setNoGravity(true);
+        UUID zombieId = zombie.getUUID();
+
+        helper.assertTrue(
+                level.addFreshEntity(zombie),
+                "Expected the test zombie to be added to the level");
+        PersistentEntitySectionManager<Entity> manager = ((ServerLevelAccessor) level).maxy$getEntityManager();
+        helper.assertTrue(
+                manager.isLoaded(zombieId),
+                "Expected the test zombie to be registered in the entity manager");
+
+        UUID playerId = UUID.randomUUID();
+        helper.runAfterDelay(2, () -> {
+            for (int i = 0; i < 5 && manager.isLoaded(zombieId); i++) {
+                runtime.tick();
+            }
+
+            helper.assertFalse(
+                    manager.isLoaded(zombieId),
+                    "Expected the inactive section zombie to be extracted into SectionStore");
+            helper.assertTrue(
+                    zombie.isRemoved(),
+                    "Expected the extracted zombie to use RemovedReason.UNLOADED_TO_CHUNK");
+            helper.assertTrue(
+                    level.getEntity(zombieId) == null,
+                    "Expected the extracted zombie to be absent from the level");
+
+            runtime.updateView(playerId, sectionPos);
+            runtime.tick();
+
+            Entity restored = level.getEntity(zombieId);
+            if (!(restored instanceof Zombie)) {
+                helper.fail("Expected the zombie to be restored from SectionStore, got " + restored);
+                return;
+            }
+
+            Component restoredName = restored.getCustomName();
+            helper.assertTrue(
+                    restoredName != null && "maxy-test-zombie".equals(restoredName.getString()),
+                    "Expected the restored zombie name to round trip, got " + restoredName);
+
+            restored.discard();
+            runtime.removeView(playerId);
+            runtime.tick();
+            helper.succeed();
+        });
     }
 
     @GameTest(template = "empty", timeoutTicks = 100)

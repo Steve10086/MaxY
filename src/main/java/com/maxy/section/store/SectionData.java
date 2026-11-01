@@ -1,12 +1,20 @@
 package com.maxy.section.store;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 import com.maxy.section.SectionAccess;
 import com.maxy.section.SectionStatus;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+
 public final class SectionData {
     private final long pos;
+    private final Map<BlockPos, CompoundTag> blockEntities = new LinkedHashMap<>();
+    private final Map<UUID, CompoundTag> entities = new LinkedHashMap<>();
     private SectionStatus status;
     private SectionAccess access;
     private boolean dirty;
@@ -40,6 +48,42 @@ public final class SectionData {
 
     public void setAccess(SectionAccess access) {
         this.access = access;
+    }
+
+    public Map<BlockPos, CompoundTag> getBlockEntities() {
+        return this.blockEntities;
+    }
+
+    public void putBlockEntity(BlockPos pos, CompoundTag tag) {
+        this.blockEntities.put(Objects.requireNonNull(pos, "pos"), Objects.requireNonNull(tag, "tag"));
+    }
+
+    public void clearBlockEntities() {
+        this.blockEntities.clear();
+    }
+
+    public boolean hasBlockEntities() {
+        return !this.blockEntities.isEmpty();
+    }
+
+    public Map<UUID, CompoundTag> getEntities() {
+        return this.entities;
+    }
+
+    public void putEntity(UUID uuid, CompoundTag tag) {
+        this.entities.put(Objects.requireNonNull(uuid, "uuid"), Objects.requireNonNull(tag, "tag"));
+    }
+
+    public void removeEntity(UUID uuid) {
+        this.entities.remove(uuid);
+    }
+
+    public boolean hasEntities() {
+        return !this.entities.isEmpty();
+    }
+
+    public void clearEntities() {
+        this.entities.clear();
     }
 
     public boolean isDirty() {

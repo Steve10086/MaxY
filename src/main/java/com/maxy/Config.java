@@ -55,6 +55,11 @@ public class Config {
                     + "and materialize it back when the section becomes active.")
             .define("sectionBlockMaterializationEnabled", true);
 
+    public static final ModConfigSpec.BooleanValue SECTION_ENTITY_MATERIALIZATION_ENABLED = BUILDER
+            .comment("Demo switch: move entities of inactive sections out of the level into SectionStore, "
+                    + "and restore them when the section becomes active, is saved, or is unloaded.")
+            .define("sectionEntityMaterializationEnabled", true);
+
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")
             .define("debugSectionBorders", false);

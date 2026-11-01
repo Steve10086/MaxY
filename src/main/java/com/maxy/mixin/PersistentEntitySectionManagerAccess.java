@@ -1,5 +1,8 @@
 package com.maxy.mixin;
 
+import java.util.Set;
+import java.util.UUID;
+
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.entity.EntityAccess;
 import net.minecraft.world.level.entity.EntitySectionStorage;
@@ -13,6 +16,12 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface PersistentEntitySectionManagerAccess {
     @Accessor("sectionStorage")
     EntitySectionStorage<Entity> maxy$getSectionStorage();
+
+    @Accessor("knownUuids")
+    Set<UUID> maxy$getKnownUuids();
+
+    @Invoker("ensureChunkQueuedForLoad")
+    void maxy$ensureChunkQueuedForLoad(long chunkPosValue);
 
     @Invoker("startTracking")
     void maxy$startTracking(EntityAccess entity);

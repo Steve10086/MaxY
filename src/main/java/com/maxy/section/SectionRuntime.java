@@ -21,13 +21,17 @@ import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStore;
 
 import it.unimi.dsi.fastutil.shorts.ShortList;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -36,6 +40,7 @@ import net.minecraft.world.level.entity.Visibility;
 public final class SectionRuntime {
     private static final Map<ResourceKey<Level>, SectionRuntime> RUNTIMES = new HashMap<>();
     private static final int ACTIVE_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
+    private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
 
     private final ServerLevel level;
     private SectionDistanceManager distanceManager;
@@ -47,6 +52,7 @@ public final class SectionRuntime {
     private final Map<Long, LinkedHashSet<Long>> activeByChunk;
     private final Set<Long> pendingUnloadPositions;
     private final Set<Long> chunksNeedingReextraction;
+    private final Set<Long> chunksNeedingEntityExtraction;
     private final ThreadLocal<int[]> randomTickSectionYs = ThreadLocal.withInitial(() -> new int[0]);
     private long tickCount;
     private long lastTickNanos;
@@ -64,6 +70,7 @@ public final class SectionRuntime {
         this.activeByChunk = new HashMap<>();
         this.pendingUnloadPositions = new HashSet<>();
         this.chunksNeedingReextraction = new HashSet<>();
+        this.chunksNeedingEntityExtraction = new HashSet<>();
     }
 
     public static SectionRuntime get(ServerLevel level) {
@@ -151,6 +158,7 @@ public final class SectionRuntime {
 
         this.distanceManager.runAllUpdates();
         this.reextractPendingChunks(startNanos, budgetNanos);
+        this.extractPendingChunkEntities(startNanos, budgetNanos);
 
         for (Map.Entry<Long, Integer> entry : this.activeCounts.entrySet()) {
             long pos = entry.getKey();
@@ -193,6 +201,11 @@ public final class SectionRuntime {
     public void onChunkLoad(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
         this.columns.put(chunkKey, new ColumnFacade(chunk));
+        if (isEntityMaterializationEnabled()) {
+            SectionEntityBridge.queueChunkEntityLoad(this.level, chunkKey);
+            this.chunksNeedingEntityExtraction.add(chunkKey);
+        }
+
         if (isBlockMaterializationEnabled()) {
             if (needsPostLoadProcessing(chunk)) {
                 this.chunksNeedingReextraction.add(chunkKey);
@@ -214,6 +227,7 @@ public final class SectionRuntime {
         long chunkKey = chunk.getPos().toLong();
         this.restoreAllSections(chunk);
         this.chunksNeedingReextraction.remove(chunkKey);
+        this.chunksNeedingEntityExtraction.remove(chunkKey);
 
         for (SectionData data : this.store.getByChunk(chunkKey)) {
             long pos = data.getPos();
@@ -231,7 +245,9 @@ public final class SectionRuntime {
     }
 
     public void materializeSection(long pos) {
-        if (!isBlockMaterializationEnabled()) {
+        boolean materializeBlocks = isBlockMaterializationEnabled();
+        boolean materializeEntities = isEntityMaterializationEnabled();
+        if (!materializeBlocks && !materializeEntities) {
             return;
         }
 
@@ -250,31 +266,44 @@ public final class SectionRuntime {
         LevelChunkSection[] sections = sectionsOf(chunk);
         LevelChunkSection current = sections[index];
         SectionData data = this.store.get(pos);
-        LevelChunkSection section;
-        if (data != null && data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
-            section = vanillaAccess.getSection();
-        } else if (current != null && (data == null || !current.hasOnlyAir())) {
-            section = current;
-        } else {
-            section = createEmptySection();
-        }
 
-        if (current != section) {
-            sections[index] = section;
-        }
-
-        if (data == null) {
-            this.store.put(new SectionData(pos, SectionStatus.FULL, new VanillaSectionAccess(pos, section)));
-        } else {
-            data.setStatus(SectionStatus.FULL);
-            if (!(data.getAccess() instanceof VanillaSectionAccess existing) || existing.getSection() != section) {
-                data.setAccess(new VanillaSectionAccess(pos, section));
+        if (materializeBlocks) {
+            LevelChunkSection section;
+            if (data != null && data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
+                section = vanillaAccess.getSection();
+            } else if (current != null && (data == null || !current.hasOnlyAir())) {
+                section = current;
+            } else {
+                section = createEmptySection();
             }
+
+            if (current != section) {
+                sections[index] = section;
+            }
+
+            if (data == null) {
+                data = new SectionData(pos, SectionStatus.FULL, new VanillaSectionAccess(pos, section));
+                this.store.put(data);
+            } else {
+                data.setStatus(SectionStatus.FULL);
+                if (!(data.getAccess() instanceof VanillaSectionAccess existing) || existing.getSection() != section) {
+                    data.setAccess(new VanillaSectionAccess(pos, section));
+                }
+            }
+
+            restoreBlockEntities(chunk, pos, section, data, true);
+            this.level.getLightEngine().updateSectionStatus(SectionPos.of(pos), section.hasOnlyAir());
+        }
+
+        if (materializeEntities && data != null) {
+            SectionEntityBridge.restoreSectionEntities(this.level, pos, data, true);
         }
     }
 
     public void dematerializeSection(long pos) {
-        if (!isBlockMaterializationEnabled()) {
+        boolean materializeBlocks = isBlockMaterializationEnabled();
+        boolean materializeEntities = isEntityMaterializationEnabled();
+        if (!materializeBlocks && !materializeEntities) {
             return;
         }
 
@@ -292,20 +321,39 @@ public final class SectionRuntime {
 
         LevelChunkSection[] sections = sectionsOf(chunk);
         LevelChunkSection current = sections[index];
-        if (current != null && !current.hasOnlyAir()) {
-            SectionData data = this.store.get(pos);
-            VanillaSectionAccess access = new VanillaSectionAccess(pos, current);
-            if (data == null) {
-                this.store.put(new SectionData(pos, SectionStatus.FULL, access));
-            } else {
-                data.setStatus(SectionStatus.FULL);
-                data.setAccess(access);
+        SectionData data = this.store.get(pos);
+
+        if (materializeBlocks) {
+            if (current != null && !current.hasOnlyAir()) {
+                VanillaSectionAccess access = new VanillaSectionAccess(pos, current);
+                if (data == null) {
+                    data = new SectionData(pos, SectionStatus.FULL, access);
+                    this.store.put(data);
+                } else {
+                    data.setStatus(SectionStatus.FULL);
+                    data.setAccess(access);
+                }
             }
-        } else {
-            this.store.remove(pos);
+
+            if (data != null) {
+                extractBlockEntities(chunk, pos, data);
+            }
         }
 
-        sections[index] = createEmptySection();
+        if (materializeEntities) {
+            if (data == null && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
+                data = this.store.getOrCreate(pos, SectionStatus.FULL);
+            }
+
+            if (data != null) {
+                SectionEntityBridge.extractSectionEntities(this.level, pos, data);
+            }
+        }
+
+        if (materializeBlocks) {
+            sections[index] = createEmptySection();
+            this.level.getLightEngine().updateSectionStatus(SectionPos.of(pos), true);
+        }
     }
 
     public void extractInactiveSections(LevelChunk chunk) {
@@ -350,10 +398,21 @@ public final class SectionRuntime {
             } else {
                 sections[index] = createEmptySection();
             }
+
+            if (chunk instanceof LevelChunk levelChunk) {
+                restoreBlockEntities(levelChunk, pos, sections[index], data, false);
+            }
+
+            if (isEntityMaterializationEnabled()) {
+                SectionEntityBridge.restoreSectionEntities(this.level, pos, data, false);
+            }
         }
 
         if (this.columns.containsKey(chunkKey)) {
             this.chunksNeedingReextraction.add(chunkKey);
+            if (isEntityMaterializationEnabled()) {
+                this.chunksNeedingEntityExtraction.add(chunkKey);
+            }
         }
     }
 
@@ -372,6 +431,20 @@ public final class SectionRuntime {
                 this.lastTickNanos,
                 this.randomTickCalls,
                 this.randomTickSections);
+    }
+
+    public void scheduleEntityExtraction(long sectionPos) {
+        if (!isEntityMaterializationEnabled()) {
+            return;
+        }
+
+        long chunkKey = SectionPosKey.chunkKey(sectionPos);
+        if (!this.columns.containsKey(chunkKey)) {
+            return;
+        }
+
+        SectionEntityBridge.queueChunkEntityLoad(this.level, chunkKey);
+        this.chunksNeedingEntityExtraction.add(chunkKey);
     }
 
     public boolean isActive(long sectionPos) {
@@ -515,6 +588,7 @@ public final class SectionRuntime {
         this.activeByChunk.clear();
         this.pendingUnloadPositions.clear();
         this.chunksNeedingReextraction.clear();
+        this.chunksNeedingEntityExtraction.clear();
         this.columns.clear();
         this.store.clear();
         this.sectionMap = new SectionMap();
@@ -629,8 +703,41 @@ public final class SectionRuntime {
         } while (iterator.hasNext() && System.nanoTime() - startNanos < budgetNanos);
     }
 
+    private void extractPendingChunkEntities(long startNanos, long budgetNanos) {
+        if (this.chunksNeedingEntityExtraction.isEmpty()) {
+            return;
+        }
+
+        int examined = 0;
+        Iterator<Long> iterator = this.chunksNeedingEntityExtraction.iterator();
+        while (iterator.hasNext() && examined < MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK) {
+            if (System.nanoTime() - startNanos >= budgetNanos) {
+                break;
+            }
+
+            long chunkKey = iterator.next();
+            examined++;
+            if (!this.columns.containsKey(chunkKey)) {
+                iterator.remove();
+                continue;
+            }
+
+            if (!SectionEntityBridge.areEntitiesLoaded(this.level, chunkKey)) {
+                SectionEntityBridge.queueChunkEntityLoad(this.level, chunkKey);
+                continue;
+            }
+
+            iterator.remove();
+            SectionEntityBridge.extractInactiveEntities(this.level, chunkKey, this::isActive, this.store);
+        }
+    }
+
     private static boolean isBlockMaterializationEnabled() {
         return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+    }
+
+    private static boolean isEntityMaterializationEnabled() {
+        return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_ENTITY_MATERIALIZATION_ENABLED.get();
     }
 
     private static boolean needsPostLoadProcessing(LevelChunk chunk) {
@@ -645,6 +752,86 @@ public final class SectionRuntime {
         }
 
         return false;
+    }
+
+    private void extractBlockEntities(LevelChunk chunk, long sectionPos, SectionData data) {
+        List<BlockPos> extracted = new ArrayList<>();
+        for (Map.Entry<BlockPos, BlockEntity> entry : chunk.getBlockEntities().entrySet()) {
+            BlockPos blockPos = entry.getKey();
+            if (SectionPos.asLong(blockPos) != sectionPos) {
+                continue;
+            }
+
+            BlockEntity blockEntity = entry.getValue();
+            if (blockEntity == null || blockEntity.isRemoved()) {
+                continue;
+            }
+
+            data.putBlockEntity(blockPos.immutable(), blockEntity.saveWithFullMetadata(this.level.registryAccess()));
+            extracted.add(blockPos.immutable());
+        }
+
+        for (BlockPos blockPos : extracted) {
+            chunk.removeBlockEntity(blockPos);
+        }
+    }
+
+    private void restoreBlockEntities(
+            LevelChunk chunk,
+            long sectionPos,
+            LevelChunkSection section,
+            SectionData data,
+            boolean removeRestored) {
+        if (data.getBlockEntities().isEmpty()) {
+            return;
+        }
+
+        List<BlockPos> restored = new ArrayList<>();
+        List<BlockPos> stale = new ArrayList<>();
+        for (Map.Entry<BlockPos, CompoundTag> entry : data.getBlockEntities().entrySet()) {
+            BlockPos blockPos = entry.getKey();
+            if (SectionPos.asLong(blockPos) != sectionPos) {
+                continue;
+            }
+
+            BlockState state = section.getBlockState(
+                    SectionPos.sectionRelative(blockPos.getX()),
+                    SectionPos.sectionRelative(blockPos.getY()),
+                    SectionPos.sectionRelative(blockPos.getZ()));
+            if (!state.hasBlockEntity()) {
+                stale.add(blockPos);
+                continue;
+            }
+
+            if (chunk.getBlockEntities().containsKey(blockPos)) {
+                restored.add(blockPos);
+                continue;
+            }
+
+            BlockEntity blockEntity = BlockEntity.loadStatic(
+                    blockPos,
+                    state,
+                    entry.getValue(),
+                    this.level.registryAccess());
+            if (blockEntity == null) {
+                continue;
+            }
+
+            chunk.addAndRegisterBlockEntity(blockEntity);
+            if (chunk.getBlockEntities().containsKey(blockPos)) {
+                restored.add(blockPos);
+            }
+        }
+
+        for (BlockPos blockPos : stale) {
+            data.getBlockEntities().remove(blockPos);
+        }
+
+        if (removeRestored) {
+            for (BlockPos blockPos : restored) {
+                data.getBlockEntities().remove(blockPos);
+            }
+        }
     }
 
     private LevelChunkSection createEmptySection() {
