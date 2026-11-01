@@ -5,6 +5,7 @@ import java.util.List;
 
 import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
+import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 
@@ -40,6 +41,7 @@ public final class MaxYCommands {
                         .then(Commands.literal("dump").executes(MaxYCommands::dump))
                         .then(Commands.literal("compat").executes(MaxYCommands::compat))
                         .then(Commands.literal("verify").executes(MaxYCommands::verify)))
+                .then(Commands.literal("selftest").executes(MaxYCommands::selftest))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim)));
     }
 
@@ -138,6 +140,16 @@ public final class MaxYCommands {
         }
 
         return 0;
+    }
+
+    private static int selftest(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        int result = MaxYSelfTest.start(source);
+        if (result > 0) {
+            source.sendSuccess(() -> Component.literal("MaxY selftest started; watch chat."), false);
+        }
+
+        return result;
     }
 
     private static int dim(CommandContext<CommandSourceStack> context) {

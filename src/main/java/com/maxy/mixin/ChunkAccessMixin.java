@@ -6,6 +6,7 @@ import com.maxy.section.SectionRuntime;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
@@ -41,6 +42,29 @@ public abstract class ChunkAccessMixin {
         if (runtime != null) {
             runtime.enterCompatMode(chunk);
         }
+    }
+
+    @Inject(
+            method = "getHighestFilledSectionIndex()I",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void maxy$getHighestFilledSectionIndexWithoutCompat(CallbackInfoReturnable<Integer> cir) {
+        LevelChunkSection[] sections;
+        if ((Object) this instanceof ImposterProtoChunk imposter) {
+            sections = ((ChunkAccessAccessor) imposter.getWrapped()).maxy$getSectionsArray();
+        } else {
+            sections = ((ChunkAccessAccessor) (Object) this).maxy$getSectionsArray();
+        }
+
+        for (int index = sections.length - 1; index >= 0; index--) {
+            LevelChunkSection section = sections[index];
+            if (section != null && !section.hasOnlyAir()) {
+                cir.setReturnValue(index);
+                return;
+            }
+        }
+
+        cir.setReturnValue(-1);
     }
 
     @Inject(

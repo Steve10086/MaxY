@@ -1,23 +1,30 @@
 package com.maxy.gametest;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ServerLevelAccessor;
+import com.maxy.network.SectionUpdatePayload;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 
+import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkLevel;
@@ -32,6 +39,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -506,6 +514,246 @@ public final class MaxYGameTests {
         helper.assertTrue(
                 savedId.equals(restoredTag.getString("id")),
                 "Expected block entity id " + savedId + ", got " + restoredTag.getString("id"));
+
+        level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
+        runtime.removeView(playerId);
+        runtime.tick();
+        releaseTestChunk(level, chunkPos);
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 300)
+    public static void chunkLoadDoesNotEnterCompatMode(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()
+                || !Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int compatBefore = runtime.snapshot().compatColumns();
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 700);
+        long chunkKey = chunkPos.toLong();
+
+        try {
+            helper.assertFalse(
+                    runtime.isCompatColumn(chunkKey),
+                    "Loading chunk " + chunkPos + " must not enter compatibility mode");
+            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+            int highestFilled = chunk.getHighestFilledSectionIndex();
+            helper.assertTrue(
+                    highestFilled >= -1 && highestFilled < chunk.getSectionsCount(),
+                    "Unexpected highest filled section index " + highestFilled);
+            runtime.tick();
+
+            helper.assertFalse(
+                    runtime.isCompatColumn(chunkKey),
+                    "Chunk " + chunkPos + " entered compatibility mode during load or tick");
+            helper.assertTrue(
+                    runtime.snapshot().compatColumns() == compatBefore,
+                    "compatColumns changed from " + compatBefore + " to "
+                            + runtime.snapshot().compatColumns() + " while loading " + chunkPos);
+        } finally {
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void chunkPacketDoesNotEnterCompatMode(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()
+                || !Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int compatBefore = runtime.snapshot().compatColumns();
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 900);
+        long chunkKey = chunkPos.toLong();
+
+        try {
+            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+            helper.assertFalse(
+                    runtime.isCompatColumn(chunkKey),
+                    "Chunk " + chunkPos + " entered compatibility mode before packet construction");
+
+            new ClientboundLevelChunkPacketData(chunk);
+
+            helper.assertFalse(
+                    runtime.isCompatColumn(chunkKey),
+                    "Constructing a chunk packet must not enter compatibility mode for " + chunkPos);
+            helper.assertTrue(
+                    runtime.snapshot().compatColumns() == compatBefore,
+                    "compatColumns changed from " + compatBefore + " to "
+                            + runtime.snapshot().compatColumns() + " while building a chunk packet for " + chunkPos);
+        } finally {
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void sectionUpdatePayloadRoundTrips(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        LevelChunkSection section = new LevelChunkSection(biomes);
+        section.setBlockState(1, 2, 3, Blocks.STONE.defaultBlockState());
+        section.setBlockState(4, 5, 6, Blocks.DIRT.defaultBlockState());
+
+        byte[] sectionData = SectionUpdatePayload.encodeSection(section);
+        helper.assertTrue(sectionData.length > 0, "Expected a non-empty encoded section");
+
+        LevelChunkSection decoded = SectionUpdatePayload.decodeSection(sectionData, biomes);
+        helper.assertFalse(decoded.hasOnlyAir(), "Expected the decoded section to contain blocks");
+        helper.assertTrue(
+                decoded.getBlockState(1, 2, 3).is(Blocks.STONE),
+                "Expected stone at 1,2,3 after the section round trip, got " + decoded.getBlockState(1, 2, 3));
+        helper.assertTrue(
+                decoded.getBlockState(4, 5, 6).is(Blocks.DIRT),
+                "Expected dirt at 4,5,6 after the section round trip, got " + decoded.getBlockState(4, 5, 6));
+        helper.assertTrue(
+                decoded.getBlockState(0, 0, 0).isAir(),
+                "Expected air at 0,0,0 after the section round trip");
+
+        CompoundTag blockEntityTag = new CompoundTag();
+        blockEntityTag.putString("id", "minecraft:chest");
+        blockEntityTag.putInt("x", 3);
+        blockEntityTag.putInt("y", 4);
+        blockEntityTag.putInt("z", 5);
+        long sectionPos = SectionPos.asLong(0, 0, 0);
+        SectionUpdatePayload payload =
+                new SectionUpdatePayload(sectionPos, sectionData, List.of(blockEntityTag));
+
+        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        SectionUpdatePayload.STREAM_CODEC.encode(buffer, payload);
+        SectionUpdatePayload roundTripped = SectionUpdatePayload.STREAM_CODEC.decode(buffer);
+
+        helper.assertTrue(
+                roundTripped.sectionPos() == sectionPos,
+                "Expected section pos " + sectionPos + ", got " + roundTripped.sectionPos());
+        helper.assertTrue(
+                Arrays.equals(roundTripped.sectionData(), sectionData),
+                "Expected section bytes to round trip");
+        helper.assertTrue(
+                roundTripped.blockEntities().size() == 1,
+                "Expected one block entity after the payload round trip, got " + roundTripped.blockEntities().size());
+        helper.assertTrue(
+                "minecraft:chest".equals(roundTripped.blockEntities().get(0).getString("id")),
+                "Expected the chest id to round trip");
+
+        SectionUpdatePayload emptyPayload = new SectionUpdatePayload(sectionPos, new byte[0], List.of());
+        FriendlyByteBuf emptyBuffer = new FriendlyByteBuf(Unpooled.buffer());
+        SectionUpdatePayload.STREAM_CODEC.encode(emptyBuffer, emptyPayload);
+        SectionUpdatePayload emptyRoundTrip = SectionUpdatePayload.STREAM_CODEC.decode(emptyBuffer);
+        helper.assertTrue(emptyRoundTrip.sectionData().length == 0, "Expected empty section data to round trip");
+        helper.assertTrue(emptyRoundTrip.blockEntities().isEmpty(), "Expected no block entities to round trip");
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 300)
+    public static void pendingBlockEntityDoesNotSurviveAsDummy(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 800);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 18;
+        int index = chunk.getSectionIndexFromSectionY(sectionY);
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos blockPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+
+        helper.assertTrue(
+                !runtime.isActive(sectionPos),
+                "Test section should start inactive: " + sectionPos);
+        helper.assertFalse(
+                runtime.isCompatColumn(chunkPos.toLong()),
+                "Test chunk should not start in compatibility mode");
+
+        level.setBlock(blockPos, Blocks.CHEST.defaultBlockState(), 3);
+        BlockEntity placed = chunk.getBlockEntity(blockPos);
+        if (!(placed instanceof ChestBlockEntity chest)) {
+            helper.fail("Expected a chest block entity at " + blockPos + ", got " + placed);
+            return;
+        }
+
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 2));
+        chest.setChanged();
+        CompoundTag pendingTag = chest.saveWithFullMetadata(level.registryAccess());
+        chunk.removeBlockEntity(blockPos);
+        chunk.setBlockEntityNbt(pendingTag);
+
+        helper.assertFalse(
+                chunk.getBlockEntities().containsKey(blockPos),
+                "Expected the test chest to have no live block entity before dematerialization");
+        helper.assertTrue(
+                chunk.getBlockEntityNbt(blockPos) != null,
+                "Expected a pending block entity tag at " + blockPos);
+
+        runtime.extractInactiveSections(chunk);
+
+        helper.assertTrue(
+                chunk.getBlockEntityNbt(blockPos) == null,
+                "Expected dematerialization to move the pending block entity tag into SectionStore");
+        helper.assertFalse(
+                chunk.getBlockEntities().containsKey(blockPos),
+                "Expected no live block entity after dematerialization");
+        helper.assertFalse(
+                chunk.getBlockEntitiesPos().contains(blockPos),
+                "Expected no block entity position to remain after dematerialization");
+        helper.assertTrue(
+                chunk.getSection(index).hasOnlyAir(),
+                "Expected dematerialization to replace the live section with an empty shell");
+        helper.assertTrue(
+                level.getBlockState(blockPos).isAir(),
+                "Expected the dematerialized section to read as air");
+
+        UUID playerId = UUID.randomUUID();
+        runtime.updateView(playerId, sectionPos);
+        runtime.tick();
+
+        BlockEntity restored = chunk.getBlockEntity(blockPos);
+        if (!(restored instanceof ChestBlockEntity restoredChest)) {
+            helper.fail("Expected the pending chest to be restored as a live block entity, got " + restored);
+            return;
+        }
+
+        ItemStack stack = restoredChest.getItem(0);
+        helper.assertTrue(
+                stack.is(Items.DIAMOND) && stack.getCount() == 2,
+                "Expected 2 diamonds after the pending block entity round trip, got " + stack);
 
         level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
         runtime.removeView(playerId);

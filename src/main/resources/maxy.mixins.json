@@ -11,10 +11,13 @@
     "LevelChunkMixin",
     "ChunkAccessAccessor",
     "ChunkAccessMixin",
-    "ChunkMapMixin"
+    "ChunkMapMixin",
+    "ThreadedLevelLightEngineMixin",
+    "ClientboundLevelChunkPacketDataMixin"
   ],
   "client": [
-    "client.CameraMixin"
+    "client.CameraMixin",
+    "client.MouseHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

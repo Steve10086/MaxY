@@ -11,5 +11,8 @@
   "maxy.configuration.magicNumberIntroduction": "Magic Number Text",
   "maxy.configuration.magicNumber": "Magic Number",
   "maxy.configuration.debugSectionBorders": "Debug Section Borders",
-  "maxy.configuration.debugSectionHud": "Debug Section HUD"
+  "maxy.configuration.debugSectionHud": "Debug Section HUD",
+
+  "maxy.freecam.on": "MaxY freecam: ON (player frozen, mouse look independent)",
+  "maxy.freecam.off": "MaxY freecam: OFF (player restored)"
 }

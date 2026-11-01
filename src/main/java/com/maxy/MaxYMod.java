@@ -2,6 +2,8 @@ package com.maxy;
 
 import org.slf4j.Logger;
 
+import com.maxy.network.SectionUpdatePayload;
+import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -23,9 +25,11 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
@@ -80,12 +84,35 @@ public class MaxYMod {
         // Note that this is necessary if and only if we want *this* class (maxy) to respond directly to events.
         // Do not add this line if there are no @SubscribeEvent-annotated functions in this class, like onServerStarting() below.
         NeoForge.EVENT_BUS.register(this);
+        NeoForge.EVENT_BUS.addListener(MaxYSelfTest::onServerTick);
 
         // Register the item to a creative tab
         modEventBus.addListener(this::addCreative);
 
+        modEventBus.addListener(this::registerPayloads);
+
         // Register our mod's ModConfigSpec so that FML can create and load the config file for us
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+    }
+
+    private void registerPayloads(RegisterPayloadHandlersEvent event) {
+        event.registrar("1").playToClient(
+                SectionUpdatePayload.TYPE,
+                SectionUpdatePayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleSectionUpdateOnClient(payload)));
+    }
+
+    private static void handleSectionUpdateOnClient(SectionUpdatePayload payload) {
+        if (FMLEnvironment.dist != Dist.CLIENT) {
+            return;
+        }
+
+        try {
+            Class<?> handler = Class.forName("com.maxy.client.SectionClientHandler");
+            handler.getMethod("handle", SectionUpdatePayload.class).invoke(null, payload);
+        } catch (ReflectiveOperationException exception) {
+            LOGGER.error("Failed to handle section update payload on the client", exception);
+        }
     }
 
     private void commonSetup(FMLCommonSetupEvent event) {

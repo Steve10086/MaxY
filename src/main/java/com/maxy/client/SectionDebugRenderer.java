@@ -11,8 +11,10 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
@@ -61,8 +63,8 @@ public final class SectionDebugRenderer {
             int chunkX = centerX + offsetX;
             for (int offsetZ = -HORIZONTAL_RADIUS; offsetZ <= HORIZONTAL_RADIUS; offsetZ++) {
                 int chunkZ = centerZ + offsetZ;
-                LevelChunk chunk = level.getChunk(chunkX, chunkZ);
-                if (chunk == null) {
+                ChunkAccess chunkAccess = level.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
+                if (!(chunkAccess instanceof LevelChunk chunk)) {
                     continue;
                 }
 

@@ -8,6 +8,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.Input;
 import net.minecraft.core.SectionPos;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -15,6 +16,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 @EventBusSubscriber(modid = MaxYMod.MODID, value = Dist.CLIENT)
@@ -24,7 +26,28 @@ public final class MaxYClientEvents {
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
-        FreeCamera.tick(Minecraft.getInstance());
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null && FreeCamera.isActive()) {
+            FreeCamera.reset();
+        }
+        FreeCamera.tick(mc);
+    }
+
+    @SubscribeEvent
+    public static void onMovementInput(MovementInputUpdateEvent event) {
+        if (!FreeCamera.isActive() || event.getEntity() != Minecraft.getInstance().player) {
+            return;
+        }
+
+        Input input = event.getInput();
+        input.leftImpulse = 0.0F;
+        input.forwardImpulse = 0.0F;
+        input.up = false;
+        input.down = false;
+        input.left = false;
+        input.right = false;
+        input.jumping = false;
+        input.shiftKeyDown = false;
     }
 
     @SubscribeEvent
@@ -43,13 +66,15 @@ public final class MaxYClientEvents {
 
     @SubscribeEvent
     public static void onDebugText(CustomizeGuiOverlayEvent.DebugText event) {
+        Minecraft mc = Minecraft.getInstance();
+        List<String> lines = event.getLeft();
+        lines.add("MaxY freecam: " + (FreeCamera.isActive()
+                ? "ON (player frozen, mouse look independent)"
+                : "OFF"));
+
         if (!Config.DEBUG_SECTION_HUD.get()) {
             return;
         }
-
-        Minecraft mc = Minecraft.getInstance();
-        List<String> lines = event.getLeft();
-        lines.add("MaxY freecam: " + (FreeCamera.isActive() ? "ON" : "OFF"));
 
         if (mc.player != null) {
             SectionPos sectionPos = SectionPos.of(mc.player.blockPosition());

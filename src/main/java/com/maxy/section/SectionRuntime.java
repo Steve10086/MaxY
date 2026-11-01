@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ChunkAccessAccessor;
+import com.maxy.network.SectionNetwork;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStore;
 
@@ -33,6 +34,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -355,6 +357,32 @@ public final class SectionRuntime {
         return this.compatColumns.remove(chunkKey);
     }
 
+    public boolean exitCompatMode(LevelChunk chunk) {
+        if (chunk == null || chunk.getLevel() != this.level) {
+            return false;
+        }
+
+        long chunkKey = chunk.getPos().toLong();
+        if (!this.exitCompatMode(chunkKey)) {
+            return false;
+        }
+
+        if (isBlockMaterializationEnabled() || isEntityMaterializationEnabled()) {
+            int chunkX = chunk.getPos().x;
+            int chunkZ = chunk.getPos().z;
+            int sectionCount = chunk.getSectionsCount();
+            for (int index = 0; index < sectionCount; index++) {
+                int sectionY = chunk.getSectionYFromSectionIndex(index);
+                long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+                if (!this.isActive(pos)) {
+                    this.dematerializeSection(pos);
+                }
+            }
+        }
+
+        return true;
+    }
+
     public void materializeSection(long pos) {
         boolean materializeBlocks = isBlockMaterializationEnabled();
         boolean materializeEntities = isEntityMaterializationEnabled();
@@ -407,6 +435,7 @@ public final class SectionRuntime {
 
             restoreBlockEntities(chunk, pos, section, data, true);
             this.level.getLightEngine().updateSectionStatus(SectionPos.of(pos), section.hasOnlyAir());
+            SectionNetwork.sendSection(this.level, pos);
         }
 
         if (materializeEntities && data != null) {
@@ -455,6 +484,8 @@ public final class SectionRuntime {
 
             if (data != null) {
                 extractBlockEntities(chunk, pos, data);
+            } else {
+                discardPendingBlockEntities(chunk, pos);
             }
         }
 
@@ -471,6 +502,7 @@ public final class SectionRuntime {
         if (materializeBlocks) {
             sections[index] = createEmptySection();
             this.level.getLightEngine().updateSectionStatus(SectionPos.of(pos), true);
+            SectionNetwork.broadcast(this.level, pos, null, List.of());
         }
     }
 
@@ -524,6 +556,10 @@ public final class SectionRuntime {
             if (isEntityMaterializationEnabled()) {
                 SectionEntityBridge.restoreSectionEntities(this.level, pos, data, false);
             }
+        }
+
+        if (isBlockMaterializationEnabled() && chunk instanceof LevelChunk levelChunk) {
+            promotePendingBlockEntities(levelChunk);
         }
 
         if (this.columns.containsKey(chunkKey)) {
@@ -905,6 +941,32 @@ public final class SectionRuntime {
         for (BlockPos blockPos : extracted) {
             chunk.removeBlockEntity(blockPos);
         }
+
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
+                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<BlockPos, CompoundTag> entry = iterator.next();
+            BlockPos blockPos = entry.getKey();
+            if (SectionPos.asLong(blockPos) != sectionPos) {
+                continue;
+            }
+
+            if (!data.getBlockEntities().containsKey(blockPos)) {
+                data.putBlockEntity(blockPos.immutable(), entry.getValue());
+            }
+            iterator.remove();
+        }
+    }
+
+    private void discardPendingBlockEntities(LevelChunk chunk, long sectionPos) {
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
+                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        while (iterator.hasNext()) {
+            BlockPos blockPos = iterator.next().getKey();
+            if (SectionPos.asLong(blockPos) == sectionPos) {
+                iterator.remove();
+            }
+        }
     }
 
     private void restoreBlockEntities(
@@ -918,7 +980,7 @@ public final class SectionRuntime {
         }
 
         List<BlockPos> restored = new ArrayList<>();
-        List<BlockPos> stale = new ArrayList<>();
+        List<BlockPos> discarded = new ArrayList<>();
         for (Map.Entry<BlockPos, CompoundTag> entry : data.getBlockEntities().entrySet()) {
             BlockPos blockPos = entry.getKey();
             if (SectionPos.asLong(blockPos) != sectionPos) {
@@ -930,7 +992,7 @@ public final class SectionRuntime {
                     SectionPos.sectionRelative(blockPos.getY()),
                     SectionPos.sectionRelative(blockPos.getZ()));
             if (!state.hasBlockEntity()) {
-                stale.add(blockPos);
+                discarded.add(blockPos);
                 continue;
             }
 
@@ -939,22 +1001,25 @@ public final class SectionRuntime {
                 continue;
             }
 
-            BlockEntity blockEntity = BlockEntity.loadStatic(
-                    blockPos,
-                    state,
-                    entry.getValue(),
-                    this.level.registryAccess());
+            BlockEntity blockEntity = createBlockEntity(blockPos, state, entry.getValue());
             if (blockEntity == null) {
+                MaxYMod.LOGGER.debug(
+                        "Discarding unrestorable block entity NBT at {} in section {}",
+                        blockPos,
+                        formatPos(sectionPos));
+                discarded.add(blockPos);
                 continue;
             }
 
             chunk.addAndRegisterBlockEntity(blockEntity);
             if (chunk.getBlockEntities().containsKey(blockPos)) {
                 restored.add(blockPos);
+            } else {
+                discarded.add(blockPos);
             }
         }
 
-        for (BlockPos blockPos : stale) {
+        for (BlockPos blockPos : discarded) {
             data.getBlockEntities().remove(blockPos);
         }
 
@@ -963,6 +1028,40 @@ public final class SectionRuntime {
                 data.getBlockEntities().remove(blockPos);
             }
         }
+    }
+
+    private void promotePendingBlockEntities(LevelChunk chunk) {
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
+                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<BlockPos, CompoundTag> entry = iterator.next();
+            BlockPos blockPos = entry.getKey();
+            BlockState state = chunk.getBlockState(blockPos);
+            if (!state.hasBlockEntity() || chunk.getBlockEntities().containsKey(blockPos)) {
+                iterator.remove();
+                continue;
+            }
+
+            BlockEntity blockEntity = createBlockEntity(blockPos, state, entry.getValue());
+            if (blockEntity == null) {
+                MaxYMod.LOGGER.debug("Discarding unrestorable pending block entity NBT at {}", blockPos);
+                iterator.remove();
+                continue;
+            }
+
+            chunk.addAndRegisterBlockEntity(blockEntity);
+            iterator.remove();
+        }
+    }
+
+    private BlockEntity createBlockEntity(BlockPos blockPos, BlockState state, CompoundTag tag) {
+        if ("DUMMY".equals(tag.getString("id"))) {
+            return state.getBlock() instanceof EntityBlock entityBlock
+                    ? entityBlock.newBlockEntity(blockPos, state)
+                    : null;
+        }
+
+        return BlockEntity.loadStatic(blockPos, state, tag, this.level.registryAccess());
     }
 
     private static void mergeSections(LevelChunkSection target, LevelChunkSection source) {

@@ -1,18 +1,32 @@
 package com.maxy.client;
 
+import org.slf4j.Logger;
+
+import com.mojang.logging.LogUtils;
+
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
 public final class FreeCamera {
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final double WALK_SPEED = 0.5D;
     private static final double SPRINT_SPEED = 2.0D;
+    private static final float MIN_PITCH = -90.0F;
+    private static final float MAX_PITCH = 90.0F;
+    private static final int TICK_LOG_INTERVAL = 20;
 
     private static boolean active;
     private static Vec3 position = Vec3.ZERO;
     private static float yaw;
     private static float pitch;
+    private static Vec3 savedPlayerPos = Vec3.ZERO;
+    private static float savedPlayerYaw;
+    private static float savedPlayerPitch;
+    private static boolean savedNoGravity;
+    private static int tickLogCounter;
 
     private FreeCamera() {
     }
@@ -22,15 +36,37 @@ public final class FreeCamera {
             return;
         }
 
-        active = !active;
         if (active) {
+            active = false;
+            mc.player.setNoGravity(savedNoGravity);
+            mc.player.setDeltaMovement(Vec3.ZERO);
+            mc.player.setPos(savedPlayerPos);
+            mc.player.setYRot(savedPlayerYaw);
+            mc.player.setXRot(savedPlayerPitch);
+            mc.player.setOldPosAndRot();
+            LOGGER.info("[FreeCamera] toggle active=false playerPos={} playerYaw={} playerPitch={} cameraPos={} cameraYaw={} cameraPitch={}",
+                    mc.player.position(), mc.player.getYRot(), mc.player.getXRot(), position, yaw, pitch);
+            mc.player.displayClientMessage(Component.translatable("maxy.freecam.off"), true);
+        } else {
+            savedPlayerPos = mc.player.position();
+            savedPlayerYaw = mc.player.getYRot();
+            savedPlayerPitch = mc.player.getXRot();
+            savedNoGravity = mc.player.isNoGravity();
             position = mc.player.getEyePosition();
-            yaw = mc.player.getYRot();
-            pitch = mc.player.getXRot();
+            yaw = savedPlayerYaw;
+            pitch = savedPlayerPitch;
+            active = true;
+            tickLogCounter = 0;
+            mc.player.setNoGravity(true);
+            mc.player.setDeltaMovement(Vec3.ZERO);
+            LOGGER.info("[FreeCamera] toggle active=true playerPos={} playerYaw={} playerPitch={} cameraPos={} cameraYaw={} cameraPitch={}",
+                    mc.player.position(), mc.player.getYRot(), mc.player.getXRot(), position, yaw, pitch);
+            mc.player.displayClientMessage(Component.translatable("maxy.freecam.on"), true);
         }
+    }
 
-        mc.player.displayClientMessage(
-                Component.literal("MaxY free camera: " + (active ? "ON" : "OFF")), true);
+    public static void reset() {
+        active = false;
     }
 
     public static void tick(Minecraft mc) {
@@ -38,8 +74,16 @@ public final class FreeCamera {
             return;
         }
 
-        yaw = mc.player.getYRot();
-        pitch = mc.player.getXRot();
+        mc.player.setDeltaMovement(Vec3.ZERO);
+        mc.player.setPos(savedPlayerPos);
+        mc.player.setYRot(savedPlayerYaw);
+        mc.player.setXRot(savedPlayerPitch);
+        mc.player.setOldPosAndRot();
+
+        if (++tickLogCounter % TICK_LOG_INTERVAL == 0) {
+            LOGGER.debug("[FreeCamera] tick cameraPos={} cameraYaw={} cameraPitch={} playerPos={} playerYaw={} playerPitch={}",
+                    position, yaw, pitch, mc.player.position(), mc.player.getYRot(), mc.player.getXRot());
+        }
 
         double forward = (mc.options.keyUp.isDown() ? 1.0D : 0.0D)
                 - (mc.options.keyDown.isDown() ? 1.0D : 0.0D);
@@ -63,6 +107,29 @@ public final class FreeCamera {
 
         double speed = mc.options.keySprint.isDown() ? SPRINT_SPEED : WALK_SPEED;
         position = position.add(movement.scale(speed));
+    }
+
+    public static void turn(double mouseDX, double mouseDY, double sensitivity, boolean invertY) {
+        if (!active) {
+            return;
+        }
+
+        double baseSensitivity = sensitivity * 0.6D + 0.2D;
+        double scale = baseSensitivity * baseSensitivity * baseSensitivity * 8.0D;
+        float yawDelta = (float) (mouseDX * scale);
+        float pitchDelta = (float) (mouseDY * scale) * (invertY ? -1.0F : 1.0F);
+        yaw = Mth.wrapDegrees(yaw + yawDelta);
+        pitch = Mth.clamp(pitch + pitchDelta, MIN_PITCH, MAX_PITCH);
+        if (yawDelta != 0.0F || pitchDelta != 0.0F) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                LOGGER.debug("[FreeCamera] turn mouseDX={} mouseDY={} cameraYaw={} cameraPitch={} playerYaw={} playerPitch={}",
+                        mouseDX, mouseDY, yaw, pitch, mc.player.getYRot(), mc.player.getXRot());
+            } else {
+                LOGGER.debug("[FreeCamera] turn mouseDX={} mouseDY={} cameraYaw={} cameraPitch={} player=null",
+                        mouseDX, mouseDY, yaw, pitch);
+            }
+        }
     }
 
     public static void applyToCamera(Camera camera) {

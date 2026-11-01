@@ -66,6 +66,11 @@ public class Config {
                     + "This intentionally gives up height-independent cost for the affected column.")
             .define("sectionGetSectionsCompatEnabled", true);
 
+    public static final ModConfigSpec.BooleanValue SECTION_NETWORK_SYNC_ENABLED = BUILDER
+            .comment("Whether MaxY sends custom section updates so clients follow server section "
+                    + "materialization and dematerialization instead of receiving whole-column block data.")
+            .define("sectionNetworkSyncEnabled", true);
+
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")
             .define("debugSectionBorders", false);
