@@ -138,6 +138,7 @@ MaxY selftest: X passed, 0 failed
 - `/maxy save`：权限 2，保存全部区块并给出成功/失败反馈；不需要 `/save-all`。
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
 - `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
+- `/maxy loadtest [count]`：可选直观负载对比。权限 2，默认召唤 500 只僵尸（范围 1..2000），在 `maxy:maxy_tall` 远处测试区依次显示 `active`、`moved-out`、`restored` 三组 `entities=... sectionActive=... avgTickMs=...`，最后输出 `MaxY loadtest: PASS`。`avgTickMs` 只用于对比当前机器上的 tick 耗时，不参与 PASS；测试结束会清理实体并把你送回原位。预期能看到实体数从 `count` 变为 0（移出 section）再恢复为 `count`。
 
 ## 6. 验收结论
 

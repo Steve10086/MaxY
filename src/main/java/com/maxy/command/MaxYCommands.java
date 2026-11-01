@@ -6,9 +6,11 @@ import java.util.List;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
+import com.maxy.selftest.MaxYEntityLoadTest;
 import com.maxy.selftest.MaxYPersistTest;
 import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
@@ -44,6 +46,10 @@ public final class MaxYCommands {
                         .then(Commands.literal("compat").executes(MaxYCommands::compat))
                         .then(Commands.literal("verify").executes(MaxYCommands::verify)))
                 .then(Commands.literal("selftest").executes(MaxYCommands::selftest))
+                .then(Commands.literal("loadtest")
+                        .executes(MaxYCommands::loadtest)
+                        .then(Commands.argument("count", IntegerArgumentType.integer())
+                                .executes(MaxYCommands::loadtestWithCount)))
                 .then(Commands.literal("benchmark").executes(MaxYCommands::benchmark))
                 .then(Commands.literal("save").executes(MaxYCommands::save))
                 .then(Commands.literal("persisttest")
@@ -161,6 +167,16 @@ public final class MaxYCommands {
         }
 
         return result;
+    }
+
+    private static int loadtest(CommandContext<CommandSourceStack> context) {
+        return MaxYEntityLoadTest.start(context.getSource(), MaxYEntityLoadTest.DEFAULT_COUNT);
+    }
+
+    private static int loadtestWithCount(CommandContext<CommandSourceStack> context) {
+        return MaxYEntityLoadTest.start(
+                context.getSource(),
+                IntegerArgumentType.getInteger(context, "count"));
     }
 
     private static int benchmark(CommandContext<CommandSourceStack> context) {

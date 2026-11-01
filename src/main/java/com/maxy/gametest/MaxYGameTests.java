@@ -1423,6 +1423,42 @@ public final class MaxYGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void loadTestCommandIsRegistered(GameTestHelper helper) {
+        CommandDispatcher<CommandSourceStack> dispatcher =
+                helper.getLevel().getServer().getCommands().getDispatcher();
+        CommandNode<CommandSourceStack> maxy = dispatcher.getRoot().getChild("maxy");
+        helper.assertTrue(maxy != null, "Expected /maxy to be registered");
+        if (maxy == null) {
+            return;
+        }
+
+        CommandNode<CommandSourceStack> loadtest = maxy.getChild("loadtest");
+        helper.assertTrue(
+                loadtest != null && loadtest.getCommand() != null,
+                "Expected an executable /maxy loadtest command");
+        if (loadtest == null) {
+            return;
+        }
+
+        CommandNode<CommandSourceStack> count = loadtest.getChild("count");
+        helper.assertTrue(
+                count != null && count.getCommand() != null,
+                "Expected an executable /maxy loadtest count argument");
+
+        CommandSourceStack level2 = helper.getLevel()
+                .getServer()
+                .createCommandSourceStack()
+                .withPermission(2);
+        helper.assertTrue(
+                maxy.getRequirement().test(level2),
+                "Expected /maxy loadtest to allow permission level 2");
+        helper.assertFalse(
+                maxy.getRequirement().test(level2.withPermission(1)),
+                "Expected /maxy loadtest to reject permission level 1");
+        helper.succeed();
+    }
+
     private static void assertActiveSectionsWithinHeight(
             GameTestHelper helper, SectionRuntime runtime, ServerLevel level) {
         int minSection = level.getMinSection();

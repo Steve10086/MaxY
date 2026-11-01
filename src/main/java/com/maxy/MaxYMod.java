@@ -3,6 +3,7 @@ package com.maxy;
 import org.slf4j.Logger;
 
 import com.maxy.network.SectionUpdatePayload;
+import com.maxy.selftest.MaxYEntityLoadTest;
 import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.logging.LogUtils;
 
@@ -85,6 +86,8 @@ public class MaxYMod {
         // Do not add this line if there are no @SubscribeEvent-annotated functions in this class, like onServerStarting() below.
         NeoForge.EVENT_BUS.register(this);
         NeoForge.EVENT_BUS.addListener(MaxYSelfTest::onServerTick);
+        NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPre);
+        NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPost);
 
         // Register the item to a creative tab
         modEventBus.addListener(this::addCreative);
