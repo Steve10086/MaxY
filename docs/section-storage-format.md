@@ -1,6 +1,6 @@
-# Section 存储格式（S1）
+# Section 存储格式（S1/S2）
 
-本文描述 MaxY 独立 section 持久化层，对应 `docs/design.md` 第 8.2 节。实现范围仅限数据模型、序列化和单 section 文件存储；`SectionRuntime` 的保存/加载接入由 S2 负责。
+本文描述 MaxY 独立 section 持久化层，对应 `docs/design.md` 第 8.2 节。S1 实现数据模型、序列化和单 section 文件存储；S2 已把 `SectionRuntime` 的物化、反物化、保存、卸载和关闭路径接入该存储层。
 
 ## 1. 路径布局
 
@@ -109,14 +109,26 @@ long[i] = short[4i] | short[4i+1] << 16 | short[4i+2] << 32 | short[4i+3] << 48
 5. 再加载被删除的 Y 返回空。
 6. 覆盖写、`SectionStore` 缓存加载、`saveDirty`、`delete`、`flush` 均单独验证。
 
-## 6. 未覆盖的 P2 类别
+## 6. 运行时接入（S2）
 
-本层只提供存储格式和 API，以下由后续子线程接入：
+`SectionRuntime` 构造时通过 `MinecraftServer.getWorldPath(LevelResource.ROOT)`、维度 key 和注册表创建 `SectionStorage`，并调用 `SectionStore.attachStorage`。路径或注册表不可用时只记录日志，运行时继续以内存模式工作。
 
-- `ColumnStore`：heightmap、structure starts/references、column 级 biomes/attachments。
-- 运行时保存/卸载：`SectionRuntime` 的 materialize/dematerialize 与 `SectionStorage` 接线。
+- `materializeSection(pos)` 先查内存，未命中再 `SectionStore.load(pos)`；优先安装文件中保存的 section，并用当前 live section 的方块合并保留新写入。
+- `dematerializeSection(pos)` 把非空 live section 写入 `SectionData`，清空 access 并标记 dirty；曾被物化但已被玩家清空的 section 会清空数据并删除对应文件；从未物化的文件数据保持不变。
+- `saveSectionsForChunk(chunk)` 只处理该 chunk 的 store 条目：dirty 的 dormant section 和 active section 都写入独立文件，不把 dormant section 恢复回 `LevelChunk`。
+- `ChunkMapMixin.save` 在 vanilla chunk 保存前调用 `saveSectionsForChunk`，不再调用整列 `restoreAllSections`。
+- `onChunkUnload` 先保存该 chunk 的 section，再清理内存条目；不恢复、不删除磁盘文件。
+- `close`/`onServerStopping` 保存 dirty section 并 flush，不再把整列 section 恢复到 chunk。
+- `SectionRuntime.columns` 使用 `ColumnStore`，并可通过 `getColumnStore(chunkKey)` 访问 column 级 heightmap/structure/biome/attachment 视图。
+
+`restoreAllSections` 整列恢复路径已删除，生产代码没有整列恢复调用。
+
+## 7. 未覆盖的 P2 类别
+
 - section 计划刻/流体刻的真实生命周期迁移（S3）。
 - section 光照生命周期迁移与 `updateSectionStatus` 协同（S3）。
-- section 实体加载/卸载生命周期（S4）。
+- section 实体加载/卸载的完整生命周期、跨 section 移动和乘客/载具边界（S4）。
 - 客户端 section 缓存、网络增量同步和垂直渲染（P4）。
 - 旧世界迁移和整列 region 文件兼容。
+
+本层已能序列化 tick/light/entity 数据，但运行时 dematerialize/materialize 还没有把这些类别与 live chunk 的 tick/light 调度器完整搬运；实体提取/恢复沿用现有 `SectionEntityBridge` 路径。

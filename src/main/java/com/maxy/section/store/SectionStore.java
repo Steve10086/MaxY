@@ -65,8 +65,12 @@ public final class SectionStore {
     }
 
     public boolean save(long pos) {
+        return this.save(pos, false);
+    }
+
+    public boolean save(long pos, boolean force) {
         SectionData data = this.sections.get(pos);
-        if (data == null || !data.isDirty()) {
+        if (data == null || (!force && !data.isDirty())) {
             return false;
         }
 

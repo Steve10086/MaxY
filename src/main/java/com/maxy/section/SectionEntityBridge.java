@@ -8,12 +8,16 @@ import java.util.UUID;
 import java.util.function.LongPredicate;
 
 import com.maxy.Config;
+import com.maxy.MaxYMod;
 import com.maxy.mixin.PersistentEntitySectionManagerAccess;
 import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStore;
 
+import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -122,6 +126,7 @@ public final class SectionEntityBridge {
         }
 
         List<Entity> entities = section.getEntities().toList();
+        boolean extracted = false;
         for (Entity entity : entities) {
             if (!isExtractable(entity)) {
                 continue;
@@ -142,6 +147,11 @@ public final class SectionEntityBridge {
             entity.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
             access.maxy$getKnownUuids().remove(entity.getUUID());
             data.putEntity(entity.getUUID(), tag);
+            extracted = true;
+        }
+
+        if (extracted) {
+            data.markDirty();
         }
     }
 
@@ -155,30 +165,109 @@ public final class SectionEntityBridge {
         }
 
         PersistentEntitySectionManager<Entity> manager = entityManager(level);
+        boolean changed = false;
         List<Map.Entry<UUID, CompoundTag>> pending = new ArrayList<>(data.getEntities().entrySet());
         for (Map.Entry<UUID, CompoundTag> entry : pending) {
             UUID uuid = entry.getKey();
             if (manager.isLoaded(uuid) || level.getEntity(uuid) != null) {
                 if (removeRestored) {
                     data.removeEntity(uuid);
+                    changed = true;
                 }
                 continue;
             }
 
-            Optional<Entity> created = EntityType.create(entry.getValue().copy(), level);
-            if (created.isEmpty()) {
+            CompoundTag tag = entry.getValue().copy();
+            tag.putUUID("UUID", uuid);
+            if (hasLoadedPassenger(manager, level, tag)) {
+                MaxYMod.LOGGER.debug(
+                        "Skipping MaxY section entity {} at {} because one of its passengers is already loaded",
+                        uuid,
+                        SectionPos.of(sectionPos));
                 continue;
             }
 
-            Entity entity = created.get();
-            if (!entity.getUUID().equals(uuid) || !level.addFreshEntity(entity)) {
+            Entity entity;
+            try {
+                Optional<Entity> created = EntityType.create(tag, level);
+                if (created.isEmpty()) {
+                    continue;
+                }
+
+                entity = created.get();
+            } catch (RuntimeException exception) {
+                MaxYMod.LOGGER.warn(
+                        "Discarding unreadable MaxY section entity {} at {}",
+                        uuid,
+                        SectionPos.of(sectionPos),
+                        exception);
+                if (removeRestored) {
+                    data.removeEntity(uuid);
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (!entity.getUUID().equals(uuid)) {
+                if (removeRestored) {
+                    data.removeEntity(uuid);
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (SectionPos.asLong(entity.blockPosition()) != sectionPos) {
+                MaxYMod.LOGGER.debug(
+                        "Discarding MaxY section entity {} at {} because it now belongs to {}",
+                        uuid,
+                        SectionPos.of(sectionPos),
+                        SectionPos.of(entity.blockPosition()));
+                if (removeRestored) {
+                    data.removeEntity(uuid);
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (!level.addFreshEntity(entity)) {
+                if (manager.isLoaded(uuid) || level.getEntity(uuid) != null) {
+                    if (removeRestored) {
+                        data.removeEntity(uuid);
+                        changed = true;
+                    }
+                }
                 continue;
             }
 
             if (removeRestored) {
                 data.removeEntity(uuid);
+                changed = true;
             }
         }
+
+        if (changed) {
+            data.markDirty();
+        }
+    }
+
+    private static boolean hasLoadedPassenger(
+            PersistentEntitySectionManager<Entity> manager,
+            ServerLevel level,
+            CompoundTag tag) {
+        ListTag passengers = tag.getList("Passengers", Tag.TAG_COMPOUND);
+        for (int index = 0; index < passengers.size(); index++) {
+            CompoundTag passenger = passengers.getCompound(index);
+            if (!passenger.hasUUID("UUID")) {
+                continue;
+            }
+
+            UUID passengerUuid = passenger.getUUID("UUID");
+            if (manager.isLoaded(passengerUuid) || level.getEntity(passengerUuid) != null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static boolean hasExtractableEntities(ServerLevel level, long sectionPos) {
@@ -205,7 +294,10 @@ public final class SectionEntityBridge {
     }
 
     private static boolean isExtractable(Entity entity) {
-        return !(entity instanceof ServerPlayer) && !entity.isAlwaysTicking() && !entity.isPassenger();
+        return !(entity instanceof ServerPlayer)
+                && !entity.isAlwaysTicking()
+                && !entity.isPassenger()
+                && !entity.isVehicle();
     }
 
     private static boolean isEntityMaterializationEnabled() {

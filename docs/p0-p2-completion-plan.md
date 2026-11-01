@@ -13,22 +13,25 @@
 
 - SectionHolder/SectionMap/SectionDistanceManager/TrackingView 已完成。
 - section ticket/active 生命周期、强制加载、视图范围（chunk view distance）已完成。
-- 缺：`SectionStatus` 的真实生命周期表达仍很薄；column facade 只有只读骨架；保存/加载仍依赖 vanilla 整列路径。
+- 缺：`SectionStatus` 的真实生命周期表达仍很薄。column facade 已由 `ColumnStore` 承接只读视图；保存/加载已由 S2 接入独立 section 存储。
 
 ### P2
 
 - 方块/方块实体/实体的内存迁移、section 网络更新包、随机刻/计划刻入口门控、section 光照状态更新已完成。
-- 缺：
-  - `ColumnStore`：heightmap、structure starts/references、biomes、attachments 的明确容器。
+- 已完成：
+  - `ColumnStore`：heightmap、structure starts/references、biomes、attachments 的只读容器。
   - `SectionStore` 独立持久化：方块/群系/方块实体/实体/tick/light/postprocessing/attachments。
-  - section 级计划刻/流体刻数据生命周期（目前只门控，不迁移）。
-  - section 级实体存储/加载/卸载（目前 NBT 在内存，保存前恢复依赖 vanilla）。
-  - 保存/卸载前 `restoreAllSections` 的整列恢复路径需要移除，改为 section 存储。
-  - `getSections()` 兼容/保存路径的整列物化边界需要明确测试。
+  - 保存/卸载/关闭路径接入 `SectionStore`，`restoreAllSections` 整列恢复路径已移除。
+  - `getSections()` 兼容/保存路径的整列物化边界已有 GameTest 覆盖。
+- 已完成：
+  - section 级计划刻/流体刻数据的运行时生命周期（S3）。
+  - section 级实体存储/加载/卸载的完整生命周期（S4）：跨 section 移动、文件缺失/损坏、载具边界已覆盖。
+  - section 光照数据与 `updateSectionStatus` 的运行时采集/恢复协同（S3）。
+- 缺：无（P2 收尾完成）。
 
 ## 2. 子线程任务
 
-### S1：Section 数据模型与独立存储（先行）
+### S1：Section 数据模型与独立存储（已完成）
 
 文件：
 - `com/maxy/section/store/SectionData.java`
@@ -49,7 +52,7 @@
 - `SectionStorageGameTests` 通过。
 - 不修改 `SectionRuntime`/保存路径（S2 接入）。
 
-### S2：ColumnStore 与运行时存储接入
+### S2：ColumnStore 与运行时存储接入（已完成）
 
 文件：
 - 新建 `com/maxy/section/store/ColumnStore.java`
@@ -70,7 +73,7 @@
 - GameTest 存储 round-trip 通过。
 - 真实客户端 selftest 仍 0 failed。
 
-### S3：section tick 与 light 生命周期
+### S3：section tick 与 light 生命周期（已完成）
 
 文件：
 - `SectionData`/`SectionSerializer`（与 S1 协作）
@@ -83,18 +86,31 @@
 - 采集/恢复 section 的 block/sky light DataLayer；与 `updateSectionStatus` 配合。
 - 测试：计划刻暂停/恢复；光照数据 round-trip；随机刻只作用于 active section。
 
-### S4：section 实体存储/加载/卸载
+### S4：section 实体存储/加载/卸载（已完成）
 
 文件：
 - `SectionEntityBridge`
-- `SectionRuntime`
-- `SectionSerializer`/`SectionData`
-- `MaxYGameTests`
+- `SectionRuntime`（实体分支）
+- `SectionData`（无格式变更）
+- 新建 `SectionEntityGameTests`
 
 内容：
 - 实体 NBT 进入 SectionStore，按 SectionPos 持久化；不再依赖 chunk unload 前的整列实体恢复。
-- `requestSectionLoad`/`processSectionUnload` 的 section 级生命周期；复用 `Visibility`/`RemovedReason.UNLOADED_TO_CHUNK`。
-- 测试：实体提取→flush→load→恢复，无丢失/重复；跨 section 移动；乘客/载具边界记录。
+- 提取/恢复路径补齐：
+  - 提取成功即 `SectionData.markDirty()`，避免“非激活 section 提取后未写盘”。
+  - dematerialize 不再要求 section 同时含方块；实体-only section 也会被提取。
+  - `onChunkUnload` 保存后清理内存，文件保留。
+  - 恢复前检查 `knownUuids` / `level.getEntity`，恢复成功从 SectionData 移除并标脏；重复 materialize 幂等。
+  - 恢复时校验 NBT UUID 与 SectionData key 一致、实体位置仍属于目标 section；损坏 NBT 捕获后丢弃条目，不崩溃。
+  - 文件缺失/损坏由 `SectionStorage` 捕获异常并视为空 section。
+- 载具/乘客策略：含乘客的载具（`isVehicle()`）与乘客本身都不迁移，保持在原 section；恢复含 `Passengers` 的旧 NBT 时，若任一乘客已加载则跳过该载具条目，避免拆分/重复。
+- 测试（`SectionEntityGameTests`）：
+  - `entityCrossSectionMoveDoesNotDuplicate`：active→inactive 提取、inactive→active 恢复，UUID/名称唯一。
+  - `entityPersistenceSurvivesStoreReload`：提取→写盘→清内存→磁盘 load→materialize；重复 materialize 不重复；缺失/损坏文件不崩溃。
+  - `entityUnloadSaveClearsInMemoryWithoutLosingFile`：保存→`onChunkUnload` 清内存→文件仍可读→`onChunkLoad`+materialize 恢复。
+  - `vehicleWithPassengerStaysInPlace`：载具+乘客在非激活 section 不被拆分提取。
+- 测试使用反射调用 `SectionRuntime` 的私有 `updateView(UUID, long, int)` 以只激活单个 section；仅测试用途，生产路径不变。
+- 验证：`compileJava`、`test`、`runGameTestServer`（31/31，含原 27 + 新增 4）、`build` 全绿。
 
 ### S5：P0/P1 收尾与 ensemble 自动化
 

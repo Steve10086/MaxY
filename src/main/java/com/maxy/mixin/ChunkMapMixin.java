@@ -2,7 +2,6 @@ package com.maxy.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.server.level.ChunkMap;
@@ -24,18 +23,14 @@ public abstract class ChunkMapMixin {
     private boolean maxy$saveWithInternalSectionsAccess(ChunkAccess chunk, Operation<Boolean> original) {
         SectionRuntime.beginInternalSectionsAccess();
         try {
-            this.maxy$restoreSectionsBeforeSave(chunk);
+            this.maxy$saveSectionsBeforeChunkSave(chunk);
             return original.call(chunk);
         } finally {
             SectionRuntime.endInternalSectionsAccess();
         }
     }
 
-    private void maxy$restoreSectionsBeforeSave(ChunkAccess chunk) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
-            return;
-        }
-
+    private void maxy$saveSectionsBeforeChunkSave(ChunkAccess chunk) {
         if (!(chunk instanceof LevelChunk)) {
             return;
         }
@@ -45,6 +40,6 @@ public abstract class ChunkMapMixin {
             return;
         }
 
-        runtime.restoreAllSections(chunk);
+        runtime.saveSectionsForChunk(chunk);
     }
 }
