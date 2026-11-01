@@ -16,8 +16,14 @@ import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
+import com.maxy.section.store.ColumnStore;
+import com.maxy.selftest.MaxYPersistTest;
+import com.maxy.selftest.MaxYSelfTest;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.tree.CommandNode;
 
 import io.netty.buffer.Unpooled;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
@@ -1256,6 +1262,164 @@ public final class MaxYGameTests {
                             + SectionPosKey.chunkKey(sectionKey) + ", vanilla=" + ChunkPos.asLong(x, z));
         }
 
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void columnStoreWrapsVanillaMetadataWithoutCompat(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1300);
+        long chunkKey = chunkPos.toLong();
+        int compatBefore = runtime.snapshot().compatColumns();
+        try {
+            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+            ColumnStore store = new ColumnStore(chunk);
+
+            helper.assertTrue(store.getChunk() == chunk, "ColumnStore must wrap the same LevelChunk");
+            helper.assertTrue(store.chunkKey() == chunkKey, "ColumnStore chunkKey must match ChunkPos.toLong");
+            helper.assertTrue(
+                    store.getMinSection() == chunk.getMinSection(),
+                    "ColumnStore min section must mirror the chunk");
+            helper.assertTrue(
+                    store.getMaxSection() == chunk.getMaxSection(),
+                    "ColumnStore max section must mirror the chunk");
+            helper.assertTrue(
+                    store.getSectionsCount() == chunk.getSectionsCount(),
+                    "ColumnStore section count must mirror the chunk");
+
+            Heightmap vanillaHeightmap = null;
+            for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
+                if (entry.getKey() == Heightmap.Types.WORLD_SURFACE) {
+                    vanillaHeightmap = entry.getValue();
+                    break;
+                }
+            }
+            helper.assertTrue(
+                    store.getHeightmap(Heightmap.Types.WORLD_SURFACE) == vanillaHeightmap,
+                    "ColumnStore must return the vanilla WORLD_SURFACE heightmap instance");
+            if (vanillaHeightmap != null) {
+                helper.assertTrue(
+                        store.getHeight(Heightmap.Types.WORLD_SURFACE, 8, 8)
+                                == chunk.getHeight(Heightmap.Types.WORLD_SURFACE, 8, 8),
+                        "ColumnStore getHeight must mirror the chunk heightmap");
+            }
+
+            helper.assertTrue(
+                    store.getStructureStarts().size() == chunk.getAllStarts().size(),
+                    "ColumnStore structure starts must mirror the chunk");
+            helper.assertTrue(
+                    store.getStructureReferences().size() == chunk.getAllReferences().size(),
+                    "ColumnStore structure references must mirror the chunk");
+
+            int sectionY = level.getMinSection();
+            LevelChunkSection section = store.getSection(sectionY);
+            helper.assertTrue(section != null, "ColumnStore must expose the bottom section");
+            helper.assertTrue(
+                    store.getBiomes(sectionY) != null,
+                    "ColumnStore must expose biomes for the bottom section");
+            helper.assertTrue(
+                    store.getSection(sectionY - 1) == null,
+                    "ColumnStore must reject sections below the level height");
+            helper.assertTrue(
+                    store.getBiomeAt(
+                            chunk.getPos().getMinBlockX() + 8,
+                            level.getMinBuildHeight() + 8,
+                            chunk.getPos().getMinBlockZ() + 8) != null,
+                    "ColumnStore must expose a biome at a block position");
+            helper.assertTrue(
+                    store.hasAttachments() == chunk.hasAttachments(),
+                    "ColumnStore attachment presence must mirror the chunk");
+            helper.assertTrue(
+                    store.getAttachmentHolder() == chunk.getAttachmentHolder(),
+                    "ColumnStore must expose the chunk attachment holder");
+
+            helper.assertFalse(
+                    runtime.isCompatColumn(chunkKey),
+                    "Reading ColumnStore metadata must not enter compatibility mode");
+            helper.assertTrue(
+                    runtime.snapshot().compatColumns() == compatBefore,
+                    "compatColumns changed while reading ColumnStore metadata");
+        } finally {
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void benchmarkSummaryReportsRuntimeCounters(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        String summary = MaxYSelfTest.benchmarkSummary(level);
+        helper.assertTrue(
+                summary.contains("sectionsCount=" + level.getSectionsCount()),
+                "Benchmark summary must report sectionsCount: " + summary);
+        helper.assertTrue(
+                summary.contains("baseline1024="),
+                "Benchmark summary must report the 1024 baseline flag: " + summary);
+        helper.assertTrue(
+                summary.contains("maxPerColumn="),
+                "Benchmark summary must report maxPerColumn: " + summary);
+        helper.assertTrue(
+                summary.contains("lastTickNanos="),
+                "Benchmark summary must report lastTickNanos: " + summary);
+        helper.assertTrue(
+                summary.contains("randomTickCalls=") && summary.contains("randomTickSections="),
+                "Benchmark summary must report random tick counts: " + summary);
+        helper.assertTrue(
+                summary.contains("compatColumns=") && summary.contains("guardHits="),
+                "Benchmark summary must report compatColumns and guardHits: " + summary);
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void saveAndPersistCommandsAreRegistered(GameTestHelper helper) {
+        CommandDispatcher<CommandSourceStack> dispatcher =
+                helper.getLevel().getServer().getCommands().getDispatcher();
+        CommandNode<CommandSourceStack> maxy = dispatcher.getRoot().getChild("maxy");
+        helper.assertTrue(maxy != null, "Expected /maxy to be registered");
+        if (maxy == null) {
+            return;
+        }
+
+        CommandNode<CommandSourceStack> save = maxy.getChild("save");
+        helper.assertTrue(
+                save != null && save.getCommand() != null,
+                "Expected an executable /maxy save command");
+        CommandNode<CommandSourceStack> persist = maxy.getChild("persisttest");
+        helper.assertTrue(persist != null, "Expected /maxy persisttest to be registered");
+        if (persist != null) {
+            for (String subcommand : List.of("setup", "check", "clear")) {
+                CommandNode<CommandSourceStack> child = persist.getChild(subcommand);
+                helper.assertTrue(
+                        child != null && child.getCommand() != null,
+                        "Expected an executable /maxy persisttest " + subcommand + " command");
+            }
+        }
+
+        CommandSourceStack level2 = helper.getLevel()
+                .getServer()
+                .createCommandSourceStack()
+                .withPermission(2);
+        helper.assertTrue(
+                maxy.getRequirement().test(level2),
+                "Expected /maxy to allow permission level 2");
+        helper.assertFalse(
+                maxy.getRequirement().test(level2.withPermission(1)),
+                "Expected /maxy to reject permission level 1");
+
+        helper.assertTrue(
+                MaxYPersistTest.DIAMONDS == 3,
+                "Persist scene must place exactly 3 diamonds in the chest");
+        helper.assertTrue(
+                "maxy-persist-zombie".equals(MaxYPersistTest.ZOMBIE_NAME),
+                "Persist zombie name must stay stable across restarts");
         helper.succeed();
     }
 

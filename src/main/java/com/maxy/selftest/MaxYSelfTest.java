@@ -3,6 +3,7 @@ package com.maxy.selftest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import com.maxy.Config;
@@ -585,6 +586,44 @@ public final class MaxYSelfTest {
         }
         this.loadProofViewIds.clear();
         this.runtime.tick();
+
+        String benchmark = benchmarkSummary(this.level);
+        MaxYMod.LOGGER.info("MaxY selftest BENCHMARK {}", benchmark);
+        send("[MaxY selftest] BENCHMARK " + benchmark);
+    }
+
+    public static String benchmarkSummary(ServerLevel level) {
+        SectionRuntime runtime = SectionRuntime.get(level);
+        StringBuilder summary = new StringBuilder(192);
+        summary.append("dimension=").append(level.dimension().location())
+                .append(" minBuildHeight=").append(level.getMinBuildHeight())
+                .append(" height=").append(level.getHeight())
+                .append(" sectionsCount=").append(level.getSectionsCount())
+                .append(" baseline1024=")
+                .append(level.getHeight() == 1024 && level.getMinBuildHeight() == -64 ? "yes" : "no");
+        if (runtime == null) {
+            summary.append(" runtime=absent");
+            return summary.toString();
+        }
+
+        SectionRuntime.SectionStats stats = runtime.snapshot();
+        SectionRuntime.LoadProof proof = runtime.getLoadProof();
+        summary.append(" active=").append(stats.activeSections())
+                .append(" maxPerColumn=").append(proof.maxActiveSectionsPerColumn())
+                .append('/').append(proof.sectionsCount())
+                .append(" columnsAtCapacity=").append(proof.columnsAtCapacity())
+                .append(" guardHits=").append(proof.columnGuardHits())
+                .append(" compatColumns=").append(stats.compatColumns())
+                .append(" lastTickNanos=").append(stats.lastTickNanos())
+                .append(" lastTickMs=").append(String.format(Locale.ROOT, "%.3f", stats.lastTickNanos() / 1_000_000.0D))
+                .append(" randomTickCalls=").append(stats.randomTickCalls())
+                .append(" randomTickSections=").append(stats.randomTickSections())
+                .append(" holders=").append(stats.holders())
+                .append(" visible=").append(stats.visibleHolders())
+                .append(" storeSections=").append(stats.storeSections())
+                .append(" maxVerticalRadius=")
+                .append(SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
+        return summary.toString();
     }
 
     private void forcedStart() {
@@ -850,6 +889,7 @@ public final class MaxYSelfTest {
 
     private void pass(String message) {
         this.passed++;
+        MaxYMod.LOGGER.info("MaxY selftest PASS {}", message);
         send("[MaxY selftest] PASS " + message);
     }
 
@@ -861,6 +901,7 @@ public final class MaxYSelfTest {
 
     private void skip(String message) {
         this.skipped++;
+        MaxYMod.LOGGER.info("MaxY selftest SKIP {}", message);
         send("[MaxY selftest] SKIP " + message);
     }
 
@@ -886,6 +927,7 @@ public final class MaxYSelfTest {
                 this.passed,
                 this.failed,
                 this.skipped);
+        MaxYMod.LOGGER.info("MaxY selftest: {} passed, {} failed", this.passed, this.failed);
         if (this.skipped > 0) {
             send("[MaxY selftest] " + this.skipped + " check(s) skipped");
         }
@@ -898,6 +940,7 @@ public final class MaxYSelfTest {
     }
 
     private static void summaryTo(ServerPlayer player, int passed, int failed) {
+        MaxYMod.LOGGER.info("MaxY selftest: {} passed, {} failed", passed, failed);
         player.sendSystemMessage(Component.literal(
                 "MaxY selftest: " + passed + " passed, " + failed + " failed"));
     }

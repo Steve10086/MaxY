@@ -6,8 +6,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
+
+import javax.annotation.Nullable;
 
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionStatus;
@@ -15,9 +18,95 @@ import com.maxy.section.SectionStatus;
 public final class SectionStore {
     private final LinkedHashMap<Long, SectionData> sections = new LinkedHashMap<>();
     private final Map<Long, LinkedHashSet<Long>> byChunk = new LinkedHashMap<>();
+    private SectionStorage storage;
+
+    public SectionStore() {
+        this(null);
+    }
+
+    public SectionStore(SectionStorage storage) {
+        this.storage = storage;
+    }
+
+    @Nullable
+    public SectionStorage getStorage() {
+        return this.storage;
+    }
+
+    public void attachStorage(SectionStorage storage) {
+        this.storage = storage;
+    }
 
     public SectionData get(long pos) {
         return this.sections.get(pos);
+    }
+
+    @Nullable
+    public SectionData load(long pos) {
+        SectionData data = this.sections.get(pos);
+        if (data != null) {
+            return data;
+        }
+
+        SectionStorage currentStorage = this.storage;
+        if (currentStorage == null) {
+            return null;
+        }
+
+        Optional<SectionData> loaded = currentStorage.load(pos);
+        if (loaded.isEmpty()) {
+            return null;
+        }
+
+        SectionData result = loaded.get();
+        this.sections.put(pos, result);
+        this.index(pos);
+        return result;
+    }
+
+    public boolean save(long pos) {
+        SectionData data = this.sections.get(pos);
+        if (data == null || !data.isDirty()) {
+            return false;
+        }
+
+        SectionStorage currentStorage = this.storage;
+        if (currentStorage == null || !currentStorage.save(pos, data)) {
+            return false;
+        }
+
+        data.clearDirty();
+        return true;
+    }
+
+    public int saveDirty() {
+        if (this.storage == null) {
+            return 0;
+        }
+
+        int saved = 0;
+        for (SectionData data : List.copyOf(this.sections.values())) {
+            if (data.isDirty() && this.save(data.getPos())) {
+                saved++;
+            }
+        }
+
+        return saved;
+    }
+
+    public boolean flush() {
+        SectionStorage currentStorage = this.storage;
+        return currentStorage == null || currentStorage.flush();
+    }
+
+    public boolean delete(long pos) {
+        SectionStorage currentStorage = this.storage;
+        if (currentStorage != null && !currentStorage.delete(pos)) {
+            return false;
+        }
+
+        this.remove(pos);
+        return true;
     }
 
     public SectionData getOrCreate(long pos, SectionStatus status) {

@@ -3,7 +3,23 @@
 适用版本：MaxY 0.1.0（NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21）。
 你只需要会进游戏、输入命令、走动和观察，不需要改配置文件，也不需要手动记坐标或输入 NBT。
 
-## 1. 一键自测（必做）
+## 1. 游戏内验收（必做）
+
+### 1.1 自动化脚本（可选，推荐先跑）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1
+```
+
+报告在 `run/logs/ensemble-test-report.txt`。
+
+- 脚本默认只跑构建、单测、GameTest 和服务端日志冒烟，**不会启动客户端，也不会自动按键、聚焦窗口或输入命令**。
+- 客户端自测和重启持久化在报告里标记为 `MANUAL`，需要你按下面 1.2 / 1.3 自己完成。
+- 如果 `run/eula.txt` 未接受，服务端冒烟会显示 `SKIP`，不影响游戏内验收。
+- 加 `-RunClient` 只会启动客户端，命令仍由你自己输入；脚本不会替你执行 `/maxy selftest`。
+- 自动化层出现 `FAIL` 时，把报告和同目录日志发给开发者。
+
+### 1.2 客户端自测 `/maxy selftest`
 
 进入任意已加载的世界，输入：
 
@@ -25,9 +41,55 @@ MaxY selftest: X passed, 0 failed
 ```
 
 - 看到 `0 failed` 即表示这一项通过。
-- 自测会输出一条 `load proof: maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
+- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。同一行还会显示 `active`、`lastTickNanos`、`randomTickCalls/Sections`、`compatColumns` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
+
+### 1.3 重启持久化 `/maxy persisttest`
+
+不需要 `/save-all`。按下面三步操作：
+
+1. 在任意已加载世界输入：
+
+   ```
+   /maxy persisttest setup
+   ```
+
+   等待聊天栏出现：
+
+   ```
+   MaxY persisttest: setup complete, restart world then run /maxy persisttest check
+   ```
+
+2. 退出世界并重新进入，或者完全重启客户端，再进入同一个世界。
+
+3. 输入：
+
+   ```
+   /maxy persisttest check
+   ```
+
+   看到下面这一行即通过：
+
+   ```
+   MaxY persisttest: PASS
+   ```
+
+   如果看到 `MaxY persisttest: FAIL missing: ...`，把该行截图发给开发者。
+
+4. 检查完成后输入 `/maxy persisttest clear` 清理测试区。
+
+说明：
+
+- 测试区在 `maxy:maxy_tall` 的远处（12008, 500, 12008），包含一个石头方块、一个装有 3 颗钻石的箱子和一只名为 `maxy-persist-zombie` 的持久化僵尸。
+- `setup` 成功后不会自动 check；必须重启世界后再执行 check，否则会提示“未重启”失败，避免把内存中的场景误报为持久化成功。
+- `check` 只验证一次，不会循环重试。
+- 如果维度未加载或保存失败，命令会立即输出 `FAIL`。
+
+### 1.4 手动保存
+
+- 不要使用 `/save-all`：它是原版命令，要求权限等级 4，测试玩家通常只有 `/maxy` 的等级 2，客户端会显示未知命令。
+- 如果需要手动保存，使用 `/maxy save`（权限 2）。它内部调用 `saveEverything(true, true, true)`，成功或失败都会在聊天栏提示。
 
 ## 2. 1024 高度维度（必做）
 
@@ -56,7 +118,7 @@ MaxY selftest: X passed, 0 failed
 
 ## 4. 常规游戏内视觉复核（可选，但建议做一次）
 
-详细检查已经由第 1 节的一键自测自动完成。这里只做一次最简单的肉眼确认，不需要搭大型装置：
+详细检查已经由第 1 节的游戏内自测自动完成。这里只做一次最简单的肉眼确认，不需要搭大型装置：
 
 1. 在 `maxy:maxy_tall` 的高处放一个箱子，里面放 3 个钻石；旁边放一个石头方块。
 2. 走远或向下移动，直到它们从视野中消失，再走回来。
@@ -72,14 +134,17 @@ MaxY selftest: X passed, 0 failed
 
 ## 5. 可选检查
 
+- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`lastTickNanos`、`randomTickCalls/Sections`、`compatColumns`、`guardHits` 和 `baseline1024=yes/no`，同时验证列上限保护。它不修改世界。
+- `/maxy save`：权限 2，保存全部区块并给出成功/失败反馈；不需要 `/save-all`。
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
 - `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
 
 ## 6. 验收结论
 
-- **一键自测通过 + 第 2/3/4 节视觉检查通过 = P0-P2 验收通过。**
-- 第 5 节是可选项，不影响 P0-P2 结论。
-- 自测或视觉检查失败时，把聊天栏输出截图发给开发者，不要继续做后面的边界测试。
+- **游戏内一键自测 `0 failed` + 持久化 check `PASS` + 第 2/3 节检查通过 = P0-P2 验收通过。**
+- 如果先跑了 ensemble 脚本，自动化层应全部 `PASS` 或 `SKIP`（EULA 未接受时服务端冒烟为 `SKIP`）；客户端和重启步骤仍以聊天栏结果为准。
+- 第 4 节视觉复核可选；第 5 节可选，不影响 P0-P2 结论。
+- 自测、持久化或视觉检查失败时，把报告或聊天栏输出截图发给开发者，不要继续做后面的边界测试。
 
 ## 7. P3/P4 边界说明
 
@@ -92,5 +157,6 @@ P3/P4 不属于本次玩家验收范围：
 - 兼容模式（`getSections()`）会让该列放弃高度解耦，属于已知取舍。
 - 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护。
 - 自由相机只移动相机，不改变服务端加载范围；要看区块装卸请移动玩家。
+- `/save-all` 是原版权限等级 4 命令，验收流程不使用；持久化和手动保存分别使用 `/maxy persisttest` 与 `/maxy save`（权限 2）。
 
 以上边界即使出现现象，也不影响 P0-P2 验收。
