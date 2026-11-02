@@ -188,7 +188,57 @@
    - 保存/重载、实体/方块实体/tick/light round-trip；
    - 性能对比：active vs dormant section 的 tick/内存/网络成本。
 
-## 7. 结论
+## 7. 工作量与兼容性影响
+
+### 7.1 工作量估算
+
+正确语义不是对当前空气壳的局部修补，而是把 section 提升为真正的生命周期单位，覆盖 P2 剩余部分和 P4 客户端。按一个有 NeoForge 经验、熟悉 1.21.1 chunk/渲染系统的开发者估算：
+
+| 工作包 | 内容 | 估算 |
+|---|---|---|
+| S-A 服务端 block 访问 | dormant section 的 `getBlockState/getFluidState/getNoiseBiome` read-through、按需加载、缓存、未加载哨兵 | 1-2 周 |
+| S-B 更新/tick 边界 | neighbor/shape update 跨 dormant 边界延迟或跳过、section 级 tick/随机刻/计划刻/红石/流体语义 | 1-2 周 |
+| S-C heightmap/light | 列级 heightmap 与 section 休眠的一致性、section 级 light 采集/恢复/客户端光照 | 1-2 周 |
+| C-A 客户端 section 缓存 | `ClientSectionCache`、按 SectionPos 的接收/卸载/缓存 | 1-2 周 |
+| C-B 客户端渲染 | `ViewArea`/`SectionOcclusionGraph`/`RenderSection` 的 section 级可见性、边界编译、dormant section 不按空气参与 | 2-4 周 |
+| C-C 网络/实体/BE/光照同步 | section 状态包、实体/方块实体/光照的 section 同步 | 1-2 周 |
+| 兼容/测试 | vanilla 行为对照、常见世界生成/渲染/redstone mod、性能与回归 | 1-2 周 |
+
+合计约 **6-12 周**（与 `docs/design.md` 对 P2-P5 的 7-13 周估算同一量级）。如果只做服务端 read-through + 更新门控、不做客户端 section 渲染，约 **3-5 周**，但客户端仍会把 dormant section 当空气，问题只解决一半。
+
+### 7.2 兼容性破坏
+
+#### 硬破坏（不兼容）
+
+- 直接读取 `LevelChunk.sections` 数组或假设 `getSections()` 永远返回完整 dense 数据的 mod：需要进入兼容模式，或修改 mod。
+- 依赖原版客户端 chunk 缓存/整列包的客户端 mod、光影/渲染 mod：自定义 section 协议和渲染缓存后不兼容。
+- 直接读写 vanilla chunk NBT section 列表的工具/备份/转换 mod：section 数据在独立文件中，列 NBT 不再完整。
+- 依赖 chunk 级实体存储、chunk 级 BE/tick 容器的 mod：需要 section 级适配或兼容模式。
+- 依赖 `getBlockState` 在未加载区域返回空气/可加载 chunk 的 mod：dormant section 的 read-through/哨兵语义会改变返回值。
+
+#### 软破坏（行为/性能差异）
+
+- 红石/流体/方块更新时序：跨 dormant 边界的更新被延迟到 section 激活，可能改变 contraption 的瞬时行为。
+- 随机刻/计划刻/实体 tick：只作用于 active section，边界方块的行为与 vanilla chunk 不完全一致。
+- heightmap/light：列级 heightmap 仍表示生成范围，section 休眠后 `getBlockState` 与 `getHeight` 可能短暂不一致；客户端光照需要额外同步。
+- 性能：read-through/按需加载可能引入同步 section 加载；需要缓存和异步策略，否则边界查询会变慢。
+- 兼容模式：`getSections()` 触发整列物化，成本与高度解耦失效；这是设计 10.2 的显式取舍。
+
+#### 可控破坏（建议的兼容策略）
+
+- 保留 column facade 和 `getSections()` 兼容模式；未接入的 mod 进入兼容模式。
+- 方块 section 物化/卸载默认关闭，完成服务端 read-through + 客户端 section 渲染后再默认开启。
+- 提供 per-dimension / per-mod 的 section 生命周期开关和 column-atomic fallback。
+- 自定义 `ChunkGenerator` 通过 `SectionAwareChunkGenerator` opt-in；未接入的生成器走 column 模式。
+- 先做服务端 read-through + 更新门控（不改变客户端），再分阶段做 P4；每阶段保留可回退开关。
+
+### 7.3 结论
+
+- 这套语义会把当前“section 数据缓存 + 空气占位”提升为“section 生命周期”，工作量约为当前 P0-P2 垂直切片的 **2-4 倍**，并会触及 P4 客户端。
+- 兼容性破坏集中在：直接操作 `LevelChunk.sections`/整列 NBT/原版客户端缓存/红石时序的 mod；普通方块/实体/存储 API 可以通过 read-through 和兼容模式保持。
+- 如果目标是“和原版 chunk 卸载同级”，就必须接受这部分工作量和兼容边界；如果只做服务端 read-through，可以显著降低破坏，但不能解决客户端渲染不一致。
+
+## 8. 结论
 
 - 当前问题不是单个方块 bug，而是 **section 卸载语义不完整**：把 section 换成空气只实现了“数据腾空”，没有实现原版 chunk 卸载所依赖的整列原子生命周期、block 访问语义和客户端渲染语义。
 - 原版 chunk 系统的关键是 **column 原子 + chunk 级 tick/渲染/存储**；它没有“已加载 chunk 内空气 section = 未加载”的概念。
