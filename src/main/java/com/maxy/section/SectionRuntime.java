@@ -63,7 +63,6 @@ public final class SectionRuntime {
     private static final int ACTIVE_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
-    private static final ThreadLocal<Integer> INTERNAL_SECTIONS_ACCESS_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private final ServerLevel level;
@@ -76,7 +75,6 @@ public final class SectionRuntime {
     private final Map<Long, Integer> activeCounts;
     private final Map<Long, LinkedHashSet<Long>> activeByChunk;
     private final Set<Long> pendingActiveAdditions;
-    private final Set<Long> compatColumns;
     private final Set<Long> pendingUnloadPositions;
     private final Set<Long> chunksNeedingReextraction;
     private final Set<Long> chunksNeedingEntityExtraction;
@@ -99,7 +97,6 @@ public final class SectionRuntime {
         this.activeCounts = new HashMap<>();
         this.activeByChunk = new HashMap<>();
         this.pendingActiveAdditions = new LinkedHashSet<>();
-        this.compatColumns = new HashSet<>();
         this.pendingUnloadPositions = new HashSet<>();
         this.chunksNeedingReextraction = new HashSet<>();
         this.chunksNeedingEntityExtraction = new HashSet<>();
@@ -168,23 +165,6 @@ public final class SectionRuntime {
         for (SectionRuntime runtime : runtimes) {
             runtime.close();
         }
-    }
-
-    public static void beginInternalSectionsAccess() {
-        INTERNAL_SECTIONS_ACCESS_DEPTH.set(INTERNAL_SECTIONS_ACCESS_DEPTH.get() + 1);
-    }
-
-    public static void endInternalSectionsAccess() {
-        int depth = INTERNAL_SECTIONS_ACCESS_DEPTH.get() - 1;
-        if (depth <= 0) {
-            INTERNAL_SECTIONS_ACCESS_DEPTH.remove();
-        } else {
-            INTERNAL_SECTIONS_ACCESS_DEPTH.set(depth);
-        }
-    }
-
-    public static boolean isInternalSectionsAccess() {
-        return INTERNAL_SECTIONS_ACCESS_DEPTH.get() > 0;
     }
 
     public static boolean tryBeginBlockEntityMaterialization() {
@@ -485,7 +465,6 @@ public final class SectionRuntime {
         long chunkKey = chunk.getPos().toLong();
         this.saveSectionsForChunk(chunk);
         this.store.flush();
-        this.compatColumns.remove(chunkKey);
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
 
@@ -502,61 +481,6 @@ public final class SectionRuntime {
             this.store.remove(pos);
         }
         this.columns.remove(chunkKey);
-    }
-
-    public boolean isCompatColumn(long chunkKey) {
-        return this.compatColumns.contains(chunkKey);
-    }
-
-    public void enterCompatMode(LevelChunk chunk) {
-        if (!Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
-            return;
-        }
-
-        long chunkKey = chunk.getPos().toLong();
-        if (!this.columns.containsKey(chunkKey) || !this.compatColumns.add(chunkKey)) {
-            return;
-        }
-
-        int chunkX = chunk.getPos().x;
-        int chunkZ = chunk.getPos().z;
-        int sectionCount = chunk.getSectionsCount();
-        DormantSectionHolder holder = (DormantSectionHolder) chunk;
-        for (int index = 0; index < sectionCount; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            this.materializeSection(SectionPos.asLong(chunkX, sectionY, chunkZ));
-            holder.maxy$setDormantSection(index, false);
-        }
-    }
-
-    public boolean exitCompatMode(long chunkKey) {
-        return this.compatColumns.remove(chunkKey);
-    }
-
-    public boolean exitCompatMode(LevelChunk chunk) {
-        if (chunk == null || chunk.getLevel() != this.level) {
-            return false;
-        }
-
-        long chunkKey = chunk.getPos().toLong();
-        if (!this.exitCompatMode(chunkKey)) {
-            return false;
-        }
-
-        if (isBlockMaterializationEnabled() || isEntityMaterializationEnabled()) {
-            int chunkX = chunk.getPos().x;
-            int chunkZ = chunk.getPos().z;
-            int sectionCount = chunk.getSectionsCount();
-            for (int index = 0; index < sectionCount; index++) {
-                int sectionY = chunk.getSectionYFromSectionIndex(index);
-                long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-                if (!this.isActive(pos)) {
-                    this.dematerializeSection(pos);
-                }
-            }
-        }
-
-        return true;
     }
 
     public void materializeSection(long pos) {
@@ -643,10 +567,6 @@ public final class SectionRuntime {
     }
 
     public void dematerializeSection(long pos) {
-        if (this.compatColumns.contains(SectionPosKey.chunkKey(pos))) {
-            return;
-        }
-
         boolean materializeBlocks = isBlockMaterializationEnabled();
         boolean materializeEntities = isEntityMaterializationEnabled();
         if (!materializeBlocks && !materializeEntities) {
@@ -803,7 +723,7 @@ public final class SectionRuntime {
         }
 
         long chunkKey = chunk.getPos().toLong();
-        if (!this.columns.containsKey(chunkKey) || this.compatColumns.contains(chunkKey)) {
+        if (!this.columns.containsKey(chunkKey)) {
             return;
         }
 
@@ -838,7 +758,6 @@ public final class SectionRuntime {
     public SectionStats snapshot() {
         return new SectionStats(
                 this.columns.size(),
-                this.compatColumns.size(),
                 this.activeCounts.size(),
                 this.sectionMap.size(),
                 this.sectionMap.visibleSize(),
@@ -872,7 +791,6 @@ public final class SectionRuntime {
                 maxActiveSectionsPerColumn,
                 columnsAtCapacity,
                 this.columnGuardHits,
-                this.compatColumns.size(),
                 this.activeByChunk.size());
     }
 
@@ -993,10 +911,6 @@ public final class SectionRuntime {
                 return;
             }
 
-            if (this.compatColumns.contains(chunkKey)) {
-                return;
-            }
-
             if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
                 LevelChunkSection chunkSection = column.getSection(SectionPosKey.y(pos));
                 if (chunkSection == null) {
@@ -1047,7 +961,6 @@ public final class SectionRuntime {
         this.activeCounts.clear();
         this.activeByChunk.clear();
         this.pendingActiveAdditions.clear();
-        this.compatColumns.clear();
         this.pendingUnloadPositions.clear();
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
@@ -1238,7 +1151,7 @@ public final class SectionRuntime {
 
             long chunkKey = iterator.next();
             examined++;
-            if (!this.columns.containsKey(chunkKey) || this.compatColumns.contains(chunkKey)) {
+            if (!this.columns.containsKey(chunkKey)) {
                 iterator.remove();
                 continue;
             }
@@ -1433,13 +1346,11 @@ public final class SectionRuntime {
             int maxActiveSectionsPerColumn,
             int columnsAtCapacity,
             long columnGuardHits,
-            int compatColumns,
             int activeColumns) {
     }
 
     public record SectionStats(
             int columns,
-            int compatColumns,
             int activeSections,
             int holders,
             int visibleHolders,

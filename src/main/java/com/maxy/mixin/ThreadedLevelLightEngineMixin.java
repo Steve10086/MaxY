@@ -16,7 +16,7 @@ public abstract class ThreadedLevelLightEngineMixin {
             at = @At(
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
-    private LevelChunkSection[] maxy$getSectionsWithoutCompat(ChunkAccess chunk) {
+    private LevelChunkSection[] maxy$getSections(ChunkAccess chunk) {
         if (chunk instanceof ImposterProtoChunk imposter) {
             return ((ChunkAccessAccessor) imposter.getWrapped()).maxy$getSectionsArray();
         }

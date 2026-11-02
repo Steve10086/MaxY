@@ -252,7 +252,6 @@ public final class MaxYSelfTest {
                 case DORMANT_CHECK_2 -> dormantCheck(true);
                 case TELEPORT_UP_2 -> teleportUp();
                 case ACTIVE_CHECK_2 -> activeCheck(true);
-                case COMPAT_CHECK -> compatCheck();
                 case LOAD_PROOF -> loadProof();
                 case FORCED_START -> forcedStart();
                 case FORCED_CHECK -> forcedCheck();
@@ -330,10 +329,6 @@ public final class MaxYSelfTest {
         this.level.getChunkSource().addRegionTicket(TicketType.START, this.chunkPos, TICKET_RADIUS, Unit.INSTANCE);
         this.ticketAdded = true;
         this.chunk = this.level.getChunk(this.chunkPos.x, this.chunkPos.z);
-        if (this.runtime.isCompatColumn(this.chunkKey)) {
-            fail("test chunk unexpectedly entered compat mode before preparation; exiting it");
-            this.runtime.exitCompatMode(this.chunk);
-        }
 
         buildScene();
         this.runtime.extractInactiveSections(this.chunk);
@@ -531,33 +526,6 @@ public final class MaxYSelfTest {
         pinPlayer(this.pinX, this.pinY, this.pinZ);
     }
 
-    private void compatCheck() {
-        if (!Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
-            skip("compat mode: sectionGetSectionsCompatEnabled=false");
-            return;
-        }
-
-        if (this.runtime.isCompatColumn(this.chunkKey)) {
-            this.runtime.exitCompatMode(this.chunk);
-        }
-
-        this.runtime.enterCompatMode(this.chunk);
-        check(this.runtime.isCompatColumn(this.chunkKey),
-                "compat mode entered for the test chunk",
-                "compat mode did not activate for the test chunk");
-
-        boolean exited = this.runtime.exitCompatMode(this.chunk);
-        check(exited && !this.runtime.isCompatColumn(this.chunkKey),
-                "compat mode exited for the test chunk",
-                "compat mode did not exit for the test chunk");
-
-        boolean survived = this.runtime.isActive(this.platformSectionPos)
-                && (!blocksEnabled() || platformIntact());
-        check(survived,
-                "active section survived compat exit",
-                "active section was damaged by compat exit");
-    }
-
     private void loadProof() {
         this.loadProofViewIds.clear();
         for (int sectionY = this.level.getMinSection(); sectionY < this.level.getMaxSection(); sectionY++) {
@@ -572,23 +540,20 @@ public final class MaxYSelfTest {
         SectionRuntime.LoadProof proof = this.runtime.getLoadProof();
         MaxYMod.LOGGER.info(
                 "MaxY selftest load proof: sectionsCount={} maxPerColumn={} columnsAtCapacity={} "
-                        + "guardHits={} compatColumns={} activeColumns={}",
+                        + "guardHits={} activeColumns={}",
                 proof.sectionsCount(),
                 proof.maxActiveSectionsPerColumn(),
                 proof.columnsAtCapacity(),
                 proof.columnGuardHits(),
-                proof.compatColumns(),
                 proof.activeColumns());
         check(proof.maxActiveSectionsPerColumn() < proof.sectionsCount(),
                 "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
                         + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                        + " guardHits=" + proof.columnGuardHits()
-                        + " compatColumns=" + proof.compatColumns(),
+                        + " guardHits=" + proof.columnGuardHits(),
                 "load proof failed: maxPerColumn=" + proof.maxActiveSectionsPerColumn()
                         + "/" + proof.sectionsCount()
                         + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                        + " guardHits=" + proof.columnGuardHits()
-                        + " compatColumns=" + proof.compatColumns());
+                        + " guardHits=" + proof.columnGuardHits());
 
         for (UUID viewId : this.loadProofViewIds) {
             this.runtime.removeView(viewId);
@@ -622,7 +587,6 @@ public final class MaxYSelfTest {
                 .append('/').append(proof.sectionsCount())
                 .append(" columnsAtCapacity=").append(proof.columnsAtCapacity())
                 .append(" guardHits=").append(proof.columnGuardHits())
-                .append(" compatColumns=").append(stats.compatColumns())
                 .append(" lastTickNanos=").append(stats.lastTickNanos())
                 .append(" lastTickMs=").append(String.format(Locale.ROOT, "%.3f", stats.lastTickNanos() / 1_000_000.0D))
                 .append(" randomTickCalls=").append(stats.randomTickCalls())
@@ -681,14 +645,6 @@ public final class MaxYSelfTest {
         this.finished = true;
         SCHEDULED_STEPS.clear();
         try {
-            if (this.runtime.isCompatColumn(this.chunkKey)) {
-                if (this.chunk == null) {
-                    this.runtime.exitCompatMode(this.chunkKey);
-                } else {
-                    this.runtime.exitCompatMode(this.chunk);
-                }
-            }
-
             if (this.forcedTestActive) {
                 this.level.setChunkForced(this.forcedChunkX, this.forcedChunkZ, false);
                 this.forcedTestActive = false;
@@ -707,7 +663,7 @@ public final class MaxYSelfTest {
             }
 
             this.runtime.removeView(this.player.getUUID());
-            if (this.chunk != null && !this.runtime.isCompatColumn(this.chunkKey)) {
+            if (this.chunk != null) {
                 this.runtime.extractInactiveSections(this.chunk);
             }
 
@@ -1009,7 +965,6 @@ public final class MaxYSelfTest {
         DORMANT_CHECK_2(30),
         TELEPORT_UP_2(10),
         ACTIVE_CHECK_2(20),
-        COMPAT_CHECK(10),
         LOAD_PROOF(15),
         FORCED_START(10),
         FORCED_CHECK(15),

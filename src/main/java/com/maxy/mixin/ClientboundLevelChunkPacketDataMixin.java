@@ -15,7 +15,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
             at = @At(
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
-    private static LevelChunkSection[] maxy$calculateChunkSizeWithoutCompat(LevelChunk chunk) {
+    private static LevelChunkSection[] maxy$calculateChunkSize(LevelChunk chunk) {
         return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
     }
 
@@ -24,7 +24,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
             at = @At(
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
-    private static LevelChunkSection[] maxy$extractChunkDataWithoutCompat(LevelChunk chunk) {
+    private static LevelChunkSection[] maxy$extractChunkData(LevelChunk chunk) {
         return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
     }
 }

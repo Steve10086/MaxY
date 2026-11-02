@@ -22,7 +22,7 @@
   - `ColumnStore`：heightmap、structure starts/references、biomes、attachments 的只读容器。
   - `SectionStore` 独立持久化：方块/群系/方块实体/实体/tick/light/postprocessing/attachments。
   - 保存/卸载/关闭路径接入 `SectionStore`，`restoreAllSections` 整列恢复路径已移除。
-  - `getSections()` 兼容/保存路径的整列物化边界已有 GameTest 覆盖。
+  - `getSections()` 固定返回原版 dense 数组、dormant 空占位且不物化，已有 GameTest 覆盖。
 - 已完成：
   - section 级计划刻/流体刻数据的运行时生命周期（S3）。
   - section 级实体存储/加载/卸载的完整生命周期（S4）：跨 section 移动、文件缺失/损坏、载具边界已覆盖。
@@ -123,7 +123,7 @@
 
 内容：
 - `/maxy benchmark` 或 selftest 输出 1024 基线：active sections、maxPerColumn、lastTick、guardHits。
-- column facade 兼容回归：`getSections()` 只对显式兼容列生效；保存/正常路径不触发。
+- column facade 回归：`getSections()` 固定返回 dense 数组，dormant 位置为空占位；保存/正常路径不物化。
 - ensemble 脚本：构建→单测→GameTest→runServer 维度冒烟→runClient quickPlay→`/maxy selftest`→重启后持久化检查→汇总 PASS/FAIL；用户只看报告。
 - `SectionStatus` 生命周期最小表达：holder persisted status 只反映 LOADED/FULL，不伪造生成阶段。
 
@@ -132,7 +132,7 @@
 | 层 | 命令/入口 | 覆盖 |
 |---|---|---|
 | L0 单元 | `gradlew test` | 契约、holder/map/distance/tracking/store/serializer |
-| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/物化/存储/实体/BE/tick/light/compat/load proof |
+| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/物化/存储/实体/BE/tick/light/getSections dense 占位/load proof |
 | L2 服务端 | `gradlew runServer` | 1024 维度实际加载、保存/停止无错误 |
 | L3 客户端 | `scripts/ensemble-test.ps1` / `runClient` | quickPlay、`/maxy selftest`、freecam、网络 section 更新 |
 | L4 重启 | 脚本重启客户端/服务端 | section 存档、BE、实体、tick/light 持久化 |
@@ -140,6 +140,6 @@
 
 验收门槛：
 - L0/L1/L2 全绿。
-- L3 selftest `0 failed`，`compatColumns=0`，无 DUMMY BE 警告。
+- L3 selftest `0 failed`，`maxPerColumn < sectionsCount`，无 DUMMY BE 警告。
 - L4 重启后方块/BE/实体恢复，无重复/丢失。
 - L5 `maxPerColumn < sectionsCount`，`guardHits` 可 >0。

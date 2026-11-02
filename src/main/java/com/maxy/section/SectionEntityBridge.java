@@ -91,11 +91,6 @@ public final class SectionEntityBridge {
             return;
         }
 
-        SectionRuntime runtime = SectionRuntime.get(level);
-        if (runtime != null && runtime.isCompatColumn(chunkKey)) {
-            return;
-        }
-
         EntitySectionStorage<Entity> storage = manager(level).maxy$getSectionStorage();
         long[] sectionPositions = storage.getExistingSectionPositionsInChunk(chunkKey).toArray();
         for (long sectionPos : sectionPositions) {

@@ -52,12 +52,6 @@ public class Config {
                     + "and restore them when the section becomes active, is saved, or is unloaded.")
             .define("sectionEntityMaterializationEnabled", true);
 
-    public static final ModConfigSpec.BooleanValue SECTION_GET_SECTIONS_COMPAT_ENABLED = BUILDER
-            .comment("Design 10.2 compatibility boundary: when vanilla or a mod calls LevelChunk.getSections(), "
-                    + "materialize the whole column, return the full array, and stop dematerializing that column. "
-                    + "This intentionally gives up height-independent cost for the affected column.")
-            .define("sectionGetSectionsCompatEnabled", true);
-
     public static final ModConfigSpec.BooleanValue SECTION_NETWORK_SYNC_ENABLED = BUILDER
             .comment("Whether MaxY sends custom section updates so clients follow server section "
                     + "materialization and dematerialization instead of receiving whole-column block data.")

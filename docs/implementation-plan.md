@@ -108,7 +108,7 @@
 - `FullSectionStatus`：`INACCESSIBLE < FULL < BLOCK_TICKING < ENTITY_TICKING`，用显式 rank。
 - `SectionLevel` 数值镜像 `ChunkLevel`，但依赖关系以后由 `SectionPyramid` 提供；P1 先使用固定 `MAX_LEVEL`。
 - `SectionPosKey` 必须与 `net.minecraft.core.SectionPos` 的位布局一致：x 22 位、y 20 位、z 22 位，均带符号。
-- 内部代码只使用 `SectionAccess`/`SectionStore` 的稀疏接口，不调用 `LevelChunk.getSections()`；兼容 facade 调用时才物化。
+- 内部代码只使用 `SectionAccess`/`SectionStore` 的稀疏接口，不调用 `LevelChunk.getSections()`；`getSections()` 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不整列物化。
 - `SectionRuntime` 的激活集合是派生结果，不是第二套状态机；section 状态仍以 `SectionStatus` 为准。
 - 所有 mixin 注入点必须检查配置开关；关闭时行为与 vanilla 等价。
 - 不修改 `BlockPos`/`SectionPos` 打包；demo 高度 1024 在合法范围内。

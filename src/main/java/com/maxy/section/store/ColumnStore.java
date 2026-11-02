@@ -22,7 +22,7 @@ import net.neoforged.neoforge.attachment.AttachmentType;
 import net.neoforged.neoforge.attachment.IAttachmentHolder;
 
 /**
- * Read-only compatibility view over the column metadata that vanilla still stores in a
+ * Read-only view over the column metadata that vanilla still stores in a
  * {@link LevelChunk}: heightmaps, structure starts/references, biomes and data attachments.
  *
  * <p>This class never migrates or replaces vanilla storage. It exists so the rest of MaxY can

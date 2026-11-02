@@ -1,7 +1,7 @@
 # MaxY 交接文档
 
 最后更新：2026-11-02  
-当前提交：`355564f Add Iris and Sodium compatibility report for section-first plan`（S6/S7 变更尚未提交）  
+当前提交：`9b1a942 Align selftest with server read-through semantics`（getSections dense 清理在工作树中，未提交）  
 环境：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21 / Gradle 9.2.1
 
 ## 1. 当前进度
@@ -19,10 +19,11 @@
 - S6：服务端 dormant read-through：`getBlockState`/`getFluidState`/`getNoiseBiome` 从 `SectionStore`/section 文件读取，写入前自动物化；客户端仍保持 air proxy。
 - S7：`LevelChunk.getBlockEntity` 命中 dormant section 时先物化/恢复再到原版查询，物化失败/空 section 返回 null，避免方块状态与 BE 不一致。
 - S7：`SectionStore` 缺失文件负缓存；`put`/`getOrCreate`/`save`/`delete`/`clear` 维护失效，重复 miss 不再同步读盘。
-- S7：新增 5 个跨 section GameTest（BE、甘蔗计划刻、红石/流体、heightmap、负缓存）；GameTest 42/42。
+- S7：新增 5 个跨 section GameTest（BE、甘蔗计划刻、红石/流体、heightmap、负缓存）。
+- getSections 清理：`getSections()` 固定返回原版 dense 数组（长度 `level.getSectionsCount()`），dormant 位置用空 `LevelChunkSection` 占位，不触发整列物化；`/maxy sections` 只保留 status|dump|verify，统计不再包含整列状态字段。
 - 客户端：F6 freecam（玩家冻结、鼠标独立转向、WASD 只移动相机）、section 边界调试渲染、F3 HUD。
-- 网络：最小 section 方块/方块实体更新包；初始区块包不触发 `getSections()` 兼容模式。
-- 工具：`/maxy selftest`、`/maxy persisttest`、`/maxy loadtest`、`/maxy benchmark`、`/maxy sections status|dump|verify|compat`、`/maxy save`、`/maxy dim`。
+- 网络：最小 section 方块/方块实体更新包；初始区块包直接读取 dense section 数组，不触发物化。
+- 工具：`/maxy selftest`、`/maxy persisttest`、`/maxy loadtest`、`/maxy benchmark`、`/maxy sections status|dump|verify`、`/maxy save`、`/maxy dim`。
 - Ensemble 脚本：`scripts/ensemble-test.ps1`（L0-L2 自动化；L3/L4 手动步骤）。
 
 ### 尚未实现（后续 P3/P4）
@@ -31,7 +32,8 @@
 - P4：完整客户端 `ClientSectionCache`、垂直 `RenderSection` 窗口、完整 section 协议、实体/方块实体/光照 section 同步。
 - 旧世界/旧 section 格式迁移。
 - 计划刻 `pendingTicks`、light 异步线程、载具/乘客等边缘场景仍未完全覆盖。
-- 服务端边界：跨 dormant 的 neighbor/shape update 时序、light 物化后同 tick 可见性、heightmap section 级重建、`getSections()` 兼容模式整列物化仍待完善。
+- 服务端边界：跨 dormant 的 neighbor/shape update 时序、light 物化后同 tick 可见性、heightmap section 级重建仍待完善。
+- `dormant` 是 MaxY 派生术语，不是原版状态；由 `FullSectionStatus`/ticket 派生，`DormantSectionHolder` 的 BitSet 只是 read-through 缓存。`getSections()` 的 dense 数组中 dormant 位置是空占位，不会物化。
 
 ## 2. 关键架构
 
@@ -119,14 +121,13 @@ ServerLevel
 
 | 命令 | 权限 | 用途 |
 |---|---|---|
-| `/maxy selftest` | 2 | 一键自动验收：方块/BE/实体/强制加载/compat/负载证明 |
+| `/maxy selftest` | 2 | 一键自动验收：方块/BE/实体/强制加载/负载证明 |
 | `/maxy persisttest setup\|check\|clear` | 2 | 跨重启持久化验收 |
 | `/maxy loadtest [count]` | 2 | 召唤 N 个实体，对比 active / moved-out / restored 的实体数和 avgTickMs |
-| `/maxy benchmark` | 2 | 输出 sectionsCount、maxPerColumn、lastTick、随机刻、compat、guard、1024 基线 |
+| `/maxy benchmark` | 2 | 输出 sectionsCount、maxPerColumn、lastTick、随机刻、guard、1024 基线 |
 | `/maxy sections status` | 2 | 运行时 section 统计 |
 | `/maxy sections dump` | 2 | 列出 active section（最多 100 条） |
 | `/maxy sections verify` | 2 | 生命周期一致性检查 |
-| `/maxy sections compat` | 2 | 显式让当前 column 进入 `getSections()` 兼容模式 |
 | `/maxy save` | 2 | `saveEverything(true,true,true)`，替代权限 4 的 `/save-all` |
 | `/maxy dim` | 2 | 传送到 `maxy:maxy_tall` |
 
@@ -139,7 +140,6 @@ ServerLevel
 - `sectionLifecycleEnabled`：总开关。
 - `sectionBlockMaterializationEnabled`：方块/BE section 物化。
 - `sectionEntityMaterializationEnabled`：实体 section 物化。
-- `sectionGetSectionsCompatEnabled`：`getSections()` 兼容模式。
 - `sectionNetworkSyncEnabled`：section 更新包。
 - `sectionTickBudgetMs`：section 生命周期每 tick 预算。
 - `debugSectionBorders`：section 边界渲染。
@@ -162,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 当前结果：
 
 - 单元测试：77 passed。
-- GameTest：42/42 passed（37 个既有 + 5 个 S7 跨 section 测试）。
+- GameTest：40/40 passed（删除 3 个 compat 测试并新增 1 个 getSections dense 测试后的数量）。
 - Ensemble L0/L1：PASS。
 - L2 `runServer` 冒烟：需要 `run/eula.txt` 中 `eula=true`；未接受时为 SKIP。此前已单独验证 `maxy:maxy_tall` 实际加载、height=1024。
 
@@ -172,7 +172,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 .\gradlew.bat runClient
 ```
 
-- `/maxy selftest`：29 passed / 0 failed；`load proof maxPerColumn=63/64`、`compatColumns=0`；无 DUMMY/ERROR。
+- `/maxy selftest`：26 passed / 0 failed；`load proof maxPerColumn=63/64`；无 DUMMY/ERROR。
 - `/maxy persisttest setup` → 重启 → `check`：PASS；石头、箱子、3 钻石、命名僵尸恢复。
 - `/maxy loadtest 500`：PASS；实体数 active=500、moved-out=0、restored=500。`avgTickMs` 有波动，建议多跑几次看趋势。
 
@@ -186,7 +186,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 1. **P3 生成仍是 vanilla column 生成**：当前 section 生命周期是加载/存档层，不是完整 3D 生成。P3 需要 `SectionStep`/`SectionPyramid`/`SectionGenerationTask`、3D 依赖/写半径、结构 bounding box、feature 垂直写半径。
 2. **P4 客户端仍不完整**：初始 chunk 包仍是整列结构；客户端继续使用 air proxy，没有 `ClientSectionCache`、垂直 `RenderSection` 窗口、完整实体/光照 section 同步。
 3. **保存路径**：活跃 section 仍会进入 vanilla chunk NBT；dormant section 走独立文件。若要求完全禁止整列 NBT，需要重写 `ChunkSerializer` 的 section 序列化路径。
-4. **兼容模式**：`getSections()` 会让该 column 整列物化，是设计 10.2 的显式边界；正常流程 `compatColumns=0`。
+4. **`getSections()` 语义**：固定返回原版 dense 数组，dormant 位置是空 `LevelChunkSection` 占位，不整列物化；直接读数组的调用方需要接受空占位或改走 `getBlockState` read-through。
 5. **服务端边界**：跨 dormant 的 neighbor/shape update 仍可能立即执行；light 恢复走异步队列，物化后同 tick 内 `getDataLayerData` 可能暂为 null；heightmap 仍是 column 级数据，测试只覆盖与 read-through 顶部一致。以上需要延迟/跳过策略或 section 级重建。
 6. **方块实体语义**：dormant 的 `getBlockEntity` 现在会触发整 section 物化（含 BE/tick/light），调用方必须接受这次同步加载；空 section/无数据时返回 null，不会创建新 BE。
 7. **边缘场景**：载具/乘客、pending ticks、light 异步线程、旧存档迁移仍未完整覆盖。
@@ -195,7 +195,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 ## 8. 交接检查
 
 - [ ] S6/S7 变更尚未提交，当前 HEAD 为 `355564f`；交接前先 review/commit。
-- [x] `gradlew test`、`runGameTestServer`（42/42）、`build` 通过。
+- [x] `gradlew test`、`runGameTestServer`（40/40）、`build` 通过。
 - [x] `docs/ensemble-test-plan.md`、`docs/acceptance-checklist.md` 可执行。
 - [x] `run/`、`build/` 在 `.gitignore`，不提交测试世界/日志。
 - [ ] 交接前确认没有游戏/服务端残留进程。

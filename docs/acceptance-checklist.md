@@ -41,7 +41,7 @@ MaxY selftest: X passed, 0 failed
 ```
 
 - 看到 `0 failed` 即表示这一项通过。
-- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。同一行还会显示 `active`、`lastTickNanos`、`randomTickCalls/Sections`、`compatColumns` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
+- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。同一行还会显示 `active`、`lastTickNanos`、`randomTickCalls/Sections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
 
@@ -130,11 +130,11 @@ MaxY selftest: X passed, 0 failed
 - 箱子里仍然是 3 个钻石。
 - 没有出现重复的箱子或方块。
 
-如果这一步正常，视觉复核通过。僵尸、熔炉、火把、强制加载、兼容模式等细节以第 1 节自测结果为准。
+如果这一步正常，视觉复核通过。僵尸、熔炉、火把、强制加载等细节以第 1 节自测结果为准。
 
 ## 5. 可选检查
 
-- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`lastTickNanos`、`randomTickCalls/Sections`、`compatColumns`、`guardHits` 和 `baseline1024=yes/no`，同时验证列上限保护。它不修改世界。
+- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`lastTickNanos`、`randomTickCalls/Sections`、`guardHits` 和 `baseline1024=yes/no`，同时验证列上限保护。它不修改世界。
 - `/maxy save`：权限 2，保存全部区块并给出成功/失败反馈；不需要 `/save-all`。
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
 - `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
@@ -153,9 +153,9 @@ P3/P4 不属于本次玩家验收范围：
 
 - 地形生成仍由原版区块生成器完成，还没有 section 级独立生成。
 - 已实现最小的 section 方块/方块实体更新包，但还没有 `ClientSectionCache`、垂直渲染窗口、实体 section 同步和光照 section 同步；初始区块包仍是整列结构。
-- 休眠数据目前是内存态，依赖区块卸载/保存前的恢复路径，没有独立 section 存档格式；保存/兼容模式可能短暂物化整列数据，但不计入 active section 范围，active 数仍受 `< sectionsCount` 硬上限保护。
+- 休眠数据走独立 section 存档；保存/卸载路径只处理该 chunk 的 store 条目，不整列恢复。`getSections()` 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不物化，也不计入 active section 范围；active 数仍受 `< sectionsCount` 硬上限保护。
 - 计划刻、流体刻、光照仍是区块级数据，只按 section 做入口门控。
-- 兼容模式（`getSections()`）会让该列放弃高度解耦，属于已知取舍。
+- 直接读取 `getSections()` 数组的调用方会在 dormant 位置看到空占位；需要已保存数据时应使用 `getBlockState`/`getFluidState` read-through。
 - 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护。
 - 自由相机只移动相机，不改变服务端加载范围；要看区块装卸请移动玩家。
 - `/save-all` 是原版权限等级 4 命令，验收流程不使用；持久化和手动保存分别使用 `/maxy persisttest` 与 `/maxy save`（权限 2）。

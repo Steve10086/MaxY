@@ -5,18 +5,21 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.network.SectionUpdatePayload;
+import com.maxy.section.DormantSectionHolder;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.ColumnStore;
+import com.maxy.section.store.SectionData;
 import com.maxy.selftest.MaxYPersistTest;
 import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.brigadier.CommandDispatcher;
@@ -33,7 +36,6 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkLevel;
@@ -634,7 +636,7 @@ public final class MaxYGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void getSectionsCompatMaterializesColumn(GameTestHelper helper) {
+    public static void getSectionsReturnsVanillaSizedArrayWithoutMaterializing(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -642,16 +644,13 @@ public final class MaxYGameTests {
             return;
         }
 
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
-                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()
-                || !Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
             helper.succeed();
             return;
         }
 
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         ChunkPos chunkPos = reserveTestChunk(level, origin, 600);
-        long chunkKey = chunkPos.toLong();
         int chunkX = chunkPos.x;
         int chunkZ = chunkPos.z;
         LevelChunk chunk = level.getChunk(chunkX, chunkZ);
@@ -662,74 +661,81 @@ public final class MaxYGameTests {
                 chunk.getPos().getMinBlockX() + 8,
                 SectionPos.sectionToBlockCoord(sectionY) + 8,
                 chunk.getPos().getMinBlockZ() + 8);
-
-        helper.assertFalse(
-                runtime.isActive(sectionPos),
-                "Test section should start inactive: " + sectionPos);
-        helper.assertFalse(
-                runtime.isCompatColumn(chunkKey),
-                "Test chunk should not start in compatibility mode");
-
-        level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
-
         UUID playerId = UUID.randomUUID();
-        runtime.updateView(playerId, sectionPos);
-        runtime.tick();
-        runtime.removeView(playerId);
-        runtime.tick();
 
-        LevelChunkSection dormant = chunk.getSection(index);
-        helper.assertTrue(
-                dormant != null && dormant.hasOnlyAir(),
-                "Expected the test section to be dematerialized before getSections()");
-        helper.assertTrue(
-                level.getBlockState(blockPos).is(Blocks.STONE),
-                "Expected dormant read-through to expose the stored stone");
-        helper.assertFalse(
-                runtime.isCompatColumn(chunkKey),
-                "Dematerializing the inactive section should not enter compatibility mode");
+        try {
+            helper.assertFalse(
+                    runtime.isActive(sectionPos),
+                    "Test section should start inactive: " + sectionPos);
 
-        LevelChunkSection[] sections = chunk.getSections();
+            level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
+            runtime.updateView(playerId, sectionPos);
+            runtime.tick();
+            runtime.removeView(playerId);
+            runtime.tick();
 
-        helper.assertTrue(
-                runtime.isCompatColumn(chunkKey),
-                "Expected getSections() to put the column into compatibility mode");
-        helper.assertTrue(
-                sections.length == chunk.getSectionsCount(),
-                "Expected the compatibility array to cover the full column, got " + sections.length
-                        + " of " + chunk.getSectionsCount());
-        for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+            LevelChunkSection dormant = chunk.getSection(index);
             helper.assertTrue(
-                    sections[sectionIndex] != null,
-                    "Expected compatibility section " + sectionIndex + " to be materialized");
+                    dormant != null && dormant.hasOnlyAir(),
+                    "Expected the test section to be dematerialized before getSections()");
+            helper.assertTrue(
+                    level.getBlockState(blockPos).is(Blocks.STONE),
+                    "Expected dormant read-through to expose the stored stone");
+
+            SectionData stored = runtime.getStore().get(sectionPos);
+            if (stored == null) {
+                helper.fail("Expected the dormant section data to stay in SectionStore");
+                return;
+            }
+
+            long storageLoadsBefore = runtime.getStore().getStorageLoadCount();
+            Set<Long> activeBefore = runtime.getActiveSections();
+
+            LevelChunkSection[] sections = chunk.getSections();
+
+            helper.assertTrue(
+                    sections.length == level.getSectionsCount(),
+                    "Expected a vanilla-sized section array of " + level.getSectionsCount()
+                            + ", got " + sections.length);
+            helper.assertTrue(
+                    sections[index] != null && sections[index].hasOnlyAir(),
+                    "Expected the dormant section slot to stay empty after getSections()");
+
+            DormantSectionHolder holder = (DormantSectionHolder) chunk;
+            for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+                if (holder.maxy$isDormantSection(sectionIndex)) {
+                    helper.assertTrue(
+                            sections[sectionIndex] != null && sections[sectionIndex].hasOnlyAir(),
+                            "Expected dormant section " + sectionIndex + " to be an empty placeholder");
+                }
+            }
+
+            helper.assertTrue(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "getSections() must not materialize the dormant section into the chunk");
+            helper.assertTrue(
+                    runtime.getStore().getStorageLoadCount() == storageLoadsBefore,
+                    "getSections() must not load section data from SectionStore");
+            helper.assertTrue(
+                    runtime.getStore().get(sectionPos) == stored && stored.getAccess() == null,
+                    "getSections() must not attach a live section access");
+            helper.assertTrue(
+                    runtime.getActiveSections().equals(activeBefore),
+                    "getSections() must not change the active section set");
+            helper.assertFalse(
+                    runtime.isActive(sectionPos),
+                    "getSections() must not activate the dormant section");
+            helper.assertTrue(
+                    level.getBlockState(blockPos).is(Blocks.STONE),
+                    "Expected dormant read-through to stay intact after getSections()");
+
+            level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
+        } finally {
+            runtime.removeView(playerId);
+            runtime.tick();
+            releaseTestChunk(level, chunkPos);
         }
-        helper.assertTrue(
-                !chunk.getSection(index).hasOnlyAir(),
-                "Expected compatibility mode to materialize the dormant section");
-        helper.assertTrue(
-                level.getBlockState(blockPos).is(Blocks.STONE),
-                "Expected compatibility mode to restore the stone from SectionStore");
 
-        runtime.tick();
-        runtime.extractInactiveSections(chunk);
-
-        helper.assertTrue(
-                runtime.isCompatColumn(chunkKey),
-                "Expected the column to stay in compatibility mode after tick()");
-        helper.assertTrue(
-                level.getBlockState(blockPos).is(Blocks.STONE),
-                "Expected the compatibility column to survive extractInactiveSections()");
-        helper.assertTrue(
-                !chunk.getSection(index).hasOnlyAir(),
-                "Expected the compatibility section to stay materialized after tick()");
-
-        level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
-        runtime.exitCompatMode(chunkKey);
-        runtime.extractInactiveSections(chunk);
-        helper.assertFalse(
-                runtime.isCompatColumn(chunkKey),
-                "Expected exitCompatMode to leave compatibility mode");
-        releaseTestChunk(level, chunkPos);
         helper.succeed();
     }
 
@@ -816,95 +822,6 @@ public final class MaxYGameTests {
         runtime.removeView(playerId);
         runtime.tick();
         releaseTestChunk(level, chunkPos);
-        helper.succeed();
-    }
-
-    @GameTest(template = "empty", timeoutTicks = 300)
-    public static void chunkLoadDoesNotEnterCompatMode(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        SectionRuntime runtime = SectionRuntime.get(level);
-        if (runtime == null) {
-            helper.fail("SectionRuntime is not registered for the game test level");
-            return;
-        }
-
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
-                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()
-                || !Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
-            helper.succeed();
-            return;
-        }
-
-        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int compatBefore = runtime.snapshot().compatColumns();
-        ChunkPos chunkPos = reserveTestChunk(level, origin, 700);
-        long chunkKey = chunkPos.toLong();
-
-        try {
-            helper.assertFalse(
-                    runtime.isCompatColumn(chunkKey),
-                    "Loading chunk " + chunkPos + " must not enter compatibility mode");
-            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
-            int highestFilled = chunk.getHighestFilledSectionIndex();
-            helper.assertTrue(
-                    highestFilled >= -1 && highestFilled < chunk.getSectionsCount(),
-                    "Unexpected highest filled section index " + highestFilled);
-            runtime.tick();
-
-            helper.assertFalse(
-                    runtime.isCompatColumn(chunkKey),
-                    "Chunk " + chunkPos + " entered compatibility mode during load or tick");
-            helper.assertTrue(
-                    runtime.snapshot().compatColumns() == compatBefore,
-                    "compatColumns changed from " + compatBefore + " to "
-                            + runtime.snapshot().compatColumns() + " while loading " + chunkPos);
-        } finally {
-            releaseTestChunk(level, chunkPos);
-        }
-
-        helper.succeed();
-    }
-
-    @GameTest(template = "empty", timeoutTicks = 200)
-    public static void chunkPacketDoesNotEnterCompatMode(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        SectionRuntime runtime = SectionRuntime.get(level);
-        if (runtime == null) {
-            helper.fail("SectionRuntime is not registered for the game test level");
-            return;
-        }
-
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
-                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()
-                || !Config.SECTION_GET_SECTIONS_COMPAT_ENABLED.get()) {
-            helper.succeed();
-            return;
-        }
-
-        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int compatBefore = runtime.snapshot().compatColumns();
-        ChunkPos chunkPos = reserveTestChunk(level, origin, 900);
-        long chunkKey = chunkPos.toLong();
-
-        try {
-            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
-            helper.assertFalse(
-                    runtime.isCompatColumn(chunkKey),
-                    "Chunk " + chunkPos + " entered compatibility mode before packet construction");
-
-            new ClientboundLevelChunkPacketData(chunk);
-
-            helper.assertFalse(
-                    runtime.isCompatColumn(chunkKey),
-                    "Constructing a chunk packet must not enter compatibility mode for " + chunkPos);
-            helper.assertTrue(
-                    runtime.snapshot().compatColumns() == compatBefore,
-                    "compatColumns changed from " + compatBefore + " to "
-                            + runtime.snapshot().compatColumns() + " while building a chunk packet for " + chunkPos);
-        } finally {
-            releaseTestChunk(level, chunkPos);
-        }
-
         helper.succeed();
     }
 
@@ -995,9 +912,6 @@ public final class MaxYGameTests {
         helper.assertTrue(
                 !runtime.isActive(sectionPos),
                 "Test section should start inactive: " + sectionPos);
-        helper.assertFalse(
-                runtime.isCompatColumn(chunkPos.toLong()),
-                "Test chunk should not start in compatibility mode");
 
         level.setBlock(blockPos, Blocks.CHEST.defaultBlockState(), 3);
         BlockEntity placed = chunk.getBlockEntity(blockPos);
@@ -1266,10 +1180,9 @@ public final class MaxYGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 100)
-    public static void columnStoreWrapsVanillaMetadataWithoutCompat(GameTestHelper helper) {
+    public static void columnStoreWrapsVanillaMetadata(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        SectionRuntime runtime = SectionRuntime.get(level);
-        if (runtime == null) {
+        if (SectionRuntime.get(level) == null) {
             helper.fail("SectionRuntime is not registered for the game test level");
             return;
         }
@@ -1277,7 +1190,6 @@ public final class MaxYGameTests {
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         ChunkPos chunkPos = reserveTestChunk(level, origin, 1300);
         long chunkKey = chunkPos.toLong();
-        int compatBefore = runtime.snapshot().compatColumns();
         try {
             LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
             ColumnStore store = new ColumnStore(chunk);
@@ -1339,13 +1251,6 @@ public final class MaxYGameTests {
             helper.assertTrue(
                     store.getAttachmentHolder() == chunk.getAttachmentHolder(),
                     "ColumnStore must expose the chunk attachment holder");
-
-            helper.assertFalse(
-                    runtime.isCompatColumn(chunkKey),
-                    "Reading ColumnStore metadata must not enter compatibility mode");
-            helper.assertTrue(
-                    runtime.snapshot().compatColumns() == compatBefore,
-                    "compatColumns changed while reading ColumnStore metadata");
         } finally {
             releaseTestChunk(level, chunkPos);
         }
@@ -1373,8 +1278,8 @@ public final class MaxYGameTests {
                 summary.contains("randomTickCalls=") && summary.contains("randomTickSections="),
                 "Benchmark summary must report random tick counts: " + summary);
         helper.assertTrue(
-                summary.contains("compatColumns=") && summary.contains("guardHits="),
-                "Benchmark summary must report compatColumns and guardHits: " + summary);
+                summary.contains("guardHits="),
+                "Benchmark summary must report guardHits: " + summary);
         helper.succeed();
     }
 

@@ -1,24 +1,25 @@
 # MaxY section 卸载问题技术报告
 
-日期：2026-11-01（2026-11-02 S7 更新）  
-涉及提交：`8e460da` 及之前 P0-P2 实现，S6/S7 服务端收尾变更  
-结论先行：**服务端 block/BE read-through、写入激活、缺失文件负缓存已完成，跨 section 的甘蔗/红石/流体/heightmap/BE 测试已覆盖；客户端仍以 air proxy 作为兼容边界。剩余风险集中在跨 dormant 的 neighbor/shape update 时序、light 异步可见性、heightmap 的 column 级语义和 `getSections()` 整列兼容模式。**
+日期：2026-11-01（2026-11-02 getSections dense 清理）  
+涉及提交：`9b1a942` 及之前 P0-P2 实现，S6/S7 服务端收尾变更  
+结论先行：**服务端 block/BE read-through、写入激活、缺失文件负缓存已完成，跨 section 的甘蔗/红石/流体/heightmap/BE 测试已覆盖；客户端仍以 air proxy 作为兼容边界。`getSections()` 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不再整列物化。剩余风险集中在跨 dormant 的 neighbor/shape update 时序、light 异步可见性、heightmap 的 column 级语义。**
 
 ## 0. 状态更新（2026-11-02，S7 服务端收尾）
 
 服务端 read-through、写入激活、方块实体一致性和缺失文件负缓存已落地；客户端仍保持 air proxy，不改变渲染路径：
 
+- `dormant` 是 MaxY 派生术语，不是原版状态；它由 `FullSectionStatus`/ticket 派生，`DormantSectionHolder` 的 BitSet 只是 read-through 缓存。
 - `LevelChunkMixin` 通过 `DormantSectionHolder` 维护每个 section 数组下标的 dormant 标记。
 - `LevelChunkBlockAccessMixin` 对 `getBlockState(BlockPos)`、`getFluidState(BlockPos/int)`、`getBlockEntity(BlockPos, EntityCreationType)` 做 HEAD 拦截；`ChunkAccessMixin` 对 `getNoiseBiome(int,int,int)` 做 HEAD 拦截（该方法声明在 `ChunkAccess`，`LevelChunk` 只继承）。
 - 仅 `ServerLevel` 生效：dormant section 命中 `SectionStore`，未命中时 `store.load(sectionPos)` 从 section 文件读取；文件缺失/损坏时回退空气/空流体/null，由原版返回空气。
 - `LevelChunk.setBlockState` 在写入前物化 dormant section；物化失败时保留原版空气壳写入并输出 debug 日志。
 - `LevelChunk.getBlockEntity` 命中 dormant 时先物化/恢复 section（含方块、BE、计划刻、实体、light），再交给原版查询；物化后仍 dormant 或 section 为空时返回 null，避免出现“方块状态是 chest、BE 却是 null”的不一致状态。物化入口有 ThreadLocal 重入 guard，防止 BE 恢复路径再次进入 `getBlockEntity`。
 - `SectionStore` 对缺失 section 文件做负缓存：内存未命中且已标记 missing 时直接返回 null，不再同步 stat/读盘；`put`/`getOrCreate`/`save` 成功时移除标记，`delete` 成功后加入标记，`clear` 清空标记。
-- `materializeSection` 安装真实 section 后清除标记；`dematerializeSection` 替换空壳后设置标记；`enterCompatMode` 物化整列并清除标记。
+- `materializeSection` 安装真实 section 后清除标记；`dematerializeSection` 替换空壳后设置标记。`getSections()` 直接返回原版 dense 数组，dormant 位置是空 `LevelChunkSection` 占位，不触发物化。
 - 客户端仍收到空 section 更新包、使用空 `LevelChunkSection` 占位，Sodium/Iris 兼容路径未改动。
-- 新增 5 个跨 section GameTest（BE 物化、甘蔗计划刻、红石/流体读取、heightmap 一致性、负缓存）；`runGameTestServer` 42/42 通过。
+- 新增 5 个跨 section GameTest（BE 物化、甘蔗计划刻、红石/流体读取、heightmap 一致性、负缓存）；删除 3 个 compat 测试并新增 `getSections` dense 测试后，`runGameTestServer` 40/40 通过。
 
-仍未覆盖：跨 dormant 边界的 neighbor/shape update 没有延迟或跳过；light 恢复仍是异步排队，物化后同 tick 内 layer 可能暂不可见；heightmap 在测试中与 read-through 顶部一致，但仍是 column 级数据，没有 section 级重建；`getSections()` 兼容模式仍会物化整列。
+仍未覆盖：跨 dormant 边界的 neighbor/shape update 没有延迟或跳过；light 恢复仍是异步排队，物化后同 tick 内 layer 可能暂不可见；heightmap 在测试中与 read-through 顶部一致，但仍是 column 级数据，没有 section 级重建。`getSections()` 返回的 dense 数组中，dormant 位置只有空占位，调用方需要走 read-through 才能看到已保存数据。
 
 ## 1. 现象
 
@@ -190,12 +191,12 @@
 ### 方案 C：column 原子回退
 
 - 只要任一 section 需要休眠，就卸载整个 column。
-- 行为最接近原版，但放弃 section-first 目标；可作为兼容模式/安全模式。
+- 行为最接近原版，但放弃 section-first 目标；可作为安全模式/回退路径。
 
 ## 6. 建议的修复顺序
 
 1. **立即**：将 `sectionBlockMaterializationEnabled` 默认改为 false，或增加“安全模式”开关，避免继续破坏甘蔗/渲染。
-2. **P2 收尾**：实现方案 B 的 block read-through + section-aware tick/update 门控；先服务端，客户端暂时保留整列数据（compat/安全模式）。
+2. **P2 收尾**：实现方案 B 的 block read-through + section-aware tick/update 门控；先服务端，客户端继续保留整列数据与 air proxy（安全模式）。
 3. **P4**：实现客户端 `ClientSectionCache`、section-aware `ViewArea`/`SectionOcclusionGraph`/`RenderSection` 和 section 网络状态；再打开方块 section 卸载。
 4. **测试**：
    - 跨 section 甘蔗/沙子/红石/流体/方块实体依赖；
@@ -226,10 +227,10 @@
 
 #### 硬破坏（不兼容）
 
-- 直接读取 `LevelChunk.sections` 数组或假设 `getSections()` 永远返回完整 dense 数据的 mod：需要进入兼容模式，或修改 mod。
+- 直接读取 `LevelChunk.sections` 数组或假设 `getSections()` 的元素始终是活数据的 mod：数组仍是完整 dense，但 dormant 位置是空占位；这类 mod 需要改走 read-through 或自行处理空占位。
 - 依赖原版客户端 chunk 缓存/整列包的客户端 mod、光影/渲染 mod：自定义 section 协议和渲染缓存后不兼容。
 - 直接读写 vanilla chunk NBT section 列表的工具/备份/转换 mod：section 数据在独立文件中，列 NBT 不再完整。
-- 依赖 chunk 级实体存储、chunk 级 BE/tick 容器的 mod：需要 section 级适配或兼容模式。
+- 依赖 chunk 级实体存储、chunk 级 BE/tick 容器的 mod：需要 section 级适配或 column 原子回退。
 - 依赖 `getBlockState` 在未加载区域返回空气/可加载 chunk 的 mod：dormant section 的 read-through/哨兵语义会改变返回值。
 
 #### 软破坏（行为/性能差异）
@@ -238,11 +239,11 @@
 - 随机刻/计划刻/实体 tick：只作用于 active section，边界方块的行为与 vanilla chunk 不完全一致。
 - heightmap/light：列级 heightmap 仍表示生成范围，section 休眠后 `getBlockState` 与 `getHeight` 可能短暂不一致；客户端光照需要额外同步。
 - 性能：read-through/按需加载可能引入同步 section 加载；需要缓存和异步策略，否则边界查询会变慢。
-- 兼容模式：`getSections()` 触发整列物化，成本与高度解耦失效；这是设计 10.2 的显式取舍。
+- `getSections()`：返回原版 dense 数组，dormant 位置是空 `LevelChunkSection`；调用方若直接读取数组会看到空气占位，需走 `getBlockState` read-through 才能拿到已保存数据。
 
 #### 可控破坏（建议的兼容策略）
 
-- 保留 column facade 和 `getSections()` 兼容模式；未接入的 mod 进入兼容模式。
+- 保留 column facade；`getSections()` 固定返回 dense 数组，dormant 用空 section 占位，不整列物化。
 - 方块 section 物化/卸载默认关闭，完成服务端 read-through + 客户端 section 渲染后再默认开启。
 - 提供 per-dimension / per-mod 的 section 生命周期开关和 column-atomic fallback。
 - 自定义 `ChunkGenerator` 通过 `SectionAwareChunkGenerator` opt-in；未接入的生成器走 column 模式。
@@ -251,7 +252,7 @@
 ### 7.3 结论
 
 - 这套语义会把当前“section 数据缓存 + 空气占位”提升为“section 生命周期”，工作量约为当前 P0-P2 垂直切片的 **2-4 倍**，并会触及 P4 客户端。
-- 兼容性破坏集中在：直接操作 `LevelChunk.sections`/整列 NBT/原版客户端缓存/红石时序的 mod；普通方块/实体/存储 API 可以通过 read-through 和兼容模式保持。
+- 兼容性破坏集中在：直接操作 `LevelChunk.sections`/整列 NBT/原版客户端缓存/红石时序的 mod；普通方块/实体/存储 API 可以通过 read-through 和 dense 空占位保持。
 - 如果目标是“和原版 chunk 卸载同级”，就必须接受这部分工作量和兼容边界；如果只做服务端 read-through，可以显著降低破坏，但不能解决客户端渲染不一致。
 
 ## 8. 结论

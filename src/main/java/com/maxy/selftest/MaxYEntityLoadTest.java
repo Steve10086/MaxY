@@ -793,7 +793,6 @@ public final class MaxYEntityLoadTest {
         return "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn()
                 + "/" + proof.sectionsCount()
                 + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                + " compatColumns=" + proof.compatColumns()
                 + " guardHits=" + proof.columnGuardHits();
     }
 

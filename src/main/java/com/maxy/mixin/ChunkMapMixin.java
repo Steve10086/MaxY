@@ -20,14 +20,9 @@ public abstract class ChunkMapMixin {
     ServerLevel level;
 
     @WrapMethod(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z")
-    private boolean maxy$saveWithInternalSectionsAccess(ChunkAccess chunk, Operation<Boolean> original) {
-        SectionRuntime.beginInternalSectionsAccess();
-        try {
-            this.maxy$saveSectionsBeforeChunkSave(chunk);
-            return original.call(chunk);
-        } finally {
-            SectionRuntime.endInternalSectionsAccess();
-        }
+    private boolean maxy$saveWithSectionFlush(ChunkAccess chunk, Operation<Boolean> original) {
+        this.maxy$saveSectionsBeforeChunkSave(chunk);
+        return original.call(chunk);
     }
 
     private void maxy$saveSectionsBeforeChunkSave(ChunkAccess chunk) {
