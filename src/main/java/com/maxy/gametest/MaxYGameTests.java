@@ -607,8 +607,8 @@ public final class MaxYGameTests {
                 dormant != null && dormant.hasOnlyAir(),
                 "Expected the inactive section to be dematerialized into SectionStore");
         helper.assertTrue(
-                level.getBlockState(blockPos).isAir(),
-                "Expected the inactive section to read as air");
+                level.getBlockState(blockPos).is(Blocks.STONE),
+                "Expected dormant read-through to expose the stored stone");
 
         BlockPos dirtPos = blockPos.offset(2, 0, 0);
         level.setBlock(dirtPos, Blocks.DIRT.defaultBlockState(), 3);
@@ -683,8 +683,8 @@ public final class MaxYGameTests {
                 dormant != null && dormant.hasOnlyAir(),
                 "Expected the test section to be dematerialized before getSections()");
         helper.assertTrue(
-                level.getBlockState(blockPos).isAir(),
-                "Expected the dormant test section to read as air");
+                level.getBlockState(blockPos).is(Blocks.STONE),
+                "Expected dormant read-through to expose the stored stone");
         helper.assertFalse(
                 runtime.isCompatColumn(chunkKey),
                 "Dematerializing the inactive section should not enter compatibility mode");
@@ -788,12 +788,12 @@ public final class MaxYGameTests {
 
         runtime.removeView(playerId);
         runtime.tick();
-        helper.assertTrue(
-                chunk.getBlockEntity(blockPos) == null,
+        helper.assertFalse(
+                chunk.getBlockEntities().containsKey(blockPos),
                 "Expected the chest to be moved out of the chunk when the section becomes inactive");
         helper.assertTrue(
-                level.getBlockState(blockPos).isAir(),
-                "Expected the inactive section to be an empty shell");
+                level.getBlockState(blockPos).is(Blocks.CHEST),
+                "Expected dormant read-through to expose the stored chest");
 
         runtime.updateView(playerId, sectionPos);
         runtime.tick();
@@ -1034,8 +1034,8 @@ public final class MaxYGameTests {
                 chunk.getSection(index).hasOnlyAir(),
                 "Expected dematerialization to replace the live section with an empty shell");
         helper.assertTrue(
-                level.getBlockState(blockPos).isAir(),
-                "Expected the dematerialized section to read as air");
+                level.getBlockState(blockPos).is(Blocks.CHEST),
+                "Expected dormant read-through to expose the pending chest block");
 
         UUID playerId = UUID.randomUUID();
         runtime.updateView(playerId, sectionPos);

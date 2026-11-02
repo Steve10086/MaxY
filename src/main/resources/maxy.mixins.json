@@ -9,6 +9,7 @@
     "PersistentEntitySectionManagerAccess",
     "ServerLevelMixin",
     "LevelChunkMixin",
+    "LevelChunkBlockAccessMixin",
     "ChunkAccessAccessor",
     "ChunkAccessMixin",
     "ChunkMapMixin",

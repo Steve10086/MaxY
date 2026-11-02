@@ -1,6 +1,7 @@
 package com.maxy.section.store;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,7 +19,9 @@ import com.maxy.section.SectionStatus;
 public final class SectionStore {
     private final LinkedHashMap<Long, SectionData> sections = new LinkedHashMap<>();
     private final Map<Long, LinkedHashSet<Long>> byChunk = new LinkedHashMap<>();
+    private final Set<Long> missingSections = new HashSet<>();
     private SectionStorage storage;
+    private long storageLoadCount;
 
     public SectionStore() {
         this(null);
@@ -41,6 +44,14 @@ public final class SectionStore {
         return this.sections.get(pos);
     }
 
+    public boolean isKnownMissing(long pos) {
+        return this.missingSections.contains(pos);
+    }
+
+    public long getStorageLoadCount() {
+        return this.storageLoadCount;
+    }
+
     @Nullable
     public SectionData load(long pos) {
         SectionData data = this.sections.get(pos);
@@ -48,17 +59,24 @@ public final class SectionStore {
             return data;
         }
 
+        if (this.missingSections.contains(pos)) {
+            return null;
+        }
+
         SectionStorage currentStorage = this.storage;
         if (currentStorage == null) {
             return null;
         }
 
+        this.storageLoadCount++;
         Optional<SectionData> loaded = currentStorage.load(pos);
         if (loaded.isEmpty()) {
+            this.missingSections.add(pos);
             return null;
         }
 
         SectionData result = loaded.get();
+        this.missingSections.remove(pos);
         this.sections.put(pos, result);
         this.index(pos);
         return result;
@@ -79,6 +97,7 @@ public final class SectionStore {
             return false;
         }
 
+        this.missingSections.remove(pos);
         data.clearDirty();
         return true;
     }
@@ -110,6 +129,7 @@ public final class SectionStore {
         }
 
         this.remove(pos);
+        this.missingSections.add(pos);
         return true;
     }
 
@@ -121,6 +141,7 @@ public final class SectionStore {
             this.index(pos);
         }
 
+        this.missingSections.remove(pos);
         return data;
     }
 
@@ -128,6 +149,7 @@ public final class SectionStore {
         Objects.requireNonNull(data, "data");
         SectionData previous = this.sections.put(data.getPos(), data);
         this.index(data.getPos());
+        this.missingSections.remove(data.getPos());
         return previous;
     }
 
@@ -188,6 +210,7 @@ public final class SectionStore {
     public void clear() {
         this.sections.clear();
         this.byChunk.clear();
+        this.missingSections.clear();
     }
 
     public List<SectionData> getDirtySections() {

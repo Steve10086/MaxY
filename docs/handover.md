@@ -1,7 +1,7 @@
 # MaxY 交接文档
 
-最后更新：2026-11-01  
-当前提交：`8e460da Add in-game entity loadtest comparing active and dormant section load`  
+最后更新：2026-11-02  
+当前提交：`355564f Add Iris and Sodium compatibility report for section-first plan`（S6/S7 变更尚未提交）  
 环境：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21 / Gradle 9.2.1
 
 ## 1. 当前进度
@@ -16,6 +16,10 @@
 - P2：方块、方块实体、实体、计划刻、流体刻、光照的 section 级物化/反物化。
 - P2：独立 section 存档：每个 `SectionPos` 一个 gzip NBT 文件，保存方块/群系、BE、实体、tick、light、postprocessing、attachments；不再在保存/卸载前整列 `restoreAllSections`。
 - P2：`ColumnStore` 只读包装 vanilla column 的 heightmap/structure/biomes/attachments。
+- S6：服务端 dormant read-through：`getBlockState`/`getFluidState`/`getNoiseBiome` 从 `SectionStore`/section 文件读取，写入前自动物化；客户端仍保持 air proxy。
+- S7：`LevelChunk.getBlockEntity` 命中 dormant section 时先物化/恢复再到原版查询，物化失败/空 section 返回 null，避免方块状态与 BE 不一致。
+- S7：`SectionStore` 缺失文件负缓存；`put`/`getOrCreate`/`save`/`delete`/`clear` 维护失效，重复 miss 不再同步读盘。
+- S7：新增 5 个跨 section GameTest（BE、甘蔗计划刻、红石/流体、heightmap、负缓存）；GameTest 42/42。
 - 客户端：F6 freecam（玩家冻结、鼠标独立转向、WASD 只移动相机）、section 边界调试渲染、F3 HUD。
 - 网络：最小 section 方块/方块实体更新包；初始区块包不触发 `getSections()` 兼容模式。
 - 工具：`/maxy selftest`、`/maxy persisttest`、`/maxy loadtest`、`/maxy benchmark`、`/maxy sections status|dump|verify|compat`、`/maxy save`、`/maxy dim`。
@@ -27,6 +31,7 @@
 - P4：完整客户端 `ClientSectionCache`、垂直 `RenderSection` 窗口、完整 section 协议、实体/方块实体/光照 section 同步。
 - 旧世界/旧 section 格式迁移。
 - 计划刻 `pendingTicks`、light 异步线程、载具/乘客等边缘场景仍未完全覆盖。
+- 服务端边界：跨 dormant 的 neighbor/shape update 时序、light 物化后同 tick 可见性、heightmap section 级重建、`getSections()` 兼容模式整列物化仍待完善。
 
 ## 2. 关键架构
 
@@ -46,15 +51,15 @@ ServerLevel
 ### 主要包与文件
 
 - `com.maxy.section`
-  - `SectionRuntime`：生命周期、视图、物化/反物化、存档接入、命令统计。
+  - `SectionRuntime`：生命周期、视图、物化/反物化、BE 物化重入 guard、存档接入、命令统计。
   - `SectionStatus`/`FullSectionStatus`/`SectionLevel`/`SectionPosKey`/`SectionResult`。
   - `SectionHolder`/`SectionMap`/`SectionDistanceManager`/`SectionTrackingView`。
-  - `SectionEntityBridge`、`SectionTicks`、`ColumnFacade`、`VanillaSectionAccess`。
+  - `SectionEntityBridge`、`SectionTicks`、`ColumnFacade`、`VanillaSectionAccess`、`DormantSectionHolder`。
 - `com.maxy.section.store`
   - `SectionData`：section 数据模型。
   - `SectionSerializer`：NBT 序列化（`maxy_format=1`）。
   - `SectionStorage`：每 section 独立 gzip NBT 文件。
-  - `SectionStore`：稀疏内存 + dirty + load/save/flush。
+  - `SectionStore`：稀疏内存 + dirty + load/save/flush + 缺失文件负缓存。
   - `ColumnStore`：column 元数据只读包装。
 - `com.maxy.network`
   - `SectionUpdatePayload`、`SectionNetwork`。
@@ -65,12 +70,13 @@ ServerLevel
   - `MaxYPersistTest`：`/maxy persisttest setup|check|clear`。
   - `MaxYEntityLoadTest`：`/maxy loadtest`。
 - `com.maxy.gametest`
-  - `MaxYGameTests`、`SectionStorageGameTests`、`SectionPersistenceGameTests`、`SectionEntityGameTests`。
+  - `MaxYGameTests`、`SectionStorageGameTests`、`SectionPersistenceGameTests`、`SectionEntityGameTests`、`SectionReadThroughGameTests`。
 - Mixin：
   - `ChunkAccessAccessor`、`ChunkAccessMixin`、`ChunkMapMixin`、`LevelChunkMixin`、
-    `ServerLevelAccessor`、`ServerLevelMixin`、`PersistentEntitySectionManagerAccess`、
-    `ThreadedLevelLightEngineMixin`、`ClientboundLevelChunkPacketDataMixin`、
-    `client.CameraMixin`、`client.MouseHandlerMixin`、`MinecraftServerMixin`。
+    `LevelChunkBlockAccessMixin`、`ServerLevelAccessor`、`ServerLevelMixin`、
+    `PersistentEntitySectionManagerAccess`、`ThreadedLevelLightEngineMixin`、
+    `ClientboundLevelChunkPacketDataMixin`、`client.CameraMixin`、`client.MouseHandlerMixin`、
+    `MinecraftServerMixin`。
 - 文档：
   - `docs/design.md`：设计约束。
   - `docs/p0-p2-completion-plan.md`：P0-P2 收尾拆分。
@@ -100,7 +106,9 @@ ServerLevel
 
 运行时行为：
 
-- `materializeSection` 先查内存，未命中再 `SectionStore.load(pos)`，只读目标 section 文件。
+- `materializeSection` 先查内存，未命中再 `SectionStore.load(pos)`，只读目标 section 文件；安装 section 后恢复 BE、计划刻、light、实体。
+- `LevelChunk.getBlockEntity` 命中 dormant section 时先物化；物化后仍 dormant 或 section 为空则返回 null，不创建新 BE。
+- `SectionStore` 负缓存记录缺失 section 文件；`put`/`getOrCreate`/`save` 成功后失效，`delete` 后重新标记，`clear` 清空。
 - `dematerializeSection` 采集 tick/light，迁移 BE/实体，保存 section 数据并替换空壳。
 - `saveSectionsForChunk` 只处理该 chunk 的 store 条目，不恢复 dormant section 到 `LevelChunk`。
 - `onChunkUnload` 保存 + flush 后清理内存，不删除磁盘文件。
@@ -154,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 当前结果：
 
 - 单元测试：77 passed。
-- GameTest：32/32 passed。
+- GameTest：42/42 passed（37 个既有 + 5 个 S7 跨 section 测试）。
 - Ensemble L0/L1：PASS。
 - L2 `runServer` 冒烟：需要 `run/eula.txt` 中 `eula=true`；未接受时为 SKIP。此前已单独验证 `maxy:maxy_tall` 实际加载、height=1024。
 
@@ -176,17 +184,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 ## 7. 关键风险与后续建议
 
 1. **P3 生成仍是 vanilla column 生成**：当前 section 生命周期是加载/存档层，不是完整 3D 生成。P3 需要 `SectionStep`/`SectionPyramid`/`SectionGenerationTask`、3D 依赖/写半径、结构 bounding box、feature 垂直写半径。
-2. **P4 客户端仍不完整**：初始 chunk 包仍是整列结构；已实现最小 section 方块/BE 更新包，但没有 `ClientSectionCache`、垂直 `RenderSection` 窗口、完整实体/光照 section 同步。
+2. **P4 客户端仍不完整**：初始 chunk 包仍是整列结构；客户端继续使用 air proxy，没有 `ClientSectionCache`、垂直 `RenderSection` 窗口、完整实体/光照 section 同步。
 3. **保存路径**：活跃 section 仍会进入 vanilla chunk NBT；dormant section 走独立文件。若要求完全禁止整列 NBT，需要重写 `ChunkSerializer` 的 section 序列化路径。
 4. **兼容模式**：`getSections()` 会让该 column 整列物化，是设计 10.2 的显式边界；正常流程 `compatColumns=0`。
-5. **边缘场景**：载具/乘客、pending ticks、light 异步线程、旧存档迁移仍未完整覆盖。
-6. **Freecam**：客户端侧冻结玩家，服务器极端情况下可能回弹；载具/跨维度边界未完全处理。
+5. **服务端边界**：跨 dormant 的 neighbor/shape update 仍可能立即执行；light 恢复走异步队列，物化后同 tick 内 `getDataLayerData` 可能暂为 null；heightmap 仍是 column 级数据，测试只覆盖与 read-through 顶部一致。以上需要延迟/跳过策略或 section 级重建。
+6. **方块实体语义**：dormant 的 `getBlockEntity` 现在会触发整 section 物化（含 BE/tick/light），调用方必须接受这次同步加载；空 section/无数据时返回 null，不会创建新 BE。
+7. **边缘场景**：载具/乘客、pending ticks、light 异步线程、旧存档迁移仍未完整覆盖。
+8. **Freecam**：客户端侧冻结玩家，服务器极端情况下可能回弹；载具/跨维度边界未完全处理。
 
 ## 8. 交接检查
 
-- [x] `git status` 干净，当前提交 `8e460da`。
-- [x] `gradlew test`、`runGameTestServer`、`build` 通过。
+- [ ] S6/S7 变更尚未提交，当前 HEAD 为 `355564f`；交接前先 review/commit。
+- [x] `gradlew test`、`runGameTestServer`（42/42）、`build` 通过。
 - [x] `docs/ensemble-test-plan.md`、`docs/acceptance-checklist.md` 可执行。
 - [x] `run/`、`build/` 在 `.gitignore`，不提交测试世界/日志。
-- [x] 无游戏/服务端残留进程（交接前请再确认一次）。
+- [ ] 交接前确认没有游戏/服务端残留进程。
 - [ ] P3/P4 尚未开始。

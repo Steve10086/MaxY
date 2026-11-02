@@ -271,8 +271,8 @@ public final class SectionPersistenceGameTests {
                     chunk.getSection(index).hasOnlyAir(),
                     "Expected dematerialization to leave the chunk section as an empty shell");
             helper.assertTrue(
-                    level.getBlockState(blockPos).isAir(),
-                    "Expected the dormant section to read as air before saving");
+                    level.getBlockState(blockPos).is(Blocks.STONE),
+                    "Expected dormant read-through to expose the stored stone before saving");
 
             int saved = runtime.saveSectionsForChunk(chunk);
             helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to persist the dormant section");
@@ -280,8 +280,8 @@ public final class SectionPersistenceGameTests {
                     chunk.getSection(index).hasOnlyAir(),
                     "Saving must not restore the dormant section into the LevelChunk");
             helper.assertTrue(
-                    level.getBlockState(blockPos).isAir(),
-                    "Saving must not materialize dormant blocks into the level");
+                    level.getBlockState(blockPos).is(Blocks.STONE),
+                    "Saving must not materialize the dormant shell, but read-through must still expose the stone");
 
             helper.assertTrue(Files.isRegularFile(file), "Expected the dormant section file at " + file);
 

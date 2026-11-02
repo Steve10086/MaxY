@@ -1,10 +1,15 @@
 package com.maxy.mixin;
 
 import com.maxy.Config;
+import com.maxy.section.DormantSectionHolder;
 import com.maxy.section.SectionRuntime;
 
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -41,6 +46,44 @@ public abstract class ChunkAccessMixin {
         SectionRuntime runtime = SectionRuntime.get(serverLevel);
         if (runtime != null) {
             runtime.enterCompatMode(chunk);
+        }
+    }
+
+    @Inject(
+            method = "getNoiseBiome(III)Lnet/minecraft/core/Holder;",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void maxy$readDormantNoiseBiome(
+            int x, int y, int z, CallbackInfoReturnable<Holder<Biome>> cir) {
+        if (!((Object) this instanceof LevelChunk chunk)) {
+            return;
+        }
+
+        int minQuartY = QuartPos.fromBlock(chunk.getMinBuildHeight());
+        int maxQuartY = minQuartY + QuartPos.fromBlock(chunk.getHeight()) - 1;
+        int clampedY = Mth.clamp(y, minQuartY, maxQuartY);
+        int index = chunk.getSectionIndexFromSectionY(QuartPos.toSection(clampedY));
+        if (index < 0 || index >= chunk.getSectionsCount()) {
+            return;
+        }
+
+        if (!((DormantSectionHolder) chunk).maxy$isDormantSection(index)) {
+            return;
+        }
+
+        Level level = chunk.getLevel();
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        if (runtime == null) {
+            return;
+        }
+
+        Holder<Biome> biome = runtime.getDormantNoiseBiome(chunk, x, clampedY, z);
+        if (biome != null) {
+            cir.setReturnValue(biome);
         }
     }
 

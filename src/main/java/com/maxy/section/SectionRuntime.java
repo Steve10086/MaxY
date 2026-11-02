@@ -30,6 +30,8 @@ import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.shorts.ShortList;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -41,6 +43,8 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -50,6 +54,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelResource;
 
 public final class SectionRuntime {
@@ -58,6 +64,7 @@ public final class SectionRuntime {
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
     private static final ThreadLocal<Integer> INTERNAL_SECTIONS_ACCESS_DEPTH = ThreadLocal.withInitial(() -> 0);
+    private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private final ServerLevel level;
     private SectionDistanceManager distanceManager;
@@ -180,6 +187,19 @@ public final class SectionRuntime {
         return INTERNAL_SECTIONS_ACCESS_DEPTH.get() > 0;
     }
 
+    public static boolean tryBeginBlockEntityMaterialization() {
+        if (BLOCK_ENTITY_MATERIALIZE_DEPTH.get() > 0) {
+            return false;
+        }
+
+        BLOCK_ENTITY_MATERIALIZE_DEPTH.set(1);
+        return true;
+    }
+
+    public static void endBlockEntityMaterialization() {
+        BLOCK_ENTITY_MATERIALIZE_DEPTH.remove();
+    }
+
     public ServerLevel getLevel() {
         return this.level;
     }
@@ -196,6 +216,65 @@ public final class SectionRuntime {
     @Nullable
     public ColumnStore getColumnStore(long chunkKey) {
         return this.columns.get(chunkKey);
+    }
+
+    public BlockState getDormantBlockState(LevelChunk chunk, BlockPos pos) {
+        LevelChunkSection section = this.getDormantStoredSection(chunk, SectionPos.asLong(pos));
+        if (section == null) {
+            return Blocks.AIR.defaultBlockState();
+        }
+
+        return section.getBlockState(
+                SectionPos.sectionRelative(pos.getX()),
+                SectionPos.sectionRelative(pos.getY()),
+                SectionPos.sectionRelative(pos.getZ()));
+    }
+
+    public FluidState getDormantFluidState(LevelChunk chunk, BlockPos pos) {
+        LevelChunkSection section = this.getDormantStoredSection(chunk, SectionPos.asLong(pos));
+        if (section == null) {
+            return Fluids.EMPTY.defaultFluidState();
+        }
+
+        return section.getFluidState(
+                SectionPos.sectionRelative(pos.getX()),
+                SectionPos.sectionRelative(pos.getY()),
+                SectionPos.sectionRelative(pos.getZ()));
+    }
+
+    @Nullable
+    public Holder<Biome> getDormantNoiseBiome(LevelChunk chunk, int x, int y, int z) {
+        if (chunk.getLevel() != this.level) {
+            return null;
+        }
+
+        int minQuartY = QuartPos.fromBlock(chunk.getMinBuildHeight());
+        int maxQuartY = minQuartY + QuartPos.fromBlock(chunk.getHeight()) - 1;
+        int clampedY = Mth.clamp(y, minQuartY, maxQuartY);
+        long sectionPos = SectionPos.asLong(
+                chunk.getPos().x,
+                QuartPos.toSection(clampedY),
+                chunk.getPos().z);
+        LevelChunkSection section = this.getDormantStoredSection(chunk, sectionPos);
+        if (section == null) {
+            return null;
+        }
+
+        return section.getNoiseBiome(x & 3, clampedY & 3, z & 3);
+    }
+
+    @Nullable
+    private LevelChunkSection getDormantStoredSection(LevelChunk chunk, long sectionPos) {
+        if (chunk.getLevel() != this.level) {
+            return null;
+        }
+
+        SectionData data = this.store.get(sectionPos);
+        if (data == null) {
+            data = this.store.load(sectionPos);
+        }
+
+        return data == null ? null : storedSection(data);
     }
 
     public void updateView(ServerPlayer player, long centerSectionPos) {
@@ -219,7 +298,7 @@ public final class SectionRuntime {
                 this.level.getServer().getPlayerList().getViewDistance());
     }
 
-    private void updateView(UUID viewId, long centerSectionPos, int horizontalRadius) {
+    public void updateView(UUID viewId, long centerSectionPos, int horizontalRadius) {
         int sectionsCount = this.level.getSectionsCount();
         int verticalRadius = Math.min(Math.max(0, horizontalRadius), maxVerticalRadius(sectionsCount));
 
@@ -442,9 +521,11 @@ public final class SectionRuntime {
         int chunkX = chunk.getPos().x;
         int chunkZ = chunk.getPos().z;
         int sectionCount = chunk.getSectionsCount();
+        DormantSectionHolder holder = (DormantSectionHolder) chunk;
         for (int index = 0; index < sectionCount; index++) {
             int sectionY = chunk.getSectionYFromSectionIndex(index);
             this.materializeSection(SectionPos.asLong(chunkX, sectionY, chunkZ));
+            holder.maxy$setDormantSection(index, false);
         }
     }
 
@@ -519,6 +600,8 @@ public final class SectionRuntime {
             if (current != section) {
                 sections[index] = section;
             }
+
+            ((DormantSectionHolder) chunk).maxy$setDormantSection(index, false);
 
             if (data == null) {
                 data = new SectionData(pos, SectionStatus.FULL, new VanillaSectionAccess(pos, section));
@@ -624,6 +707,7 @@ public final class SectionRuntime {
 
         if (materializeBlocks) {
             sections[index] = createEmptySection();
+            ((DormantSectionHolder) chunk).maxy$setDormantSection(index, true);
             this.level.getLightEngine().updateSectionStatus(SectionPos.of(pos), true);
             SectionNetwork.broadcast(this.level, pos, null, List.of());
         }

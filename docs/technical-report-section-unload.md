@@ -1,8 +1,24 @@
 # MaxY section 卸载问题技术报告
 
-日期：2026-11-01  
-涉及提交：`8e460da` 及之前 P0-P2 实现  
-结论先行：**当前“把休眠 section 替换成空气 section”的做法不是原版 chunk 卸载的 section 等价物，而是“已加载 chunk 内部的数据空洞”。它会破坏跨 section 的方块依赖，并且客户端渲染语义与原版 chunk 卸载不一致。需要按 section-first 重新定义 block 访问、更新、光照、高度图和客户端渲染；在完成之前应关闭方块 section 物化，避免破坏世界。**
+日期：2026-11-01（2026-11-02 S7 更新）  
+涉及提交：`8e460da` 及之前 P0-P2 实现，S6/S7 服务端收尾变更  
+结论先行：**服务端 block/BE read-through、写入激活、缺失文件负缓存已完成，跨 section 的甘蔗/红石/流体/heightmap/BE 测试已覆盖；客户端仍以 air proxy 作为兼容边界。剩余风险集中在跨 dormant 的 neighbor/shape update 时序、light 异步可见性、heightmap 的 column 级语义和 `getSections()` 整列兼容模式。**
+
+## 0. 状态更新（2026-11-02，S7 服务端收尾）
+
+服务端 read-through、写入激活、方块实体一致性和缺失文件负缓存已落地；客户端仍保持 air proxy，不改变渲染路径：
+
+- `LevelChunkMixin` 通过 `DormantSectionHolder` 维护每个 section 数组下标的 dormant 标记。
+- `LevelChunkBlockAccessMixin` 对 `getBlockState(BlockPos)`、`getFluidState(BlockPos/int)`、`getBlockEntity(BlockPos, EntityCreationType)` 做 HEAD 拦截；`ChunkAccessMixin` 对 `getNoiseBiome(int,int,int)` 做 HEAD 拦截（该方法声明在 `ChunkAccess`，`LevelChunk` 只继承）。
+- 仅 `ServerLevel` 生效：dormant section 命中 `SectionStore`，未命中时 `store.load(sectionPos)` 从 section 文件读取；文件缺失/损坏时回退空气/空流体/null，由原版返回空气。
+- `LevelChunk.setBlockState` 在写入前物化 dormant section；物化失败时保留原版空气壳写入并输出 debug 日志。
+- `LevelChunk.getBlockEntity` 命中 dormant 时先物化/恢复 section（含方块、BE、计划刻、实体、light），再交给原版查询；物化后仍 dormant 或 section 为空时返回 null，避免出现“方块状态是 chest、BE 却是 null”的不一致状态。物化入口有 ThreadLocal 重入 guard，防止 BE 恢复路径再次进入 `getBlockEntity`。
+- `SectionStore` 对缺失 section 文件做负缓存：内存未命中且已标记 missing 时直接返回 null，不再同步 stat/读盘；`put`/`getOrCreate`/`save` 成功时移除标记，`delete` 成功后加入标记，`clear` 清空标记。
+- `materializeSection` 安装真实 section 后清除标记；`dematerializeSection` 替换空壳后设置标记；`enterCompatMode` 物化整列并清除标记。
+- 客户端仍收到空 section 更新包、使用空 `LevelChunkSection` 占位，Sodium/Iris 兼容路径未改动。
+- 新增 5 个跨 section GameTest（BE 物化、甘蔗计划刻、红石/流体读取、heightmap 一致性、负缓存）；`runGameTestServer` 42/42 通过。
+
+仍未覆盖：跨 dormant 边界的 neighbor/shape update 没有延迟或跳过；light 恢复仍是异步排队，物化后同 tick 内 layer 可能暂不可见；heightmap 在测试中与 read-through 顶部一致，但仍是 column 级数据，没有 section 级重建；`getSections()` 兼容模式仍会物化整列。
 
 ## 1. 现象
 
