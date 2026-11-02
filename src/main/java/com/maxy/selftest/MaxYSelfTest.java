@@ -9,6 +9,7 @@ import java.util.UUID;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.store.SectionData;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
@@ -430,19 +431,27 @@ public final class MaxYSelfTest {
                 "platform section is still active after " + cycle);
 
         if (blocksEnabled()) {
-            boolean blocksGone = platformAir()
-                    && this.level.getBlockState(this.chestPos).isAir()
-                    && this.level.getBlockState(this.furnacePos).isAir()
-                    && this.level.getBlockState(this.torchPos).isAir();
-            check(blocksGone,
-                    "blocks dematerialized after " + cycle + " (platform/chest/furnace/torch read as air)",
-                    "blocks are still materialized after " + cycle);
+            SectionData data = this.runtime.getStore().get(this.platformSectionPos);
+            boolean sectionStored = data != null
+                    && ((data.getSection() != null && !data.getSection().hasOnlyAir())
+                            || (data.getAccess() != null && !data.getAccess().isEmpty()));
+            boolean readThroughIntact = dormantReadThroughIntact();
+            check(sectionStored && readThroughIntact,
+                    "dormant section stored and read-through intact after " + cycle,
+                    "dormant section/read-through mismatch after " + cycle
+                            + " (stored=" + sectionStored + ", readThrough=" + readThroughIntact + ")");
 
-            boolean blockEntitiesGone = this.chunk.getBlockEntity(this.chestPos) == null
-                    && this.chunk.getBlockEntity(this.furnacePos) == null;
-            check(blockEntitiesGone,
-                    "block entities extracted after " + cycle,
-                    "block entities are still present in the chunk after " + cycle);
+            boolean blockEntitiesStored = data != null
+                    && data.hasBlockEntities()
+                    && data.getBlockEntities().containsKey(this.chestPos)
+                    && data.getBlockEntities().containsKey(this.furnacePos);
+            boolean blockEntitiesNotInChunk = !this.chunk.getBlockEntities().containsKey(this.chestPos)
+                    && !this.chunk.getBlockEntities().containsKey(this.furnacePos);
+            check(blockEntitiesStored && blockEntitiesNotInChunk,
+                    "block entities extracted and stored after " + cycle,
+                    "block entities not fully extracted after " + cycle
+                            + " (stored=" + blockEntitiesStored
+                            + ", absentFromChunk=" + blockEntitiesNotInChunk + ")");
         } else {
             skip("block dematerialization (" + cycle + "): sectionBlockMaterializationEnabled=false");
         }
@@ -818,17 +827,11 @@ public final class MaxYSelfTest {
         return true;
     }
 
-    private boolean platformAir() {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                if (!this.level.getBlockState(new BlockPos(CENTER_X + dx, PLATFORM_Y, CENTER_Z + dz))
-                        .isAir()) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+    private boolean dormantReadThroughIntact() {
+        return platformIntact()
+                && this.level.getBlockState(this.chestPos).is(Blocks.CHEST)
+                && this.level.getBlockState(this.furnacePos).is(Blocks.FURNACE)
+                && this.level.getBlockState(this.torchPos).is(Blocks.TORCH);
     }
 
     private void materializeSection(long sectionPos) {
