@@ -43,7 +43,16 @@
 - `RenderChunkRegion.getBlockState` 从区域内的 `LevelChunk` 读取；区域只包含存在的 chunk。原版没有“chunk 内某个 section 是空气但未卸载”的渲染状态。
 - 光照/heightmap 也是 chunk/column 级数据；原版没有 section 级 unload 的客户端缓存。
 
-### 2.4 甘蔗等方块的 vanilla 行为
+### 2.4 跨 chunk 的梯子/按钮为什么能维持
+
+这是本次问题最容易误解的地方：原版 chunk 卸载并没有“把方块替换成空气”，也没有在卸载时对相邻 chunk 发 neighbor/shape update。
+
+- `ChunkMap.scheduleUnload` 只做 `ChunkEvent.Unload`、保存、`ServerLevel.unload`、清理方块实体/tick 容器；没有对相邻 chunk 执行 `updateNeighborsAt`。
+- 梯子/按钮所在的相邻 chunk 仍是完整 `LevelChunk`，其方块状态没有被修改；没有 `updateShape`/`canSurvive` 调用，所以不会因为“支撑 chunk 卸载”而立即掉落。
+- 如果之后确实发生了 neighbor update，`Level.getBlockState` 查询未加载 chunk 时可能按 `require` 语义加载该 chunk，或者返回未加载状态；它不是“已加载 chunk 内部某个 section 被替换成空气”这种确定性的空气状态。
+- 原版不保证悬空附着方块永久稳定；但它保证“卸载动作本身不触发一次空气化更新”。这正好解释了为什么梯子/按钮通常能维持，而当前 section 空气壳会导致甘蔗在随机刻/计划刻中被判定失去支撑。
+
+### 2.5 甘蔗等方块的 vanilla 行为
 
 - `SugarCaneBlock.tick`：`if (!state.canSurvive(level, pos)) level.destroyBlock(pos, true);`
 - `SugarCaneBlock.canSurvive`：读取 `level.getBlockState(pos.below())`，必要时读取水平相邻方块/流体。
@@ -96,6 +105,27 @@
 - `LevelChunk` 仍存在，`ViewArea` 的 `RenderSection` 仍存在，`SectionOcclusionGraph` 仍按 chunk 网格处理；
 - `RenderChunkRegion` 读取到空气 section，`SectionCompiler` 会按空气进行面剔除/可见性计算；
 - 这与原版“整个 chunk 不存在”的边界处理不同：原版邻居缺失时边界面的编译条件、可见性图节点、光照/heightmap 都不同。
+
+### 3.5 为什么“section 粒度存档”不等于“section 粒度卸载”
+
+当前存档确实是 section 粒度的：`SectionStorage` 每个 `SectionPos` 一个文件，`SectionData` 保存方块/群系/BE/实体/tick/light 等。但存档粒度只解决“数据放在哪里”，不自动提供生命周期语义：
+
+- `LevelChunk` 仍然是完整列，`sections` 仍是 dense 数组；没有 section 级 `ChunkAccess`/`LevelChunk` facade 把 dormant section 表达为“未加载”。
+- 方块访问没有 section 分支：`getBlockState` 直接读 dense 数组，dormant 位置被写成空气，而不是“未加载/按需加载”。
+- neighbor update、`canSurvive`、流体/红石更新没有 section 级边界语义；它们只看到空气。
+- tick 门控只覆盖了部分入口（计划刻/随机刻/方块实体/实体），没有覆盖所有方块行为内部的读取。
+- heightmap/light 仍是 column/chunk 级；空气壳与 heightmap/light 不一致。
+- 客户端没有 section 级缓存/可见性图；`ViewArea`/`SectionOcclusionGraph` 仍按 chunk 工作，空气 section 会被当成真实空气参与渲染编译。
+- 网络只发了 section 方块/BE 更新，没有发“该 section 未加载”的完整状态；客户端无法区分“空气”和“未加载”。
+
+所以当前实现是“section 数据缓存 + 空气占位”，不是“section 生命周期”。要到达原版 chunk 卸载的语义级别，需要同时完成：
+
+1. section 级 block 访问（read-through/按需加载/未加载哨兵）；
+2. section 级 neighbor/tick/update/heightmap/light 语义；
+3. section 级客户端缓存、可见性图和网络状态；
+4. 与 vanilla column API 的兼容 facade。
+
+这也是为什么仅把 `SectionStore` 做出来，并不能自动得到“和原版 chunk 同级的 section 卸载”。
 
 ## 4. 为什么这不是“原版 chunk 卸载的 section 版”
 
