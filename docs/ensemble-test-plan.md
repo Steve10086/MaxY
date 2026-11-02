@@ -1,6 +1,8 @@
-# MaxY Ensemble 测试计划（P0-P2）
+# MaxY Ensemble 测试计划（P0-P2 覆盖层 + R1-R4）
 
-适用基线：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21。
+> **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文只定义测试入口和门禁，不构成设计目标或设计验收。
+
+适用基线：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21；当前提交 `9f27064`。当前为“原版 column 骨架 + section 覆盖层”，`docs/design.md` 4.3 的生命周期模型尚未决定。测试状态以脚本生成的 `run/logs/ensemble-test-report.txt` 为准，不维护单独 status 文档。
 
 ## 1. 重要：不要使用 `/save-all`
 
@@ -36,13 +38,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 | 层 | 命令/入口 | 覆盖 | 通过标准 |
 |---|---|---|---|
 | L0 单元 | `gradlew compileJava`、`test`、`build` | 契约、holder/map/distance/tracking/store/serializer/ColumnStore | 编译成功；JUnit 0 failure/error；jar 产出 |
-| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/上限、物化/休眠、方块/BE/实体/tick/light 存档 round-trip、`getSections()` dense 数组不物化、ColumnStore、命令注册 | `All N required tests passed`，N 不小于源码中 `@GameTest` 数量 |
+| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/上限、物化/休眠、方块/BE/实体/tick/light 存档 round-trip、`getSections()` dense 数组不物化、ColumnStore、命令注册 | `All N required tests passed`；N 由脚本动态读取源码 `@GameTest` 数量，当前为 40，不得写死为固定值 |
 | L2 服务端 | 脚本启动 `gradlew runServer` 并轮询日志 | 专用服务端加载 `maxy:maxy_tall`，高度 1024 | 日志出现 `MaxY dimension maxy:maxy_tall minBuildHeight=-64 height=1024`；无启动异常；进程清理 |
-| L3 客户端 | 用户手动 `runClient` 后 `/maxy selftest` | 真实客户端、section 网络更新、休眠/恢复、load proof | 最后一行 `MaxY selftest: N passed, 0 failed`；`maxPerColumn < sectionsCount`；无 `DUMMY` |
+| L3 客户端 | 用户手动 `runClient` 后 `/maxy selftest` | 真实客户端、section 网络更新、休眠/恢复、load proof；当前 air proxy 模式 | 最后一行 `MaxY selftest: N passed, 0 failed`（当前基线 26/0）；`maxPerColumn < sectionsCount`；无 `DUMMY` |
 | L4 重启 | 用户手动 `/maxy persisttest setup` → 重启世界 → `check` | section 存档、箱子内容、命名僵尸跨重启 | `Maxy persisttest: PASS` |
 | L5 负载 | `/maxy benchmark`、`/maxy sections status`、`/maxy loadtest [count]` | 单列激活上限、guard、tick/随机刻计数、实体负载移出/移回对比 | `maxPerColumn < sectionsCount`；`guardHits` 可大于 0；loadtest 最后输出 `MaxY loadtest: PASS` |
+| R1 | 新增 JUnit/GameTest | SectionMap/SectionHolder/SectionDistanceManager authority、ticket/full status、active 集合派生 | holder 状态是唯一事实来源；`activeCounts`/`activeByChunk` 不再作为状态断言 |
+| R2 | 新增 GameTest + 静态门禁 | load-on-access、`getSections()` dense 空占位不物化、删除 `DormantSectionHolder`/read-through | 生产代码零 `DormantSectionHolder`/read-through 分支；无 holder 访问会按需加载 |
+| R3 | 新增 GameTest | full status 驱动 entity/BE/tick/light、design 7.1 light、卸载/重载 | 生命周期启停由 holder full status 驱动；light 卸载/恢复符合设计 |
+| R4 | 对比矩阵 + 性能/兼容测试 | design 4.3 模型对比、design 9 两模式、design 12 逐条验收 | 对比完成并映射证据后才能声明设计级完成 |
 
-L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 PASS。
+L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 PASS。上述所有 PASS 只代表对应层，不自动代表 `design.md` 12 设计验收。
 
 ## 4. L0：构建与单测
 
@@ -62,7 +68,7 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 .\gradlew.bat runGameTestServer --console=plain
 ```
 
-通过标准：出现 `All N required tests passed :)`，N 不小于 `src/main/java/com/maxy/gametest` 中 `@GameTest(` 的数量；不允许 `Required tests failed` 或异常堆栈。
+通过标准：出现 `All N required tests passed :)`；N 由脚本动态读取 `src/main/java/com/maxy/gametest` 中 `@GameTest(` 的数量并比较，当前为 40；不允许 `Required tests failed` 或异常堆栈。
 
 当前覆盖包括：
 
@@ -93,10 +99,12 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 
 通过标准：
 
-- 最后一行 `MaxY selftest: N passed, 0 failed`。
+- 最后一行 `MaxY selftest: N passed, 0 failed`；当前基线为 26/0。
 - `load proof: ... maxPerColumn=X/Y ...` 中 `X < Y`。
 - 日志无 `DUMMY block entity` 警告。
 - 测试结束玩家回到原位。
+
+该层验证的是覆盖层 demo 和 air proxy，不代表 design 9.2 standalone 稀疏渲染或 design 12 完整验收。
 
 ## 8. L4：重启持久化（手动）
 
@@ -120,7 +128,7 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 /maxy sections status
 ```
 
-`/maxy benchmark` 输出：`sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`guardHits`、`lastTickNanos`、随机刻计数、`baseline1024`、`maxVerticalRadius`。
+`/maxy benchmark` 输出：`sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`guardHits`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`baseline1024`、`maxVerticalRadius`。
 
 1024 基线预期：
 
@@ -161,7 +169,22 @@ MaxY loadtest: PASS
 
 PASS 标准：active 实体数等于 `count` 且 section 激活；moved-out 实体数为 0 且 section 未激活；restored 实体数等于 `count` 且 section 重新激活。任一步异常会记录 FAIL 并仍进入 CLEANUP，不会无限重试。
 
-## 10. 失败处理
+## 10. R1-R4 测试层与“禁止旧结构”门禁
+
+R1-R4 尚未完成，以下层先作为目标门禁；当前代码仍包含临时结构，因此不能在 R2 完成前把门禁当作已通过：
+
+- **R1 SectionMap authority**：JUnit/GameTest 断言 holder/ticket/full status 是唯一事实来源；`activeCounts`/`activeByChunk` 只能作为统计快照，不能作为状态判断。
+- **R2 no-read-through/no-BitSet**：GameTest 覆盖 `SectionMap.ensureSection` load-on-access、`getSections()` dense 空占位不物化；静态检查生产代码不得出现 `DormantSectionHolder`、read-through 专用分支、`activeCounts`/`activeByChunk` 状态判断。
+- **R3 full status lifecycle**：GameTest 覆盖 entity/BE/tick/light 随 holder full status 启停，以及 design 7.1 的 light 卸载/恢复。
+- **R4 design acceptance**：design 4.3 对比矩阵、design 9 两种客户端模式、design 12 逐条映射；没有这些证据不得声明设计级完成。
+
+门禁规则：
+
+- 旧结构只允许出现在明确的临时兼容代码/测试中；R2 完成后必须删除。
+- 新增代码不得以 `DormantSectionHolder`、BitSet、read-through、`activeCounts` 作为生命周期语义。
+- 每次提交后报告以 `run/logs/ensemble-test-report.txt` 为准，不新增 status 文档。
+
+## 11. 失败处理
 
 - 任一自动化层 FAIL 时保留报告和日志，不继续做后续边界测试。
 - L3/L4 手动步骤失败时最多重试一次，不要无限重启。

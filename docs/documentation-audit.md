@@ -1,7 +1,11 @@
 # MaxY 文档一致性审计
 
+> **非规范/一次性记录，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文是针对旧 HEAD 的审计快照，不是当前状态或目标；其中的过期提交号、旧字段和“已完成”引用仅作历史证据。
+
 日期：2026-11-02  
 审计范围：`docs/design.md`、`docs/readme.txt`、`docs/implementation-plan.md`、`docs/p0-p2-completion-plan.md`、`docs/handover.md`、`docs/technical-report-section-unload.md`、`docs/acceptance-checklist.md`、`docs/ensemble-test-plan.md`、`docs/section-storage-format.md`、`docs/iris-sodium-compatibility.md`，以及当前代码/提交。
+
+当前注记（HEAD `9f27064`）：`design.md` 已由 PM 修订（4.3 生命周期模型、7.1 light、9 客户端两模式、10.2 `getSections()` dense 占位、12/13/14）；handover、p0-p2 plan、technical report、acceptance、ensemble、storage、iris 文档已按派生状态更新。本文第 2-4 节引用的 `9b1a942`/`355564f`、“未提交”、“P2 收尾完成”、旧 compat 字段等均为**审计时历史**，不代表当前 HEAD。
 
 ## 0. 结论
 
@@ -12,9 +16,9 @@
 3. **没有单一状态矩阵**。设计验收项、代码实现、GameTest/客户端测试、延后项没有一一对应；selftest/GameTest 数量被当作“设计验收通过”的证据，但测试只覆盖覆盖层路径。
 4. **文档更新由多个子线程分时完成，存在大量过期提交号、过期文件名、过期字段名和互相矛盾的状态描述。**
 
-## 1. 文档权威顺序（建议）
+## 1. 文档权威顺序（历史建议，status 文档一项未采纳）
 
-建议固定为：
+当时建议固定为：
 
 1. `docs/design.md`：目标架构和设计约束（不是当前状态）。
 2. `docs/requirements-log.md`（建议新增）：按日期记录用户决定/范围变更。
@@ -23,7 +27,7 @@
 5. `docs/technical-report-*.md`：问题/方案/风险，不承载“已完成”状态。
 6. `docs/acceptance-checklist.md` / `docs/ensemble-test-plan.md`：当前可执行的验收，必须注明验证的是“覆盖层/demo”还是“设计完整生命周期”。
 
-## 2. 关键不一致
+## 2. 关键不一致（历史审计发现，引用旧 HEAD/旧字段，不代表当前状态）
 
 ### 2.1 `handover.md` 过度声明且过期
 
@@ -59,7 +63,7 @@
 - L1 表格（第 39 行）仍把 `compat` 列为覆盖项；`compat` 已删除。
 - L3（第 41 行）仍要求 `compatColumns=0`；该字段已删除。
 - L5（第 124、133 行）仍输出 `compatColumns`；应删除。
-- L1 说当前 `N >= 22`；实际 GameTest 已是 40，脚本虽动态统计，文档仍过期。
+- L1 当时说当前 `N >= 22`；审计时 GameTest 已到 40，脚本已动态统计，文档当时过期（当前以源码/报告为准）。
 - 没有 R1-R4 重构阶段的测试层：SectionMap authority、holder full status、load-on-access、entity/BE/tick/light full status 驱动、no-read-through/no-BitSet 门禁。
 
 ### 2.6 `implementation-plan.md` 与设计阶段/当前需求脱节
@@ -115,7 +119,7 @@
    - 服务端必须 chunk-like、删除 dormant BitSet/read-through 决定；
    - light column 模型决定；
    - P3/P4 延后范围。
-2. 新增 `docs/status.md`，逐条映射 `design.md` 第 12 节验收项到：目标/当前实现/测试证据/延后项。
+2. 新增 `docs/status.md`，逐条映射 `design.md` 第 12 节验收项到：目标/当前实现/测试证据/延后项。（历史建议，未采纳；当前以测试报告和代码为准。）
 3. 重写 `handover.md`：更新 HEAD、删除过期提交/文件名、把 P0-P2 状态改为“覆盖层可用，设计完整生命周期未完成”，并引用 R1-R4。
 4. 修正 `p0-p2-completion-plan.md`：把 P2 “缺：无”改为“服务端 SectionMap 权威化/R1-R4 未完成”。
 5. 修正 `technical-report-section-unload.md`：明确 read-through/BitSet 是临时兼容层，当前不是 chunk-like 生命周期；把 SectionMap authority 列为待完成。
@@ -124,16 +128,16 @@
 8. 修正 `design.md`：增加上述 5 个决策注记；保留目标架构，但明确“当前里程碑范围”。
 9. 修正 `iris-sodium-compatibility.md`/`section-storage-format.md`/`readme.txt`：标注“目标/当前/延后”，避免把方案当成状态。
 
-## 5. 权威文档修正（2026-11-02）
+## 5. 权威文档修正（历史记录，已被 `9f27064` 更新）
 
-用户已明确：唯一目标权威是**初始提交 `b82f1e3` 的 `docs/design.md` 和 `docs/readme.txt`**；其余文档是后续迭代产生的实施/状态/分析文档，不是目标状态。
+当前唯一目标权威是 **`docs/design.md`（`9f27064` 修订版）和 `docs/readme.txt`**；其余文档是实施/状态/分析文档，不是目标状态。
 
 因此：
 
-- 当前工作区已把 `docs/design.md` 恢复为 `b82f1e3` 的原始版本；后续需求变更记录在 `docs/requirements-log.md`，不再直接改 design 来“适配实现”。
-- `docs/requirements-log.md` 记录 D1-D7：服务端 chunk-like 生命周期、客户端 air proxy、`getSections()` dense 占位、light column 模型、P3 延后、dormant 派生术语、Iris/Sodium 兼容目标。
-- 本审计中列出的 handover/plan/acceptance/ensemble 的“完成”声明，仍应视为派生文档状态，不得覆盖 design/readme 或 requirements-log。
-- 后续应先建立 `docs/status.md` 状态矩阵，再修正派生文档；所有“已完成”必须能映射到设计项和测试证据。
+- `9f27064` 已由 PM 直接修订 `docs/design.md`：4.3 section 生命周期模型（严格原版 vs 轻量覆写，待对比）、7.1 light 模型、9 客户端 Sodium/Iris 两模式、10.2 `getSections()` dense 占位、12/13/14 修正。派生文档不再要求“恢复 b82f1e3 原始 design”。
+- `docs/requirements-log.md` 是历史一次性记录（D1-D7），其中与当前 design 冲突处已标注历史；不再新增 `docs/status.md` 一类状态文档。
+- 本审计中列出的 handover/plan/acceptance/ensemble 的“完成”声明，仍应视为派生文档状态，不得覆盖 design/readme。
+- 所有“已完成”必须能映射到设计项和测试证据；测试状态以 `run/logs/ensemble-test-report.txt` 为准。
 
 ## 6. 结论
 

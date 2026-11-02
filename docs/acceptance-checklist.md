@@ -1,7 +1,10 @@
 # MaxY 玩家验收清单
 
+> **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文验收的是**当前覆盖层 demo**，不是 `design.md` 的完整 section 生命周期验收。
+
 适用版本：MaxY 0.1.0（NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21）。
 你只需要会进游戏、输入命令、走动和观察，不需要改配置文件，也不需要手动记坐标或输入 NBT。
+当前测试基线（HEAD `9f27064`）：77 个单元测试、40 个 GameTest、真实客户端 `/maxy selftest` 26 passed / 0 failed。这些结果只证明覆盖层 demo 可运行，不等同于 design 12 设计验收。
 
 ## 1. 游戏内验收（必做）
 
@@ -40,8 +43,8 @@ section 加载范围直接跟随游戏设置中的 chunk 加载范围（服务�
 MaxY selftest: X passed, 0 failed
 ```
 
-- 看到 `0 failed` 即表示这一项通过。
-- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明 section 激活范围任何情况下都不会完整加载整个 column。同一行还会显示 `active`、`lastTickNanos`、`randomTickCalls/Sections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
+- 看到 `0 failed` 即表示这一项在当前覆盖层 demo 中通过；当前基线是 26 passed / 0 failed。
+- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明当前激活范围任何情况下都不会完整加载整个 column，但它验证的是 `SectionRuntime.activeCounts` 覆盖层，不是 `SectionMap` 权威生命周期。同一行还会显示 `active`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
 
@@ -134,7 +137,7 @@ MaxY selftest: X passed, 0 failed
 
 ## 5. 可选检查
 
-- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`lastTickNanos`、`randomTickCalls/Sections`、`guardHits` 和 `baseline1024=yes/no`，同时验证列上限保护。它不修改世界。
+- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`guardHits`、`maxVerticalRadius` 和 `baseline1024=yes/no`。它不修改世界，也不证明设计级生命周期完成。
 - `/maxy save`：权限 2，保存全部区块并给出成功/失败反馈；不需要 `/save-all`。
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
 - `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
@@ -142,22 +145,31 @@ MaxY selftest: X passed, 0 failed
 
 ## 6. 验收结论
 
-- **游戏内一键自测 `0 failed` + 持久化 check `PASS` + 第 2/3 节检查通过 = P0-P2 验收通过。**
+### 6.1 当前覆盖层 demo 验收
+
+- **游戏内一键自测 `0 failed` + 持久化 check `PASS` + 第 2/3 节检查通过 = 当前覆盖层 demo 验收通过。**
 - 如果先跑了 ensemble 脚本，自动化层应全部 `PASS` 或 `SKIP`（EULA 未接受时服务端冒烟为 `SKIP`）；客户端和重启步骤仍以聊天栏结果为准。
-- 第 4 节视觉复核可选；第 5 节可选，不影响 P0-P2 结论。
+- 第 4 节视觉复核可选；第 5 节可选，不影响覆盖层 demo 结论。
 - 自测、持久化或视觉检查失败时，把报告或聊天栏输出截图发给开发者，不要继续做后面的边界测试。
 
-## 7. P3/P4 边界说明
+### 6.2 design 完整验收（未通过）
 
-P3/P4 不属于本次玩家验收范围：
+- `selftest 0 failed`、GameTest 40/40、单元测试 77 个都**不等于** `design.md` 12 的完整验收。
+- design 级验收至少还需要：`SectionMap`/`SectionHolder`/`SectionDistanceManager` 权威化（design 4.3）、删除 `DormantSectionHolder`/read-through 临时层、tick/entity/BE/light 由 full status 驱动、design 7.1 光照模型、design 9 两种客户端模式、P3 section 级 3D 生成，以及 design 12 逐条证据。
+- 详见 `docs/p0-p2-completion-plan.md` 的 R1-R4 和 `docs/design.md` 4.3/7.1/9/10.2。
 
-- 地形生成仍由原版区块生成器完成，还没有 section 级独立生成。
-- 已实现最小的 section 方块/方块实体更新包，但还没有 `ClientSectionCache`、垂直渲染窗口、实体 section 同步和光照 section 同步；初始区块包仍是整列结构。
-- 休眠数据走独立 section 存档；保存/卸载路径只处理该 chunk 的 store 条目，不整列恢复。`getSections()` 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不物化，也不计入 active section 范围；active 数仍受 `< sectionsCount` 硬上限保护。
-- 计划刻、流体刻、光照仍是区块级数据，只按 section 做入口门控。
-- 直接读取 `getSections()` 数组的调用方会在 dormant 位置看到空占位；需要已保存数据时应使用 `getBlockState`/`getFluidState` read-through。
+## 7. P3/P4 与设计边界说明
+
+以下不属于本次玩家覆盖层验收范围：
+
+- 地形生成仍由原版区块生成器完成，还没有 section 级独立生成（P3）。
+- 已实现最小的 section 方块/方块实体更新包，但还没有 `ClientSectionCache`、垂直渲染窗口、实体 section 同步和光照 section 同步；初始区块包仍是整列结构。当前客户端是 design 9.1 的 air proxy，standalone sparse 模式（9.2）未实现。
+- 休眠数据走独立 section 存档；保存/卸载路径只处理该 chunk 的 store 条目，不整列恢复。`getSections()` 按 design 10.2 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不物化，也不计入 active section 范围；active 数仍受 `< sectionsCount` 硬上限保护。
+- 服务端实际激活状态仍是 `SectionRuntime.activeCounts`/`activeByChunk`；`SectionMap` 不是权威，`DormantSectionHolder` BitSet + read-through 是临时兼容层。
+- 计划刻、流体刻、光照仍主要依赖区块级容器/管理器，只按 section 做入口门控；design 7.1 的 column 天空光 + chunk-like block light 未完整实现。
+- 直接读取 `getSections()` 数组的调用方会在 dormant 位置看到空占位；过渡期需要已保存数据时可使用 `getBlockState`/`getFluidState` read-through，目标路径是 `SectionMap` load-on-access。
 - 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护。
 - 自由相机只移动相机，不改变服务端加载范围；要看区块装卸请移动玩家。
 - `/save-all` 是原版权限等级 4 命令，验收流程不使用；持久化和手动保存分别使用 `/maxy persisttest` 与 `/maxy save`（权限 2）。
 
-以上边界即使出现现象，也不影响 P0-P2 验收。
+以上边界即使出现现象，也不影响当前覆盖层 demo 验收；design 12 完整验收仍需 R1-R4、P3/P4 和逐条映射。

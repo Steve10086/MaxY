@@ -1,6 +1,10 @@
 # Section 存储格式（S1/S2）
 
+> **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文只描述当前存储格式和接入方式，不构成设计目标或生命周期验收。
+
 本文描述 MaxY 独立 section 持久化层，对应 `docs/design.md` 第 8.2 节。S1 实现数据模型、序列化和单 section 文件存储；S2 已把 `SectionRuntime` 的物化、反物化、保存、卸载和关闭路径接入该存储层。
+
+**存储层完成 ≠ section 生命周期完成。** 当前服务端仍是“原版 column 骨架 + section 覆盖层”：`SectionMap`/`SectionHolder`/`SectionDistanceManager` 未权威化，实际激活状态由 `SectionRuntime.activeCounts`/`activeByChunk` 维护；`DormantSectionHolder` BitSet + read-through 是临时兼容层，目标删除。设计模型见 `docs/design.md` 4.3，light 见 7.1，客户端两模式见 9，`getSections()` 见 10.2。
 
 ## 1. 路径布局
 
@@ -123,12 +127,13 @@ long[i] = short[4i] | short[4i+1] << 16 | short[4i+2] << 32 | short[4i+3] << 48
 
 `restoreAllSections` 整列恢复路径已删除，生产代码没有整列恢复调用。
 
-## 7. 未覆盖的 P2 类别
+## 7. 存储层之外未完成的设计项
 
-- section 计划刻/流体刻的真实生命周期迁移（S3）。
-- section 光照生命周期迁移与 `updateSectionStatus` 协同（S3）。
-- section 实体加载/卸载的完整生命周期、跨 section 移动和乘客/载具边界（S4）。
-- 客户端 section 缓存、网络增量同步和垂直渲染（P4）。
+- `SectionMap`/`SectionHolder`/`SectionDistanceManager` 权威化；当前实际状态是 `SectionRuntime.activeCounts`/`activeByChunk`。
+- 删除 `DormantSectionHolder` BitSet + read-through 临时兼容层，改为 `SectionMap` load-on-access。
+- section 级 tick/entity/BE/light 由 holder full status 驱动；当前 `SectionTicks`/`SectionEntityBridge`/`ServerLevelMixin` 仍主要依赖 column 容器/管理器。
+- design 7.1 的 column 天空光 + chunk-like block light 完整模型；当前只做到采集/恢复与 `updateSectionStatus` 协同。
+- 客户端 section 缓存、网络增量同步和垂直渲染（P4）；当前只有 design 9.1 air proxy。
 - 旧世界迁移和整列 region 文件兼容。
 
-本层已能序列化 tick/light/entity 数据，但运行时 dematerialize/materialize 还没有把这些类别与 live chunk 的 tick/light 调度器完整搬运；实体提取/恢复沿用现有 `SectionEntityBridge` 路径。
+本层已能序列化 tick/light/entity 数据，运行时也接入了 `SectionStore`；但“存得下/读得回”不等于“生命周期语义完成”。实体提取/恢复仍沿用现有 `SectionEntityBridge` 路径，tick/light 仍主要依赖 column 调度器。

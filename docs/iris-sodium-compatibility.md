@@ -1,12 +1,19 @@
 # MaxY section-first 与 Iris + Sodium 兼容性报告
 
-日期：2026-11-02  
+> **非规范/派生方案，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文分析的是目标兼容路径和候选方案，不是当前实现状态。
+
+日期：2026-11-02
+
 目标栈：NeoForge 21.1.265 / Minecraft 1.21.1 / Sodium 0.8.13 / Iris 1.8.14-beta.1
+
+适用范围：`docs/design.md` 9.1 Sodium/Iris 兼容模式与 9.2 standalone section-first 模式。
+
+**当前实现状态**：服务端仍是“原版 column 骨架 + section 覆盖层”，`SectionMap` 未权威化，`DormantSectionHolder`/read-through 是临时兼容层；客户端当前采用 air proxy，接近方案 A，但不是完整 section-first 服务端。本文的方案 A 是**目标兼容路径**，不能读成已实现。
 
 ## 1. 结论
 
-- **计划原文**（自定义 `ClientSectionCache`、section-aware `ViewArea`/`SectionOcclusionGraph`/`RenderSection`，dormant section 在渲染上按“不存在”处理）→ **基本不兼容 Iris + Sodium**。
-- **服务端 section-first + 客户端保留 column facade，dormant section 用空 section 占位** → **需要适配层，可以保留 Iris/Sodium 和 shader**。
+- **计划原文**（自定义 `ClientSectionCache`、section-aware `ViewArea`/`SectionOcclusionGraph`/`RenderSection`，dormant section 在渲染上按“不存在”处理）→ **基本不兼容 Iris + Sodium**；这是 design 9.2 standalone 模式，不是 Sodium/Iris 兼容模式。
+- **目标兼容路径：服务端 section-first + 客户端保留 column facade，dormant section 用空 section 占位** → **需要适配层，可以保留 Iris/Sodium 和 shader**；对应当前 design 9.1。
 - **如果必须让 dormant section 从 Sodium 渲染图中真正移除** → 需要内部桥接 Sodium `RenderSectionManager`（高风险、版本锁定），或 fork/放弃 Sodium 渲染。
 
 ## 2. 版本矩阵
@@ -49,8 +56,9 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 
 ## 5. 可选方案
 
-### 方案 A（推荐，稳定）：保留 Sodium 渲染权威，dormant 用空 section 占位
+### 方案 A（目标兼容路径，稳定）：保留 Sodium 渲染权威，dormant 用空 section 占位
 
+- 对应 `docs/design.md` 9.1。
 - 不替换 `LevelRenderer`/`SectionRenderDispatcher`/`ViewArea`/`SectionOcclusionGraph`。
 - 客户端 `LevelChunkSection[]` 保持 dense、非 null：
   - active section：真实数据；
@@ -60,8 +68,9 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 - 收到 section 卸载：替换为空 section + dirty；不发整列 forget。
 - 保留 vanilla chunk/light 包或 Sodium `ChunkTracker` 所需事件。
 
-优点：Iris/Sodium 自动兼容；当前 `SectionClientHandler` 已接近这一行为。  
-代价：客户端 Sodium 仍按整列高度分配 `RenderSection`，渲染侧没有实现高度解耦；dormant 视觉上是空气而非“不存在”。
+优点：Iris/Sodium 自动兼容；当前 `SectionClientHandler` 的 air proxy 接近这一行为。
+
+代价：客户端 Sodium 仍按整列高度分配 `RenderSection`，渲染侧没有实现高度解耦；dormant 视觉上是空气而非“不存在”。这是**目标方案**，不代表服务端 section 生命周期已完成。
 
 ### 方案 B（高风险）：桥接 Sodium `RenderSectionManager`
 
@@ -72,8 +81,8 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 
 ### 方案 C（双模式）
 
-- `sodium-compat`：方案 A，Iris/Sodium 可用。
-- `vanilla-section-first`：不装 Sodium/Iris 时使用真正 sparse section 渲染。
+- Sodium/Iris 兼容模式：方案 A，Iris/Sodium 可用。
+- Standalone section-first 模式：不装 Sodium/Iris 时使用真正 sparse section 渲染。
 - 启动时检测 Sodium/Iris，自动选择兼容模式并提示。
 
 ### 方案 D（不推荐）
@@ -82,18 +91,19 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 
 ## 6. 建议
 
-1. 以方案 A 作为 Iris/Sodium 兼容路径：服务端 section-first，客户端 column facade + 空 section 占位。
+1. 以方案 A 作为 **design 9.1 目标兼容路径**：服务端 section-first，客户端 column facade + 空 section 占位。当前服务端仍是覆盖层，必须先完成 R1-R4 才能达到该前提。
 2. 方案 B 只作为实验开关，锁定 Sodium 0.8.13，不作为默认。
-3. 如果“客户端不分配总高度数组”是不可妥协的 P4 验收项，则必须接受：
+3. “客户端不分配总高度数组”只属于 design 9.2 standalone 模式，不是 Sodium/Iris 兼容模式的强制验收；如果要在兼容模式下实现，必须接受：
    - 放弃 Iris/Sodium 自定义渲染，或
    - 维护 Sodium/Iris 分支，或
-   - 将该项标记为 Iris/Sodium 兼容模式的已知例外。
+   - 将该项标记为兼容模式的已知例外。
 4. 测试矩阵：
    - 无 shader / Complementary / BSL；shadow、cutout、半透明、雾。
    - section 边界、上下 active/dormant、1024 高度边界。
    - Sodium Extra 选项。
    - F3 `RenderSection` 数量、内存、区块卸载/重载。
    - 方案 B 额外测试 shadow 闪烁、半透明排序、邻接面漏光。
+5. 当前只实现 air proxy；不要用当前 selftest/GameTest 结果声明 Sodium/Iris 兼容验收完成。
 
 ## 7. 参考
 
