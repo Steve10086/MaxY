@@ -1,5 +1,7 @@
 # MaxY 设计文档
 
+> 本文档与 `docs/readme.txt` 是项目的唯一目标权威。实现状态、测试结果、交接摘要和任务计划不得覆盖本文档；派生文档只能描述“当前实现/方案/证据”，不能把自身状态当成设计目标。设计变更必须直接修订本文档，并说明变更原因。
+
 ## 1. 目标与边界
 
 ### 1.1 目标
@@ -28,6 +30,9 @@
 5. `Heightmap` 是每列 2D 数据，不做 per-section heightmap；使用动态/稀疏值域方案。
 6. 实体严格复用原版“未加载区块”的加载/卸载逻辑，只是作用域从 chunk 改成 section；不新增实体状态。
 7. 存储和客户端实现由 MaxY 决定，原则是计算量与高度解耦。
+8. 光照采用 column 级天空光 + chunk-like block light 模型：demo 默认露天；方块是否露天需要向上搜索；同 column 其他 section 无阻挡时按 column 天空光处理，否则按被阻挡状态处理；卸载 section 的 block light 按原版 chunk 卸载语义移除/恢复；column 中活动 section 变化会触发该 column 全部 section 的光照更新。
+9. `getSections()` 固定返回原版世界范围的 dense 数组，长度等于 `level.getSectionsCount()`；未加载位置用空 `LevelChunkSection` 占位，不触发整列物化，也不进入“兼容模式”。需要未加载 section 数据时通过 section 生命周期访问接口/按需加载，而不是直接读整列数组。
+10. 客户端渲染必须评估 Sodium/Iris 兼容性。Sodium/Iris 兼容模式允许客户端保留 column facade + dormant 空 section 的 air proxy，不把“客户端 section-absent 渲染/不分配总高度数组”作为强制验收；standalone 模式才追求稀疏 section 渲染。P4 的工作量必须包含兼容层评估，不能按纯 vanilla 渲染估算。
 
 ## 2. 术语
 
@@ -129,6 +134,22 @@ ServerLevel
 - 光照状态；
 - 网络发送/遗忘状态。
 
+### 4.3 Section 生命周期模型：严格原版 vs 轻量覆写（待定，需对比）
+
+当前不能确定“严格复用原版 chunk 生命周期”还是“做轻量级覆写框架”哪个更优；两者必须在以下维度做对比后再决定，未决定前不得声称 section 生命周期完成。
+
+- **方案 A：严格原版结构**
+  - 以 `SectionMap` / `SectionHolder` / `SectionDistanceManager` / `SectionLevel` / `FullSectionStatus` / `SectionStatus` 对应原版 `ChunkMap` / `ChunkHolder` / `DistanceManager` / `ChunkLevel` / `FullChunkStatus` / `ChunkStatus`。
+  - 未加载 section 没有 `SectionHolder`；需要访问时按原版 `getChunk(..., require=true)` 语义 load-on-access。
+  - 复用原版 `NeighborUpdater`、full status、tick/entity/BE/light/network 生命周期；不新增 dormant 状态、pending 队列或 read-through 语义。
+  - 代价：代码量大、3D ticket 体积、与原版 column 系统耦合、需要重写实体/tick/light 的部分管理器。
+- **方案 B：轻量覆写框架**
+  - 保留原版 column 作为主骨架，只对 section 数据/存储/访问/渲染做覆盖。
+  - 实现快，但必须证明不会产生“dormant 混合状态”、不会把空气壳当语义、不会绕过原版生命周期；否则只是 demo 覆盖层，不能作为正式实现。
+  - 代价：兼容边界多、容易被原版/模组整列假设击穿、难以达到 `design.md` 1.1 的“完整继承原版 chunk 生命周期”。
+
+对比必须至少覆盖：原版语义一致性、Sodium/Iris 兼容、模组兼容、代码量/维护成本、加载/生成/tick/保存/网络成本、1024 高度下的确定性、实体/BE/tick/light 边界、失败回退策略。该对比完成前，只能声明“当前实现处于哪个方案/覆盖层”，不能声明完整 section 生命周期。
+
 ## 5. 3D 生成
 
 ### 5.1 阶段
@@ -204,6 +225,25 @@ section 级实体生命周期严格复用原版 chunk 逻辑：
   - 不扫描整列，不按总高度分配额外条目。
 - `getHeight` / `getBaseHeight` 查询已生成范围内的最高方块；未生成的高段视为空气。
 
+### 7.1 Light 模型
+
+光照分为天空光和 block light 两部分，必须与 section 生命周期一致：
+
+- **天空光按 column 处理**：
+  - demo 默认露天，不额外区分维度/群系；
+  - 一个 section 的方块是否露天需要向上搜索同 column 的其他 section；
+  - 如果同 column 其他 section 没有阻挡，按 column 天空光处理；
+  - 如果有阻挡，按被阻挡状态处理。
+- **Block light 参考原版 chunk 逻辑**：
+  - section 卸载时按原版 chunk 卸载语义移除/禁用该 section 的光照数据与光源贡献；
+  - section 重新加载时恢复已保存的 light 数据/光源并重算受影响邻居；
+  - 被卸载 section 的光源不再照亮仍 active 的相邻 section。
+- **column 级失效**：
+  - 一个 column 中活动 section 变化会导致该 column 全部 section 的光照更新；
+  - 使用 column dirty 队列 + tick 预算，避免每 tick 扫描总高度；
+  - 这是光照成本与高度完全解耦的显式例外，必须计入性能模型。
+- **客户端**：Sodium/Iris 兼容模式继续 air proxy；光照同步不能假设客户端存在 section-absent 渲染。
+
 ## 8. 存储
 
 采用“列元数据 + section 负载”：
@@ -243,12 +283,29 @@ key：`SectionPos`
 
 ## 9. 客户端与网络
 
+客户端渲染必须区分两种模式，不能把“自定义 section 渲染”当成唯一方案：
+
+### 9.1 Sodium/Iris 兼容模式
+
+- 保留原版 column facade；客户端 `LevelChunkSection[]` 保持 dense、非 null。
+- 未加载/未物化 section 用空 `LevelChunkSection` 占位，即 air proxy；不实现 section-absent 渲染。
+- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包只更新数据并 dirty。
+- 这是当前光影兼容路径；客户端高度解耦不作为该模式的强制验收。
+
+### 9.2 Standalone section-first 模式
+
 - 自定义 section 数据/卸载包，不兼容原版客户端。
 - 客户端缓存按 `SectionPos` 组织。
 - `ViewArea` / `SectionOcclusionGraph` 只创建相机附近的垂直 section 窗口，或使用稀疏 `RenderSection` 映射。
 - 只渲染已接收且处于有效生命周期的 section。
 - 实体/方块实体按 section 缓存和卸载。
 - 客户端计算量随活动/接收 section 数增长，不随配置高度增长。
+
+### 9.3 约束
+
+- P4 的估算必须包含 Sodium/Iris 兼容层评估；不能按纯 vanilla 渲染估算 1-2 周。
+- 如果要求“客户端 section-absent 渲染”和“Iris/Sodium 同时兼容”，必须做双模式、内部桥接 Sodium 或 fork，代价显著高于原 P4 估算。
+- 网络初始整列包与 section 更新包的兼容边界必须在实现前明确；不能假设原版客户端/Sodium 会自动理解 section 卸载。
 
 ## 10. Column 兼容点
 
@@ -286,11 +343,11 @@ key：`SectionPos`
   - section 的 `SectionStatus` 独立存在，不通过 `LevelChunk.getPersistedStatus()` 表达。
 - **`getHighestGeneratedStatus()` 继续按 column 级状态和 below-zero retrogen 逻辑计算。**
   - 它只服务 column 级 blending 等逻辑，不用于 section 生成调度。
-- **`getSections()` 作为兼容视图。**
+- **`getSections()` 固定为原版世界范围的 dense 占位视图。**
   - 内部代码一律使用稀疏 `SectionAccess`，不调用 `getSections()`。
-  - 如果原版或 mod 调用 `getSections()`，该 column 进入 column 兼容模式：按需物化该 column 的所有 section，返回传统完整数组。
-  - 兼容模式的成本不再保证与高度解耦；这是有意为之的兼容边界。
-  - 物化时，休眠 section 从 `SectionStore` 加载；不存在的数据返回空 section。
+  - 原版或 mod 调用 `getSections()` 时，返回长度等于 `level.getSectionsCount()` 的 dense 数组；未加载/未物化位置用空 `LevelChunkSection` 占位。
+  - `getSections()` 不触发整列物化、不进入兼容模式、不读取 `SectionStore` 整列数据。
+  - 需要未加载 section 的真实数据时，必须通过 section 生命周期访问接口/按需加载，不能依赖直接读取 dense 数组。
 - **原版整列保存路径不作为 section 存储路径。**
   - `ChunkMap.save` / `ChunkSerializer.write` 的整列逻辑只用于 column 元数据兼容和事件合成。
   - section 数据一律走 `SectionStore`，不依赖 `getPersistedStatus()` 决定是否写入。
@@ -301,8 +358,8 @@ key：`SectionPos`
 
 - 对“已加载 column”的兼容语义：`LevelChunk` 是 FULL。
 - 对“section 生成进度”的真实语义：看 `SectionStatus`。
-- 对“旧 API 需要整列数据”的兼容：`getSections()` 触发物化，进入兼容模式。
-- 这样既保持原版 `LevelChunk` 的契约，又不会让 column 状态污染 section 生命周期。
+- 对“旧 API 需要整列数据”的兼容：`getSections()` 返回原版大小的 dense 占位数组，不整列物化；需要真实未加载数据时走 section 生命周期访问接口。
+- 这样既保持原版 `LevelChunk` 的数组契约，又不会让 column 状态污染 section 生命周期，也不保留整列物化接口。
 
 ## 11. 实施阶段
 
@@ -335,11 +392,13 @@ key：`SectionPos`
 - 结构 bounding box；feature 垂直写半径。
 - 生成顺序确定性；不同加载顺序结果一致。
 
-### P4 客户端与网络（约 1-2 周）
+### P4 客户端与网络（原估 1-2 周，需按兼容模式重估）
 
 - section 包、section 卸载、客户端 section 缓存。
-- 垂直渲染窗口/稀疏 `RenderSection`。
+- 垂直渲染窗口/稀疏 `RenderSection`（standalone 模式）。
 - 实体/方块实体 section 同步。
+- Sodium/Iris 兼容模式：column facade + air proxy，不替换 Sodium 渲染图；评估双模式/桥接/fork 成本。
+- 原 1-2 周估算没有包含光影兼容，不能作为最终估算；至少需要单独做 Sodium/Iris 兼容验证和双模式设计。
 
 ### P5 测试、工具与兼容（约 1-2 周）
 
@@ -358,15 +417,17 @@ key：`SectionPos`
 - 每个 section 都完整走原版阶段，不跳过 `STRUCTURE_STARTS` / `BIOMES` / `FEATURES` / `LIGHT` 等。
 - 实体 section 卸载/重载行为与 chunk 一致，无丢失、无重复。
 - 方块实体、计划刻、随机刻、光照都随 section 生命周期正确启停。
-- 客户端只处理收到的 section，不分配总高度数组。
+- standalone section-first 模式下，客户端只处理收到的 section，不分配总高度数组；Sodium/Iris 兼容模式允许 column facade + air proxy，不满足该条，作为显式例外。
 - `LevelChunk` 兼容视图保持原版 `getPersistedStatus() == FULL` 语义。
-- 依赖 `getSections()` 的 mod 进入兼容模式，且该模式行为正确。
+- `getSections()` 返回原版大小的 dense 占位数组，不整列物化；依赖未加载 section 真实数据的 mod 必须使用 section 生命周期访问接口或进入明确的兼容适配，不能依赖整列物化。
 
 ## 13. 风险
 
 - 3D 生成管线工作量大，尤其是 noise/surface/carver/feature 的 section 化。
 - 原版和 mod 对 `LevelChunk` 的整列假设很多，兼容 facade 需要严格测试。
-- `getSections()` 兼容模式会牺牲高度解耦；必须明确边界。
+- `getSections()` 返回 dense 占位数组，与未加载 section 的真实数据不同；依赖整列真实数据的 mod 需要显式兼容适配，不能假设无成本。
+- section 生命周期模型（严格原版 vs 轻量覆写）尚未完成对比；在对比前不能声称生命周期完成。
+- Sodium/Iris 客户端渲染与 section-absent 渲染不兼容；P4 必须包含兼容模式/双模式/桥接或 fork 的成本，原估算偏低。
 - 结构跨 section、feature 跨 section 的确定性需要重点验证。
 - 光照、heightmap、实体跨 section 是 bug 高发区。
 - 自定义生成器无法强制 section 化；只能 opt-in 或不支持。
@@ -378,4 +439,8 @@ key：`SectionPos`
 - section 激活半径、模拟半径、每 tick 预算。
 - `ChunkEvent` 的 section 事件命名和 column 合成策略。
 - 自定义生成器 opt-in 接口的具体签名。
+- section 生命周期模型：严格原版结构 vs 轻量覆写框架的对比与最终选择（见 4.3）。
+- Light column dirty 队列的具体预算、天空光向上搜索算法和 block light 的 section 卸载/恢复 API。
+- Sodium/Iris 兼容模式与 standalone section-first 模式的选择/双模式策略。
+- `getSections()` dense 占位下，依赖整列真实数据的 mod 的兼容适配接口。
 - 旧 API 兼容模式的开关粒度：全局、维度、mod 或 column。
