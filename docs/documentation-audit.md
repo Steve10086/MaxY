@@ -124,7 +124,18 @@
 8. 修正 `design.md`：增加上述 5 个决策注记；保留目标架构，但明确“当前里程碑范围”。
 9. 修正 `iris-sodium-compatibility.md`/`section-storage-format.md`/`readme.txt`：标注“目标/当前/延后”，避免把方案当成状态。
 
-## 5. 结论
+## 5. 权威文档修正（2026-11-02）
+
+用户已明确：唯一目标权威是**初始提交 `b82f1e3` 的 `docs/design.md` 和 `docs/readme.txt`**；其余文档是后续迭代产生的实施/状态/分析文档，不是目标状态。
+
+因此：
+
+- 当前工作区已把 `docs/design.md` 恢复为 `b82f1e3` 的原始版本；后续需求变更记录在 `docs/requirements-log.md`，不再直接改 design 来“适配实现”。
+- `docs/requirements-log.md` 记录 D1-D7：服务端 chunk-like 生命周期、客户端 air proxy、`getSections()` dense 占位、light column 模型、P3 延后、dormant 派生术语、Iris/Sodium 兼容目标。
+- 本审计中列出的 handover/plan/acceptance/ensemble 的“完成”声明，仍应视为派生文档状态，不得覆盖 design/readme 或 requirements-log。
+- 后续应先建立 `docs/status.md` 状态矩阵，再修正派生文档；所有“已完成”必须能映射到设计项和测试证据。
+
+## 6. 结论
 
 当前不是“文档写错了一两处”，而是缺少**需求决策日志 + 状态矩阵 + 目标/实现/验收分层**。这导致：
 

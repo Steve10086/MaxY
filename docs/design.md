@@ -169,7 +169,7 @@ feature 的垂直写范围是 `SectionStep.blockStateWriteRadius` 的 Y 分量�
 
 - 原版 `NoiseBasedChunkGenerator` 和基于原版管线/数据包的地形 mod：走 section-aware 适配层。
 - 自定义 `ChunkGenerator`：通过 `SectionAwareChunkGenerator` 接口 opt-in。
-- 未接入该接口的生成器：不伪装成 section 生成；要么不启用高度扩展，要么明确采用 column 模式。
+- 未接入该接口的生成器：不伪装成 section 生成；要么不启用高度扩展，要么明确进入 column 兼容模式。
 - 对“自己管理高度”的 mod（如 Tectonic、ReTerraForged 等）提供 `maxy:no_height_patch` / `maxy:height_override` 标签，让它们接管高度。
 
 ## 6. 实体生命周期
@@ -286,11 +286,11 @@ key：`SectionPos`
   - section 的 `SectionStatus` 独立存在，不通过 `LevelChunk.getPersistedStatus()` 表达。
 - **`getHighestGeneratedStatus()` 继续按 column 级状态和 below-zero retrogen 逻辑计算。**
   - 它只服务 column 级 blending 等逻辑，不用于 section 生成调度。
-- **`getSections()` 作为 dense 占位视图。**
+- **`getSections()` 作为兼容视图。**
   - 内部代码一律使用稀疏 `SectionAccess`，不调用 `getSections()`。
-  - 如果原版或 mod 调用 `getSections()`，固定返回原版世界范围的 dense 数组，长度等于 `level.getSectionsCount()`。
-  - dormant 位置用空 `LevelChunkSection` 占位，不触发整列物化，也不从 `SectionStore` 加载整列数据。
-  - 需要 dormant 已保存数据的调用方应走 `getBlockState`/`getFluidState` read-through。
+  - 如果原版或 mod 调用 `getSections()`，该 column 进入 column 兼容模式：按需物化该 column 的所有 section，返回传统完整数组。
+  - 兼容模式的成本不再保证与高度解耦；这是有意为之的兼容边界。
+  - 物化时，休眠 section 从 `SectionStore` 加载；不存在的数据返回空 section。
 - **原版整列保存路径不作为 section 存储路径。**
   - `ChunkMap.save` / `ChunkSerializer.write` 的整列逻辑只用于 column 元数据兼容和事件合成。
   - section 数据一律走 `SectionStore`，不依赖 `getPersistedStatus()` 决定是否写入。
@@ -301,7 +301,7 @@ key：`SectionPos`
 
 - 对“已加载 column”的兼容语义：`LevelChunk` 是 FULL。
 - 对“section 生成进度”的真实语义：看 `SectionStatus`。
-- 对“旧 API 需要整列数据”的兼容：`getSections()` 返回原版 dense 数组，dormant 位置为空占位，不物化。
+- 对“旧 API 需要整列数据”的兼容：`getSections()` 触发物化，进入兼容模式。
 - 这样既保持原版 `LevelChunk` 的契约，又不会让 column 状态污染 section 生命周期。
 
 ## 11. 实施阶段
@@ -360,13 +360,13 @@ key：`SectionPos`
 - 方块实体、计划刻、随机刻、光照都随 section 生命周期正确启停。
 - 客户端只处理收到的 section，不分配总高度数组。
 - `LevelChunk` 兼容视图保持原版 `getPersistedStatus() == FULL` 语义。
-- 依赖 `getSections()` 的 mod 看到原版大小的 dense 数组；dormant 位置是空占位且不触发物化。
+- 依赖 `getSections()` 的 mod 进入兼容模式，且该模式行为正确。
 
 ## 13. 风险
 
 - 3D 生成管线工作量大，尤其是 noise/surface/carver/feature 的 section 化。
 - 原版和 mod 对 `LevelChunk` 的整列假设很多，兼容 facade 需要严格测试。
-- `getSections()` 返回的 dormant 空占位与 read-through 数据不同；必须明确边界。
+- `getSections()` 兼容模式会牺牲高度解耦；必须明确边界。
 - 结构跨 section、feature 跨 section 的确定性需要重点验证。
 - 光照、heightmap、实体跨 section 是 bug 高发区。
 - 自定义生成器无法强制 section 化；只能 opt-in 或不支持。
@@ -378,4 +378,4 @@ key：`SectionPos`
 - section 激活半径、模拟半径、每 tick 预算。
 - `ChunkEvent` 的 section 事件命名和 column 合成策略。
 - 自定义生成器 opt-in 接口的具体签名。
-- 旧 API dense 占位/read-through 的开关粒度：全局、维度、mod 或 column。
+- 旧 API 兼容模式的开关粒度：全局、维度、mod 或 column。
