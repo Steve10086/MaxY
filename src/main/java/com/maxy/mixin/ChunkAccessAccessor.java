@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.lighting.ChunkSkyLightSources;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -17,4 +18,10 @@ public interface ChunkAccessAccessor {
 
     @Accessor("pendingBlockEntities")
     Map<BlockPos, CompoundTag> maxy$getPendingBlockEntities();
+
+    @Accessor("skyLightSources")
+    ChunkSkyLightSources maxy$getSkyLightSources();
+
+    @Accessor("skyLightSources")
+    void maxy$setSkyLightSources(ChunkSkyLightSources skyLightSources);
 }

@@ -1,8 +1,6 @@
 package com.maxy.gametest;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -12,12 +10,12 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.network.SectionUpdatePayload;
-import com.maxy.section.DormantSectionHolder;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
+import com.maxy.section.SectionTicketType;
 import com.maxy.section.store.ColumnStore;
 import com.maxy.section.store.SectionData;
 import com.maxy.selftest.MaxYPersistTest;
@@ -113,56 +111,77 @@ public final class MaxYGameTests {
             return;
         }
 
-        int radiusXZ = level.getServer().getPlayerList().getViewDistance();
-        int radiusY = Math.min(radiusXZ, SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
+        int radiusY = Math.min(2, SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
         int minSection = level.getMinSection();
         int maxSection = level.getMaxSection();
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int centerX = SectionPos.blockToSectionCoord(origin.getX()) + 200;
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 200);
+        int centerX = chunkPos.x;
         int centerY = 4;
-        int centerZ = SectionPos.blockToSectionCoord(origin.getZ()) + 200;
+        int centerZ = chunkPos.z;
         long center = SectionPos.asLong(centerX, centerY, centerZ);
+        long outsideColumn = SectionPos.asLong(centerX + 1, centerY, centerZ);
         UUID playerId = UUID.randomUUID();
 
-        runtime.updateView(playerId, center);
-        runtime.tick();
-        for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+        try {
+            runtime.updateView(playerId, center, 2);
+            runtime.tick();
             for (int dy = -radiusY; dy <= radiusY; dy++) {
                 int sectionY = centerY + dy;
                 if (sectionY < minSection || sectionY >= maxSection) {
                     continue;
                 }
-                for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
-                    long sectionPos = SectionPos.asLong(centerX + dx, sectionY, centerZ + dz);
-                    helper.assertTrue(
-                            runtime.isActive(sectionPos),
-                            "Expected " + sectionPos + " to be active after updateView");
-                }
-            }
-        }
-        helper.assertTrue(
-                runtime.snapshot().holders() > 0,
-                "Expected holders to be created for active sections");
-        helper.assertTrue(
-                runtime.getLoadProof().maxActiveSectionsPerColumn() < level.getSectionsCount(),
-                "Expected no column to be fully active under a single view");
 
-        runtime.removeView(playerId);
-        runtime.tick();
-        for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+                long sectionPos = SectionPos.asLong(centerX, sectionY, centerZ);
+                helper.assertTrue(
+                        runtime.isActive(sectionPos),
+                        "Expected loaded column section " + sectionPos + " to be active after updateView");
+            }
+            helper.assertFalse(
+                    runtime.isActive(outsideColumn),
+                    "Sections in unloaded columns must not be active");
+            helper.assertTrue(
+                    runtime.hasTicket(outsideColumn, SectionTicketType.PLAYER),
+                    "The view must still track sections in unloaded columns");
+            helper.assertTrue(
+                    runtime.snapshot().holders() > 0,
+                    "Expected holders to be created for source tickets");
+            helper.assertTrue(
+                    runtime.getLoadProof().maxActiveSectionsPerColumn() < level.getSectionsCount(),
+                    "Expected no column to be fully active under a single view");
+
+            Set<Long> activeSections = runtime.getActiveSections();
+            helper.assertTrue(
+                    activeSections.size() == runtime.getActiveSectionCount(),
+                    "getActiveSections and getActiveSectionCount must agree");
+            for (long sectionPos : activeSections) {
+                helper.assertTrue(
+                        runtime.isActive(sectionPos),
+                        "Active section " + sectionPos + " must be derived from an active holder");
+            }
+
+            runtime.removeView(playerId);
+            runtime.tick();
             for (int dy = -radiusY; dy <= radiusY; dy++) {
                 int sectionY = centerY + dy;
                 if (sectionY < minSection || sectionY >= maxSection) {
                     continue;
                 }
-                for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
-                    long sectionPos = SectionPos.asLong(centerX + dx, sectionY, centerZ + dz);
-                    helper.assertFalse(
-                            runtime.isActive(sectionPos),
-                            "Expected " + sectionPos + " to be inactive after removeView");
-                }
+
+                long sectionPos = SectionPos.asLong(centerX, sectionY, centerZ);
+                helper.assertFalse(
+                        runtime.isActive(sectionPos),
+                        "Expected loaded column section " + sectionPos + " to be inactive after removeView");
             }
+            helper.assertFalse(
+                    runtime.hasTicket(outsideColumn, SectionTicketType.PLAYER),
+                    "Removing the view must remove tickets from unloaded columns too");
+        } finally {
+            runtime.removeView(playerId);
+            runtime.tick();
+            releaseTestChunk(level, chunkPos);
         }
+
         helper.succeed();
     }
 
@@ -257,7 +276,7 @@ public final class MaxYGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void noColumnFullyActiveUnderManyViews(GameTestHelper helper) {
+    public static void overlappingViewsShareOnePlayerTicket(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -272,48 +291,69 @@ public final class MaxYGameTests {
 
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         ChunkPos chunkPos = reserveTestChunk(level, origin, 1000);
-        int minSection = level.getMinSection();
-        int maxSection = level.getMaxSection();
-        List<UUID> viewIds = new ArrayList<>();
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 3;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        UUID firstViewId = UUID.randomUUID();
+        UUID secondViewId = UUID.randomUUID();
 
         try {
-            for (int sectionY = minSection; sectionY < maxSection; sectionY++) {
-                UUID viewId = UUID.randomUUID();
-                viewIds.add(viewId);
-                runtime.updateView(viewId, SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z));
-            }
-
+            runtime.updateView(firstViewId, sectionPos, 0);
+            runtime.updateView(secondViewId, sectionPos, 0);
             runtime.tick();
-            SectionRuntime.LoadProof proof = runtime.getLoadProof();
-            helper.assertTrue(
-                    proof.maxActiveSectionsPerColumn() < level.getSectionsCount(),
-                    "Expected maxPerColumn < sectionsCount, got " + proof.maxActiveSectionsPerColumn()
-                            + "/" + level.getSectionsCount());
-            helper.assertTrue(
-                    proof.columnGuardHits() > 0,
-                    "Expected the column guard to reject sections beyond sectionsCount - 1, got "
-                            + proof.columnGuardHits() + " guard hits");
 
-            Map<Long, Integer> activePerColumn = new HashMap<>();
-            for (long sectionPos : runtime.getActiveSections()) {
-                activePerColumn.merge(SectionPosKey.chunkKey(sectionPos), 1, Integer::sum);
-            }
-            for (Map.Entry<Long, Integer> entry : activePerColumn.entrySet()) {
-                long chunkKey = entry.getKey();
-                int active = entry.getValue();
-                helper.assertTrue(
-                        active < level.getSectionsCount(),
-                        "Column (" + ChunkPos.getX(chunkKey) + ", " + ChunkPos.getZ(chunkKey)
-                                + ") has " + active + " active sections, sectionsCount is "
-                                + level.getSectionsCount());
-            }
+            helper.assertTrue(runtime.isActive(sectionPos), "Expected the overlapping section to be active");
             helper.assertTrue(
-                    activePerColumn.getOrDefault(chunkPos.toLong(), 0) > 0,
-                    "Expected the test column to have active sections");
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Expected a PLAYER ticket at " + sectionPos);
+            helper.assertTrue(
+                    runtime.getTicketCount(sectionPos) == 1,
+                    "Overlapping views must share one PLAYER ticket, got "
+                            + runtime.getTicketCount(sectionPos));
+            helper.assertTrue(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Expected the active section to have a holder");
+            helper.assertTrue(
+                    runtime.getLoadProof().columnGuardHits() == 0,
+                    "The column guard must be gone, got " + runtime.getLoadProof().columnGuardHits());
+
+            runtime.removeView(firstViewId);
+            runtime.tick();
+
+            helper.assertTrue(
+                    runtime.isActive(sectionPos),
+                    "Removing one of two overlapping views must keep the section active");
+            helper.assertTrue(
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Removing one view must keep the shared PLAYER ticket");
+            helper.assertTrue(
+                    runtime.getTicketCount(sectionPos) == 1,
+                    "Expected the shared PLAYER ticket to survive one view removal, got "
+                            + runtime.getTicketCount(sectionPos));
+            helper.assertTrue(
+                    runtime.hasSectionHolder(sectionPos),
+                    "The holder must survive while another view still covers the section");
+
+            runtime.removeView(secondViewId);
+            awaitNoTickets(runtime, sectionPos);
+            awaitSectionUnloaded(runtime, sectionPos);
+
+            helper.assertFalse(
+                    runtime.isActive(sectionPos),
+                    "Expected the section to become inactive after the final view removal");
+            helper.assertFalse(
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Expected the PLAYER ticket to be removed with the last view");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Expected the holder to unload after the last view is removed; tickets="
+                            + runtime.getTicketCount(sectionPos)
+                            + ", access=" + runtime.hasTicket(sectionPos, SectionTicketType.ACCESS)
+                            + ", active=" + runtime.isActive(sectionPos)
+                            + ", pendingUnloads=" + runtime.snapshot().pendingUnloads());
         } finally {
-            for (UUID viewId : viewIds) {
-                runtime.removeView(viewId);
-            }
+            runtime.removeView(firstViewId);
+            runtime.removeView(secondViewId);
             runtime.tick();
             releaseTestChunk(level, chunkPos);
         }
@@ -348,8 +388,9 @@ public final class MaxYGameTests {
         }
 
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int chunkX = SectionPos.blockToSectionCoord(origin.getX()) + 1100;
-        int chunkZ = SectionPos.blockToSectionCoord(origin.getZ()) + 1100;
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1100);
+        int chunkX = chunkPos.x;
+        int chunkZ = chunkPos.z;
         long bottomCenter = SectionPos.asLong(chunkX, bottomCenterY, chunkZ);
         long topCenter = SectionPos.asLong(chunkX, topCenterY, chunkZ);
         UUID viewId = UUID.randomUUID();
@@ -360,7 +401,6 @@ public final class MaxYGameTests {
             helper.assertTrue(
                     runtime.isActive(SectionPos.asLong(chunkX, bottomCenterY, chunkZ)),
                     "Expected the bottom view center to be active before moving");
-            long guardHitsBefore = runtime.getLoadProof().columnGuardHits();
 
             runtime.updateView(viewId, topCenter);
             runtime.tick();
@@ -371,9 +411,9 @@ public final class MaxYGameTests {
                     "Expected maxPerColumn < sectionsCount after moving the view, got "
                             + proof.maxActiveSectionsPerColumn() + "/" + sectionsCount);
             helper.assertTrue(
-                    proof.columnGuardHits() == guardHitsBefore,
-                    "Moving the view should remove old sections before adding new ones, but guard hits rose from "
-                            + guardHitsBefore + " to " + proof.columnGuardHits());
+                    proof.columnGuardHits() == 0,
+                    "Moving the view must not use the removed column guard, got "
+                            + proof.columnGuardHits());
 
             int expectedMin = Math.max(minSection, topCenterY - verticalRadius);
             int expectedMax = Math.min(maxSection - 1, topCenterY + verticalRadius);
@@ -401,13 +441,14 @@ public final class MaxYGameTests {
         } finally {
             runtime.removeView(viewId);
             runtime.tick();
+            releaseTestChunk(level, chunkPos);
         }
 
         helper.succeed();
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void pendingSectionsRecoverAfterViewRemoval(GameTestHelper helper) {
+    public static void forcedAndPlayerViewsKeepSeparateTickets(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -420,80 +461,75 @@ public final class MaxYGameTests {
             return;
         }
 
-        int sectionsCount = level.getSectionsCount();
-        int horizontalRadius = level.getServer().getPlayerList().getViewDistance();
-        int verticalRadius = Math.min(horizontalRadius, SectionRuntime.maxVerticalRadius(sectionsCount));
-        int minSection = level.getMinSection();
-        int maxSection = level.getMaxSection();
-        int bottomCenterY = Math.min(maxSection - 1, minSection + verticalRadius);
-        int topCenterY = maxSection - 1;
-        if (verticalRadius <= 0 || bottomCenterY >= topCenterY) {
-            helper.succeed();
-            return;
-        }
-
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         int chunkX = SectionPos.blockToSectionCoord(origin.getX()) + 1200;
         int chunkZ = SectionPos.blockToSectionCoord(origin.getZ()) + 1200;
-        long topCenter = SectionPos.asLong(chunkX, topCenterY, chunkZ);
-        UUID bottomViewId = UUID.randomUUID();
-        UUID topViewId = UUID.randomUUID();
+        UUID playerViewId = UUID.randomUUID();
+        boolean forced = false;
 
         try {
-            long guardHitsBefore = runtime.getLoadProof().columnGuardHits();
-            runtime.updateView(bottomViewId, SectionPos.asLong(chunkX, bottomCenterY, chunkZ));
-            runtime.updateView(topViewId, topCenter);
-            runtime.tick();
+            helper.assertTrue(
+                    level.setChunkForced(chunkX, chunkZ, true),
+                    "Expected setChunkForced to add chunk " + chunkX + "," + chunkZ);
+            forced = true;
 
-            SectionRuntime.LoadProof cappedProof = runtime.getLoadProof();
+            LevelChunk forcedChunk = level.getChunk(chunkX, chunkZ);
+            int surfaceY = forcedChunk.getHeight(Heightmap.Types.WORLD_SURFACE, 8, 8);
+            int sectionY = Math.max(
+                    level.getMinSection(),
+                    Math.min(level.getMaxSection() - 1, SectionPos.blockToSectionCoord(surfaceY)));
+            long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+
+            runtime.tick();
+            helper.assertTrue(runtime.isActive(sectionPos), "Expected the forced view to activate the section");
             helper.assertTrue(
-                    cappedProof.maxActiveSectionsPerColumn() < sectionsCount,
-                    "Expected maxPerColumn < sectionsCount while two views compete, got "
-                            + cappedProof.maxActiveSectionsPerColumn() + "/" + sectionsCount);
-            helper.assertTrue(
-                    cappedProof.columnGuardHits() > guardHitsBefore,
-                    "Expected the column guard to defer at least one section");
+                    runtime.hasTicket(sectionPos, SectionTicketType.FORCED),
+                    "Expected a FORCED ticket at " + sectionPos);
             helper.assertFalse(
-                    runtime.isActive(topCenter),
-                    "Expected the top view center to be deferred while the bottom view still occupies the column");
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Forced views must not create PLAYER tickets");
+            int forcedOnlyTickets = runtime.getTicketCount(sectionPos);
 
-            long guardHitsAfterCapping = cappedProof.columnGuardHits();
-            runtime.removeView(bottomViewId);
+            runtime.updateView(playerViewId, sectionPos, 0);
             runtime.tick();
+            helper.assertTrue(
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Expected a PLAYER ticket at " + sectionPos);
+            helper.assertTrue(
+                    runtime.hasTicket(sectionPos, SectionTicketType.FORCED),
+                    "Expected the FORCED ticket to survive the overlapping player view");
+            helper.assertTrue(
+                    runtime.getTicketCount(sectionPos) == forcedOnlyTickets + 1,
+                    "Forced and player views must keep separate tickets, got "
+                            + runtime.getTicketCount(sectionPos));
+
+            runtime.removeView(playerViewId);
             runtime.tick();
+            helper.assertFalse(
+                    runtime.hasTicket(sectionPos, SectionTicketType.PLAYER),
+                    "Removing the player view must remove its PLAYER ticket");
+            helper.assertTrue(
+                    runtime.hasTicket(sectionPos, SectionTicketType.FORCED),
+                    "Removing the player view must keep the FORCED ticket");
+            helper.assertTrue(
+                    runtime.isActive(sectionPos),
+                    "The forced view must keep the section active");
 
-            int expectedMin = Math.max(minSection, topCenterY - verticalRadius);
-            int expectedMax = Math.min(maxSection - 1, topCenterY + verticalRadius);
-            int activeInColumn = 0;
-            for (int sectionY = minSection; sectionY < maxSection; sectionY++) {
-                long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-                if (sectionY >= expectedMin && sectionY <= expectedMax) {
-                    helper.assertTrue(
-                            runtime.isActive(sectionPos),
-                            "Expected deferred section " + sectionY + " to recover after the other view left");
-                    activeInColumn++;
-                }
-            }
-
-            SectionRuntime.LoadProof recoveredProof = runtime.getLoadProof();
-            helper.assertTrue(
-                    runtime.isActive(topCenter),
-                    "Expected the top view center to recover after the other view left");
-            helper.assertTrue(
-                    activeInColumn == expectedMax - expectedMin + 1,
-                    "Expected " + (expectedMax - expectedMin + 1) + " active sections after recovery, got "
-                            + activeInColumn);
-            helper.assertTrue(
-                    recoveredProof.maxActiveSectionsPerColumn() < sectionsCount,
-                    "Expected maxPerColumn < sectionsCount after recovery, got "
-                            + recoveredProof.maxActiveSectionsPerColumn() + "/" + sectionsCount);
-            helper.assertTrue(
-                    recoveredProof.columnGuardHits() == guardHitsAfterCapping,
-                    "Recovery should reuse freed capacity without new guard hits, got "
-                            + guardHitsAfterCapping + " -> " + recoveredProof.columnGuardHits());
+            level.setChunkForced(chunkX, chunkZ, false);
+            forced = false;
+            awaitNoTickets(runtime, sectionPos);
+            helper.assertFalse(
+                    runtime.hasTicket(sectionPos, SectionTicketType.FORCED),
+                    "Removing the forced chunk must remove its FORCED ticket");
+            helper.assertFalse(runtime.isActive(sectionPos), "Expected the section to become inactive");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Expected the holder to unload after both views are gone");
         } finally {
-            runtime.removeView(topViewId);
-            runtime.removeView(bottomViewId);
+            runtime.removeView(playerViewId);
+            if (forced) {
+                level.setChunkForced(chunkX, chunkZ, false);
+            }
             runtime.tick();
         }
 
@@ -517,33 +553,49 @@ public final class MaxYGameTests {
         int minSection = level.getMinSection();
         int maxSection = level.getMaxSection();
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int sectionX = SectionPos.blockToSectionCoord(origin.getX()) + 600;
-        int sectionZ = SectionPos.blockToSectionCoord(origin.getZ()) + 600;
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1400);
+        int sectionX = chunkPos.x;
+        int sectionZ = chunkPos.z;
         UUID playerId = UUID.randomUUID();
+        long aboveTop = SectionPos.asLong(sectionX, maxSection, sectionZ);
+        long belowBottom = SectionPos.asLong(sectionX, minSection - 1, sectionZ);
 
         try {
-            runtime.updateView(playerId, SectionPos.asLong(sectionX, maxSection + 10, sectionZ));
+            runtime.updateView(playerId, SectionPos.asLong(sectionX, maxSection + 10, sectionZ), 4);
             runtime.tick();
             assertActiveSectionsWithinHeight(helper, runtime, level);
             helper.assertFalse(
-                    runtime.isActive(SectionPos.asLong(sectionX, maxSection, sectionZ)),
+                    runtime.isActive(aboveTop),
                     "Expected section above the level height to stay inactive");
+            helper.assertFalse(
+                    runtime.hasTicket(aboveTop, SectionTicketType.PLAYER),
+                    "Sections above the level height must not get a PLAYER ticket");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(aboveTop),
+                    "Sections above the level height must not get a holder");
             helper.assertTrue(
                     runtime.isActive(SectionPos.asLong(sectionX, maxSection - 1, sectionZ)),
                     "Expected the clamped top section to be active");
 
-            runtime.updateView(playerId, SectionPos.asLong(sectionX, minSection - 10, sectionZ));
+            runtime.updateView(playerId, SectionPos.asLong(sectionX, minSection - 10, sectionZ), 4);
             runtime.tick();
             assertActiveSectionsWithinHeight(helper, runtime, level);
             helper.assertFalse(
-                    runtime.isActive(SectionPos.asLong(sectionX, minSection - 1, sectionZ)),
+                    runtime.isActive(belowBottom),
                     "Expected section below the level height to stay inactive");
+            helper.assertFalse(
+                    runtime.hasTicket(belowBottom, SectionTicketType.PLAYER),
+                    "Sections below the level height must not get a PLAYER ticket");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(belowBottom),
+                    "Sections below the level height must not get a holder");
             helper.assertTrue(
                     runtime.isActive(SectionPos.asLong(sectionX, minSection, sectionZ)),
                     "Expected the clamped bottom section to be active");
         } finally {
             runtime.removeView(playerId);
             runtime.tick();
+            releaseTestChunk(level, chunkPos);
         }
 
         helper.succeed();
@@ -590,7 +642,7 @@ public final class MaxYGameTests {
                 "Expected stone at " + blockPos);
 
         UUID playerId = UUID.randomUUID();
-        runtime.updateView(playerId, sectionPos);
+        runtime.updateView(playerId, sectionPos, 0);
         runtime.tick();
 
         LevelChunkSection active = chunk.getSection(index);
@@ -601,22 +653,49 @@ public final class MaxYGameTests {
                 level.getBlockState(blockPos).is(Blocks.STONE),
                 "Materialized section lost the placed stone");
 
-        runtime.removeView(playerId);
-        runtime.tick();
+        LevelChunkSection[] randomTickSections = runtime.getSectionsForRandomTick(chunk);
+        helper.assertTrue(
+                randomTickSections.length == 1,
+                "Expected random ticks to use only the active holder section, got "
+                        + randomTickSections.length);
+        helper.assertTrue(
+                runtime.getRandomTickSectionY(0) == sectionY,
+                "Expected the random tick section Y to be " + sectionY
+                        + ", got " + runtime.getRandomTickSectionY(0));
 
-        LevelChunkSection dormant = chunk.getSection(index);
+        runtime.removeView(playerId);
+        awaitNoTickets(runtime, sectionPos);
+
         helper.assertTrue(
-                dormant != null && dormant.hasOnlyAir(),
+                runtime.getSectionsForRandomTick(chunk).length == 0,
+                "Inactive holders must not be included in random ticks");
+
+        helper.assertFalse(
+                runtime.isSectionLoaded(sectionPos),
+                "Expected the inactive section to be unloaded");
+        LevelChunkSection unloaded = chunk.getSection(index);
+        helper.assertTrue(
+                unloaded != null && unloaded.hasOnlyAir(),
                 "Expected the inactive section to be dematerialized into SectionStore");
+        SectionData stored = runtime.getStore().get(sectionPos);
+        if (stored == null || stored.getSection() == null) {
+            helper.fail("Expected the unloaded section to keep its stored payload");
+            return;
+        }
+
+        helper.assertTrue(stored.getAccess() == null, "Unloaded section data must not keep a live access");
         helper.assertTrue(
-                level.getBlockState(blockPos).is(Blocks.STONE),
-                "Expected dormant read-through to expose the stored stone");
+                stored.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                "Expected the stored section to keep the placed stone");
 
         BlockPos dirtPos = blockPos.offset(2, 0, 0);
         level.setBlock(dirtPos, Blocks.DIRT.defaultBlockState(), 3);
         helper.assertTrue(
+                runtime.isSectionLoaded(sectionPos),
+                "Expected writing to load the unloaded section");
+        helper.assertTrue(
                 level.getBlockState(dirtPos).is(Blocks.DIRT),
-                "Expected dirt written into the dormant section shell");
+                "Expected dirt written into the loaded section shell");
 
         runtime.updateView(playerId, sectionPos);
         runtime.tick();
@@ -625,7 +704,7 @@ public final class MaxYGameTests {
                 "Expected SectionStore to restore the placed stone");
         helper.assertTrue(
                 level.getBlockState(dirtPos).is(Blocks.DIRT),
-                "Expected dirt written into the dormant shell to survive materialization");
+                "Expected dirt written into the loaded shell to survive materialization");
 
         level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
         level.setBlock(dirtPos, Blocks.AIR.defaultBlockState(), 3);
@@ -672,21 +751,26 @@ public final class MaxYGameTests {
             runtime.updateView(playerId, sectionPos);
             runtime.tick();
             runtime.removeView(playerId);
-            runtime.tick();
+            awaitNoTickets(runtime, sectionPos);
 
-            LevelChunkSection dormant = chunk.getSection(index);
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the test section to be unloaded before getSections()");
+            LevelChunkSection unloaded = chunk.getSection(index);
             helper.assertTrue(
-                    dormant != null && dormant.hasOnlyAir(),
+                    unloaded != null && unloaded.hasOnlyAir(),
                     "Expected the test section to be dematerialized before getSections()");
-            helper.assertTrue(
-                    level.getBlockState(blockPos).is(Blocks.STONE),
-                    "Expected dormant read-through to expose the stored stone");
 
             SectionData stored = runtime.getStore().get(sectionPos);
-            if (stored == null) {
-                helper.fail("Expected the dormant section data to stay in SectionStore");
+            if (stored == null || stored.getSection() == null) {
+                helper.fail("Expected the unloaded section data to stay in SectionStore");
                 return;
             }
+
+            helper.assertTrue(stored.getAccess() == null, "The unloaded section must have no live access");
+            helper.assertTrue(
+                    stored.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "Expected the stored section to keep the placed stone");
 
             long storageLoadsBefore = runtime.getStore().getStorageLoadCount();
             Set<Long> activeBefore = runtime.getActiveSections();
@@ -699,20 +783,13 @@ public final class MaxYGameTests {
                             + ", got " + sections.length);
             helper.assertTrue(
                     sections[index] != null && sections[index].hasOnlyAir(),
-                    "Expected the dormant section slot to stay empty after getSections()");
-
-            DormantSectionHolder holder = (DormantSectionHolder) chunk;
-            for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
-                if (holder.maxy$isDormantSection(sectionIndex)) {
-                    helper.assertTrue(
-                            sections[sectionIndex] != null && sections[sectionIndex].hasOnlyAir(),
-                            "Expected dormant section " + sectionIndex + " to be an empty placeholder");
-                }
-            }
-
+                    "Expected the unloaded section slot to stay an empty placeholder after getSections()");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "getSections() must not load the unloaded section");
             helper.assertTrue(
                     chunk.getSection(index).hasOnlyAir(),
-                    "getSections() must not materialize the dormant section into the chunk");
+                    "getSections() must not materialize the unloaded section into the chunk");
             helper.assertTrue(
                     runtime.getStore().getStorageLoadCount() == storageLoadsBefore,
                     "getSections() must not load section data from SectionStore");
@@ -720,14 +797,14 @@ public final class MaxYGameTests {
                     runtime.getStore().get(sectionPos) == stored && stored.getAccess() == null,
                     "getSections() must not attach a live section access");
             helper.assertTrue(
+                    stored.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "getSections() must not discard the stored section payload");
+            helper.assertTrue(
                     runtime.getActiveSections().equals(activeBefore),
                     "getSections() must not change the active section set");
             helper.assertFalse(
                     runtime.isActive(sectionPos),
-                    "getSections() must not activate the dormant section");
-            helper.assertTrue(
-                    level.getBlockState(blockPos).is(Blocks.STONE),
-                    "Expected dormant read-through to stay intact after getSections()");
+                    "getSections() must not activate the unloaded section");
 
             level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
         } finally {
@@ -793,7 +870,7 @@ public final class MaxYGameTests {
                 "Expected the chest to stay materialized while the section is active");
 
         runtime.removeView(playerId);
-        runtime.tick();
+        awaitNoTickets(runtime, sectionPos);
         helper.assertFalse(
                 chunk.getBlockEntities().containsKey(blockPos),
                 "Expected the chest to be moved out of the chunk when the section becomes inactive");
@@ -854,11 +931,20 @@ public final class MaxYGameTests {
         blockEntityTag.putInt("y", 4);
         blockEntityTag.putInt("z", 5);
         long sectionPos = SectionPos.asLong(0, 0, 0);
+        byte[] blockLight = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES];
+        byte[] skyLight = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES];
+        for (int index = 0; index < SectionUpdatePayload.MAX_LIGHT_BYTES; index++) {
+            blockLight[index] = (byte) (index & 0xFF);
+            skyLight[index] = (byte) ((index * 3 + 7) & 0xFF);
+        }
+
         SectionUpdatePayload payload =
-                new SectionUpdatePayload(sectionPos, sectionData, List.of(blockEntityTag));
+                new SectionUpdatePayload(sectionPos, sectionData, blockLight, skyLight, List.of(blockEntityTag));
 
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
         SectionUpdatePayload.STREAM_CODEC.encode(buffer, payload);
+        byte[] encodedBytes = new byte[buffer.readableBytes()];
+        buffer.getBytes(buffer.readerIndex(), encodedBytes);
         SectionUpdatePayload roundTripped = SectionUpdatePayload.STREAM_CODEC.decode(buffer);
 
         helper.assertTrue(
@@ -868,18 +954,57 @@ public final class MaxYGameTests {
                 Arrays.equals(roundTripped.sectionData(), sectionData),
                 "Expected section bytes to round trip");
         helper.assertTrue(
+                Arrays.equals(roundTripped.blockLight(), blockLight),
+                "Expected block light bytes to round trip");
+        helper.assertTrue(
+                Arrays.equals(roundTripped.skyLight(), skyLight),
+                "Expected sky light bytes to round trip");
+        helper.assertTrue(
                 roundTripped.blockEntities().size() == 1,
                 "Expected one block entity after the payload round trip, got " + roundTripped.blockEntities().size());
         helper.assertTrue(
                 "minecraft:chest".equals(roundTripped.blockEntities().get(0).getString("id")),
                 "Expected the chest id to round trip");
 
-        SectionUpdatePayload emptyPayload = new SectionUpdatePayload(sectionPos, new byte[0], List.of());
+        FriendlyByteBuf reEncodedBuffer = new FriendlyByteBuf(Unpooled.buffer());
+        SectionUpdatePayload.STREAM_CODEC.encode(reEncodedBuffer, roundTripped);
+        byte[] reEncodedBytes = new byte[reEncodedBuffer.readableBytes()];
+        reEncodedBuffer.readBytes(reEncodedBytes);
+        helper.assertTrue(
+                Arrays.equals(encodedBytes, reEncodedBytes),
+                "Expected the payload codec bytes to be stable across a round trip");
+
+        SectionUpdatePayload emptyPayload =
+                new SectionUpdatePayload(sectionPos, new byte[0], new byte[0], new byte[0], List.of());
         FriendlyByteBuf emptyBuffer = new FriendlyByteBuf(Unpooled.buffer());
         SectionUpdatePayload.STREAM_CODEC.encode(emptyBuffer, emptyPayload);
         SectionUpdatePayload emptyRoundTrip = SectionUpdatePayload.STREAM_CODEC.decode(emptyBuffer);
         helper.assertTrue(emptyRoundTrip.sectionData().length == 0, "Expected empty section data to round trip");
+        helper.assertTrue(emptyRoundTrip.blockLight().length == 0, "Expected empty block light to round trip");
+        helper.assertTrue(emptyRoundTrip.skyLight().length == 0, "Expected empty sky light to round trip");
         helper.assertTrue(emptyRoundTrip.blockEntities().isEmpty(), "Expected no block entities to round trip");
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void sectionUpdatePayloadRejectsOversizedLight(GameTestHelper helper) {
+        long sectionPos = SectionPos.asLong(0, 0, 0);
+        byte[] oversized = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES + 1];
+
+        try {
+            new SectionUpdatePayload(sectionPos, new byte[0], oversized, new byte[0], List.of());
+            helper.fail("Expected oversized block light to be rejected");
+            return;
+        } catch (IllegalArgumentException expected) {
+        }
+
+        try {
+            new SectionUpdatePayload(sectionPos, new byte[0], new byte[0], oversized, List.of());
+            helper.fail("Expected oversized sky light to be rejected");
+            return;
+        } catch (IllegalArgumentException expected) {
+        }
 
         helper.succeed();
     }
@@ -973,7 +1098,7 @@ public final class MaxYGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "empty", timeoutTicks = 200)
+    @GameTest(template = "empty", timeoutTicks = 200, batch = "entityRoundTrip")
     public static void entityRoundTripsThroughStore(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
@@ -1362,6 +1487,19 @@ public final class MaxYGameTests {
                 maxy.getRequirement().test(level2.withPermission(1)),
                 "Expected /maxy loadtest to reject permission level 1");
         helper.succeed();
+    }
+
+    private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
+        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+            runtime.tick();
+        }
+        runtime.tick();
+    }
+
+    private static void awaitSectionUnloaded(SectionRuntime runtime, long sectionPos) {
+        for (int attempt = 0; attempt < 8 && runtime.hasSectionHolder(sectionPos); attempt++) {
+            runtime.tick();
+        }
     }
 
     private static void assertActiveSectionsWithinHeight(

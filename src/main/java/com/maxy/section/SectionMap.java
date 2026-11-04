@@ -24,6 +24,49 @@ public final class SectionMap {
         return this.visibleSections.get(pos);
     }
 
+    public SectionHolder getSection(long pos) {
+        SectionHolder holder = this.updatingSections.get(pos);
+        if (holder == null) {
+            holder = this.visibleSections.get(pos);
+        }
+        if (holder == null) {
+            holder = this.pendingUnloads.get(pos);
+        }
+
+        return holder;
+    }
+
+    public SectionHolder ensureSection(long pos, FullSectionStatus status) {
+        Objects.requireNonNull(status, "status");
+        if (status == FullSectionStatus.INACCESSIBLE) {
+            throw new IllegalArgumentException("ensureSection only supports loadable statuses");
+        }
+
+        int ticketLevel = SectionLevel.byStatus(status);
+        SectionHolder holder = this.updatingSections.get(pos);
+        if (holder != null) {
+            if (ticketLevel < holder.getTicketLevel()) {
+                holder.setTicketLevel(ticketLevel);
+                this.modified = true;
+            }
+
+            return holder;
+        }
+
+        holder = this.visibleSections.get(pos);
+        if (holder == null) {
+            holder = this.pendingUnloads.get(pos);
+        }
+        if (holder == null) {
+            holder = new SectionHolder(pos, ticketLevel);
+        } else if (ticketLevel < holder.getTicketLevel()) {
+            holder.setTicketLevel(ticketLevel);
+        }
+
+        this.putUpdatingSection(pos, holder);
+        return holder;
+    }
+
     public SectionHolder putUpdatingSection(long pos, SectionHolder holder) {
         Objects.requireNonNull(holder, "holder");
         SectionHolder previous = this.updatingSections.put(pos, holder);
@@ -119,6 +162,21 @@ public final class SectionMap {
 
     public List<SectionHolder> getVisibleSections() {
         return List.copyOf(this.visibleSections.values());
+    }
+
+    public List<SectionHolder> getUpdatingSections() {
+        return List.copyOf(this.updatingSections.values());
+    }
+
+    public List<SectionHolder> getPendingUnloadSections() {
+        return List.copyOf(this.pendingUnloads.values());
+    }
+
+    public List<SectionHolder> getAllSections() {
+        LinkedHashMap<Long, SectionHolder> all = new LinkedHashMap<>(this.pendingUnloads);
+        all.putAll(this.updatingSections);
+        all.putAll(this.visibleSections);
+        return List.copyOf(all.values());
     }
 
     public Set<Long> getToDrop() {

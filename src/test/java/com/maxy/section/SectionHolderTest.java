@@ -51,6 +51,50 @@ class SectionHolderTest {
     }
 
     @Test
+    void ticketLevelBoundariesMapToFullStatus() {
+        assertSame(FullSectionStatus.ENTITY_TICKING, new SectionHolder(POS, 0).getFullStatus());
+        assertSame(FullSectionStatus.ENTITY_TICKING,
+                new SectionHolder(POS, SectionLevel.ENTITY_TICKING_LEVEL).getFullStatus());
+        assertSame(FullSectionStatus.BLOCK_TICKING,
+                new SectionHolder(POS, SectionLevel.ENTITY_TICKING_LEVEL + 1).getFullStatus());
+        assertSame(FullSectionStatus.BLOCK_TICKING,
+                new SectionHolder(POS, SectionLevel.BLOCK_TICKING_LEVEL).getFullStatus());
+        assertSame(FullSectionStatus.FULL,
+                new SectionHolder(POS, SectionLevel.BLOCK_TICKING_LEVEL + 1).getFullStatus());
+        assertSame(FullSectionStatus.FULL,
+                new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL).getFullStatus());
+        assertSame(FullSectionStatus.INACCESSIBLE,
+                new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL + 1).getFullStatus());
+        assertSame(FullSectionStatus.INACCESSIBLE,
+                new SectionHolder(POS, SectionLevel.MAX_LEVEL).getFullStatus());
+        assertSame(FullSectionStatus.INACCESSIBLE,
+                new SectionHolder(POS, SectionLevel.MAX_LEVEL + 1).getFullStatus());
+    }
+
+    @Test
+    void isFullStatusAtLeastComparesRanks() {
+        SectionHolder full = new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL);
+        assertTrue(full.isFullStatusAtLeast(FullSectionStatus.INACCESSIBLE));
+        assertTrue(full.isFullStatusAtLeast(FullSectionStatus.FULL));
+        assertFalse(full.isFullStatusAtLeast(FullSectionStatus.BLOCK_TICKING));
+        assertFalse(full.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING));
+
+        SectionHolder block = new SectionHolder(POS, SectionLevel.BLOCK_TICKING_LEVEL);
+        assertTrue(block.isFullStatusAtLeast(FullSectionStatus.FULL));
+        assertTrue(block.isFullStatusAtLeast(FullSectionStatus.BLOCK_TICKING));
+        assertFalse(block.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING));
+
+        SectionHolder entity = new SectionHolder(POS, SectionLevel.ENTITY_TICKING_LEVEL);
+        assertTrue(entity.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING));
+
+        SectionHolder inaccessible = new SectionHolder(POS, SectionLevel.MAX_LEVEL + 1);
+        assertTrue(inaccessible.isFullStatusAtLeast(FullSectionStatus.INACCESSIBLE));
+        assertFalse(inaccessible.isFullStatusAtLeast(FullSectionStatus.FULL));
+
+        assertThrows(NullPointerException.class, () -> full.isFullStatusAtLeast(null));
+    }
+
+    @Test
     void persistedStatusStartsEmptyAndCanAdvance() {
         SectionHolder holder = new SectionHolder(POS);
 

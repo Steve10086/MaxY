@@ -1,10 +1,12 @@
 package com.maxy.mixin;
 
-import com.maxy.section.DormantSectionHolder;
+import com.maxy.MaxYMod;
+import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -23,23 +25,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ChunkAccessMixin {
     @Inject(
             method = "getNoiseBiome(III)Lnet/minecraft/core/Holder;",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void maxy$readDormantNoiseBiome(
+            at = @At("HEAD"))
+    private void maxy$ensureNoiseBiomeSection(
             int x, int y, int z, CallbackInfoReturnable<Holder<Biome>> cir) {
         if (!((Object) this instanceof LevelChunk chunk)) {
-            return;
-        }
-
-        int minQuartY = QuartPos.fromBlock(chunk.getMinBuildHeight());
-        int maxQuartY = minQuartY + QuartPos.fromBlock(chunk.getHeight()) - 1;
-        int clampedY = Mth.clamp(y, minQuartY, maxQuartY);
-        int index = chunk.getSectionIndexFromSectionY(QuartPos.toSection(clampedY));
-        if (index < 0 || index >= chunk.getSectionsCount()) {
-            return;
-        }
-
-        if (!((DormantSectionHolder) chunk).maxy$isDormantSection(index)) {
             return;
         }
 
@@ -48,14 +37,36 @@ public abstract class ChunkAccessMixin {
             return;
         }
 
+        if (serverLevel.getServer() == null || !serverLevel.getServer().isSameThread()) {
+            return;
+        }
+
         SectionRuntime runtime = SectionRuntime.get(serverLevel);
         if (runtime == null) {
             return;
         }
 
-        Holder<Biome> biome = runtime.getDormantNoiseBiome(chunk, x, clampedY, z);
-        if (biome != null) {
-            cir.setReturnValue(biome);
+        int minQuartY = QuartPos.fromBlock(chunk.getMinBuildHeight());
+        int maxQuartY = minQuartY + QuartPos.fromBlock(chunk.getHeight()) - 1;
+        int clampedY = Mth.clamp(y, minQuartY, maxQuartY);
+        long sectionPos = SectionPos.asLong(
+                chunk.getPos().x,
+                QuartPos.toSection(clampedY),
+                chunk.getPos().z);
+        if (runtime.isSectionLoaded(sectionPos)) {
+            return;
+        }
+
+        try {
+            runtime.ensureSection(sectionPos, FullSectionStatus.FULL);
+        } catch (RuntimeException exception) {
+            MaxYMod.LOGGER.debug(
+                    "MaxY failed to ensure section {} while reading biome at {}, {}, {}",
+                    SectionPos.of(sectionPos),
+                    x,
+                    y,
+                    z,
+                    exception);
         }
     }
 

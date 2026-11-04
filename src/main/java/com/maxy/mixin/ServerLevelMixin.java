@@ -31,7 +31,7 @@ public abstract class ServerLevelMixin {
             return;
         }
 
-        if (!runtime.isColumnActive(chunkKey)) {
+        if (!runtime.isColumnBlockTicking(chunkKey)) {
             cir.setReturnValue(false);
         }
     }
@@ -50,7 +50,7 @@ public abstract class ServerLevelMixin {
             return;
         }
 
-        if (!runtime.isActive(SectionPos.asLong(pos))) {
+        if (!runtime.isBlockTicking(SectionPos.asLong(pos))) {
             ci.cancel();
         }
     }
@@ -69,7 +69,7 @@ public abstract class ServerLevelMixin {
             return;
         }
 
-        if (!runtime.isActive(SectionPos.asLong(pos))) {
+        if (!runtime.isBlockTicking(SectionPos.asLong(pos))) {
             ci.cancel();
         }
     }

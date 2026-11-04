@@ -8,7 +8,6 @@ import javax.annotation.Nullable;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
-import com.maxy.section.DormantSectionHolder;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.SectionData;
@@ -93,22 +92,25 @@ public final class SectionReadThroughGameTests {
             runtime.updateView(viewId, sectionPos, 0);
             runtime.tick();
             runtime.removeView(viewId);
-            runtime.tick();
+            awaitNoTickets(runtime, sectionPos);
 
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the sugar cane section to be dormant");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the sugar cane section to be unloaded");
             helper.assertTrue(
                     chunk.getSection(index).hasOnlyAir(),
-                    "Expected the dormant section to stay an empty shell");
+                    "Expected the unloaded section to stay an empty shell");
 
             BlockState dirt = level.getBlockState(dirtPos);
             BlockState cane = level.getBlockState(canePos);
-            helper.assertTrue(dirt.is(Blocks.DIRT), "Expected dormant read-through to expose the dirt support");
-            helper.assertTrue(cane.is(Blocks.SUGAR_CANE), "Expected dormant read-through to expose the sugar cane");
+            helper.assertTrue(dirt.is(Blocks.DIRT), "Expected the block read to restore the dirt support");
+            helper.assertTrue(cane.is(Blocks.SUGAR_CANE), "Expected the block read to restore the sugar cane");
             helper.assertTrue(
                     cane.canSurvive(level, canePos),
-                    "Expected the sugar cane to survive against the dormant dirt/water support");
+                    "Expected the sugar cane to survive against the restored dirt/water support");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected reading the unloaded section to load it");
         } finally {
             level.setBlock(canePos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(waterPos, Blocks.AIR.defaultBlockState(), 3);
@@ -141,10 +143,9 @@ public final class SectionReadThroughGameTests {
         ChunkPos activeChunkPos = new ChunkPos(dormantChunkPos.x + 1, dormantChunkPos.z);
         reserveChunk(level, activeChunkPos);
         LevelChunk dormantChunk = level.getChunk(dormantChunkPos.x, dormantChunkPos.z);
-        LevelChunk activeChunk = level.getChunk(activeChunkPos.x, activeChunkPos.z);
+        level.getChunk(activeChunkPos.x, activeChunkPos.z);
         int sectionY = dormantChunk.getMaxSection() - 14;
         int dormantIndex = dormantChunk.getSectionIndexFromSectionY(sectionY);
-        int activeIndex = activeChunk.getSectionIndexFromSectionY(sectionY);
         long dormantSectionPos = SectionPos.asLong(dormantChunkPos.x, sectionY, dormantChunkPos.z);
         long activeSectionPos = SectionPos.asLong(activeChunkPos.x, sectionY, activeChunkPos.z);
         int baseY = SectionPos.sectionToBlockCoord(sectionY) + 8;
@@ -163,15 +164,15 @@ public final class SectionReadThroughGameTests {
             helper.assertTrue(runtime.isActive(activeSectionPos), "Expected the adjacent section to be active");
 
             runtime.dematerializeSection(dormantSectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) dormantChunk).maxy$isDormantSection(dormantIndex),
-                    "Expected the support section to be dormant");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(dormantSectionPos),
+                    "Expected the support section to be unloaded");
             helper.assertTrue(
                     dormantChunk.getSection(dormantIndex).hasOnlyAir(),
                     "Expected the support section to stay an empty shell");
-            helper.assertFalse(
-                    ((DormantSectionHolder) activeChunk).maxy$isDormantSection(activeIndex),
-                    "Expected the adjacent section to stay materialized");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(activeSectionPos),
+                    "Expected the adjacent section to stay loaded");
 
             level.setBlock(
                     ladderPos,
@@ -198,6 +199,9 @@ public final class SectionReadThroughGameTests {
             helper.assertTrue(
                     button.canSurvive(level, buttonPos),
                     "Expected the button to survive against the dormant support");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(dormantSectionPos),
+                    "Expected support reads to load the unloaded section");
         } finally {
             level.setBlock(ladderPos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(buttonPos, Blocks.AIR.defaultBlockState(), 3);
@@ -247,14 +251,12 @@ public final class SectionReadThroughGameTests {
         helper.assertTrue(runtime.isActive(sandSectionPos), "Expected the sand section to be active");
         helper.assertFalse(runtime.isActive(supportSectionPos), "Expected the support section to stay inactive");
         runtime.dematerializeSection(supportSectionPos);
-        helper.assertTrue(
-                ((DormantSectionHolder) chunk)
-                        .maxy$isDormantSection(chunk.getSectionIndexFromSectionY(supportSectionY)),
-                "Expected the support section to be dormant");
         helper.assertFalse(
-                ((DormantSectionHolder) chunk)
-                        .maxy$isDormantSection(chunk.getSectionIndexFromSectionY(sandSectionY)),
-                "Expected the sand section to stay materialized");
+                runtime.isSectionLoaded(supportSectionPos),
+                "Expected the support section to be unloaded");
+        helper.assertTrue(
+                runtime.isSectionLoaded(sandSectionPos),
+                "Expected the sand section to stay loaded");
         level.setBlock(sandPos, Blocks.SAND.defaultBlockState(), 3);
 
         helper.runAfterDelay(10, () -> {
@@ -268,6 +270,9 @@ public final class SectionReadThroughGameTests {
                 helper.assertFalse(
                         level.getBlockState(sandPos.below()).isAir(),
                         "Expected the block below the sand to stay non-air");
+                helper.assertTrue(
+                        runtime.isSectionLoaded(supportSectionPos),
+                        "Expected the sand support read to load the unloaded section");
             } finally {
                 level.setBlock(sandPos, Blocks.AIR.defaultBlockState(), 3);
                 level.setBlock(supportPos, Blocks.AIR.defaultBlockState(), 3);
@@ -319,61 +324,70 @@ public final class SectionReadThroughGameTests {
             previousBiome = setSectionBiome(
                     chunk.getSection(index), localX >> 2, localY >> 2, localZ >> 2, desert);
             runtime.dematerializeSection(sectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the test section to be dormant before writing");
-            helper.assertTrue(
-                    level.getBlockState(stonePos).is(Blocks.STONE),
-                    "Expected dormant read-through to expose the stored stone");
-            helper.assertTrue(
-                    level.getNoiseBiome(
-                            QuartPos.fromBlock(stonePos.getX()),
-                            QuartPos.fromBlock(stonePos.getY()),
-                            QuartPos.fromBlock(stonePos.getZ()))
-                            .is(Biomes.DESERT),
-                    "Expected dormant read-through to expose the stored biome");
-
-            level.setBlock(dirtPos, Blocks.DIRT.defaultBlockState(), 3);
-
             helper.assertFalse(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected writing to materialize the dormant section");
-            helper.assertFalse(
-                    chunk.getSection(index).hasOnlyAir(),
-                    "Expected the materialized section to hold real blocks");
-            helper.assertTrue(
-                    level.getBlockState(stonePos).is(Blocks.STONE),
-                    "Expected the stored stone to survive materialization");
-            helper.assertTrue(
-                    level.getBlockState(dirtPos).is(Blocks.DIRT),
-                    "Expected the new dirt write to land in the materialized section");
-            helper.assertTrue(
-                    level.getNoiseBiome(
-                            QuartPos.fromBlock(stonePos.getX()),
-                            QuartPos.fromBlock(stonePos.getY()),
-                            QuartPos.fromBlock(stonePos.getZ()))
-                            .is(Biomes.DESERT),
-                    "Expected materialization to keep the stored biome");
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the test section to be unloaded before writing");
 
-            SectionData data = runtime.getStore().get(sectionPos);
-            if (data == null) {
-                helper.fail("Expected SectionStore to keep data for the materialized section");
+            SectionData stored = runtime.getStore().get(sectionPos);
+            if (stored == null || stored.getSection() == null) {
+                helper.fail("Expected the unloaded section to keep its stored payload");
                 return;
             }
 
-            helper.assertTrue(data.getAccess() != null, "Expected the materialized section to have a live access");
+            helper.assertTrue(stored.getAccess() == null, "Unloaded section data must not keep a live access");
+            helper.assertTrue(
+                    stored.getSection().getBlockState(localX, localY, localZ).is(Blocks.STONE),
+                    "Expected the stored section to keep the stone");
+            helper.assertTrue(
+                    stored.getSection()
+                            .getNoiseBiome(localX >> 2, localY >> 2, localZ >> 2)
+                            .is(Biomes.DESERT),
+                    "Expected the stored section to keep the biome");
+
+            level.setBlock(dirtPos, Blocks.DIRT.defaultBlockState(), 3);
+
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected writing to load the unloaded section");
+            helper.assertFalse(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "Expected the loaded section to hold real blocks");
+            helper.assertTrue(
+                    level.getBlockState(stonePos).is(Blocks.STONE),
+                    "Expected the stored stone to survive loading");
+            helper.assertTrue(
+                    level.getBlockState(dirtPos).is(Blocks.DIRT),
+                    "Expected the new dirt write to land in the loaded section");
+            helper.assertTrue(
+                    level.getNoiseBiome(
+                            QuartPos.fromBlock(stonePos.getX()),
+                            QuartPos.fromBlock(stonePos.getY()),
+                            QuartPos.fromBlock(stonePos.getZ()))
+                            .is(Biomes.DESERT),
+                    "Expected loading to keep the stored biome");
+
+            SectionData data = runtime.getStore().get(sectionPos);
+            if (data == null) {
+                helper.fail("Expected SectionStore to keep data for the loaded section");
+                return;
+            }
+
+            helper.assertTrue(data.getAccess() != null, "Expected the loaded section to have a live access");
             helper.assertTrue(data.getSection() != null, "Expected the section data to keep its block payload");
 
             runtime.dematerializeSection(sectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the section to become dormant again");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the section to unload again");
             helper.assertTrue(
                     level.getBlockState(stonePos).is(Blocks.STONE),
-                    "Expected dormant read-through to keep the stone after re-dematerialization");
+                    "Expected reading to keep the stone after re-unloading");
             helper.assertTrue(
                     level.getBlockState(dirtPos).is(Blocks.DIRT),
-                    "Expected dormant read-through to keep the dirt after re-dematerialization");
+                    "Expected reading to keep the dirt after re-unloading");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected rereading to load the section again");
         } finally {
             level.setBlock(stonePos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(dirtPos, Blocks.AIR.defaultBlockState(), 3);
@@ -412,7 +426,6 @@ public final class SectionReadThroughGameTests {
         ChunkPos chunkPos = reserveTestChunk(level, origin, 2400);
         LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         int sectionY = chunk.getMaxSection() - 19;
-        int index = chunk.getSectionIndexFromSectionY(sectionY);
         long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
         BlockPos stonePos = new BlockPos(
                 chunkPos.getMinBlockX() + 4,
@@ -426,35 +439,43 @@ public final class SectionReadThroughGameTests {
             level.setBlock(dirtPos, Blocks.DIRT.defaultBlockState(), 3);
             runtime.dematerializeSection(sectionPos);
 
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the test section to be dormant before saving");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the test section to be unloaded before saving");
             helper.assertTrue(
                     runtime.saveSectionsForChunk(chunk) > 0,
-                    "Expected saveSectionsForChunk to persist the dormant section");
-            helper.assertTrue(Files.isRegularFile(file), "Expected the dormant section file at " + file);
+                    "Expected saveSectionsForChunk to persist the unloaded section");
+            helper.assertTrue(Files.isRegularFile(file), "Expected the unloaded section file at " + file);
 
             runtime.getStore().remove(sectionPos);
             helper.assertTrue(
                     runtime.getStore().get(sectionPos) == null,
-                    "Expected the in-memory section entry to be dropped before read-through");
+                    "Expected the in-memory section entry to be dropped before reading");
+            long loadsBefore = runtime.getStore().getStorageLoadCount();
 
             helper.assertTrue(
                     level.getBlockState(stonePos).is(Blocks.STONE),
-                    "Expected dormant read-through to load the stone from disk");
+                    "Expected the block read to load the stone from disk");
             helper.assertTrue(
                     level.getBlockState(dirtPos).is(Blocks.DIRT),
-                    "Expected dormant read-through to load the dirt from disk");
+                    "Expected the block read to load the dirt from disk");
 
             SectionData loaded = runtime.getStore().get(sectionPos);
             if (loaded == null) {
-                helper.fail("Expected read-through to reload the section into SectionStore");
+                helper.fail("Expected the read to reload the section into SectionStore");
                 return;
             }
 
             helper.assertTrue(
-                    loaded.getAccess() == null,
-                    "Read-through must not attach a live access to a file-loaded section");
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the block read to load the file-backed section");
+            helper.assertTrue(
+                    runtime.getStore().getStorageLoadCount() == loadsBefore + 1,
+                    "Expected the block read to load the section once from disk, got "
+                            + (runtime.getStore().getStorageLoadCount() - loadsBefore) + " loads");
+            helper.assertTrue(
+                    loaded.getAccess() != null,
+                    "Block reads must attach a live access to a file-loaded section");
             helper.assertTrue(
                     loaded.getSection() != null,
                     "Expected the file-loaded section to keep its block payload");
@@ -505,36 +526,36 @@ public final class SectionReadThroughGameTests {
             chest.setChanged();
 
             runtime.dematerializeSection(sectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the chest section to be dormant");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the chest section to be unloaded");
             helper.assertTrue(
                     chunk.getSection(index).hasOnlyAir(),
-                    "Expected the dormant chest section to stay an empty shell");
+                    "Expected the unloaded chest section to stay an empty shell");
             helper.assertFalse(
                     chunk.getBlockEntities().containsKey(chestPos),
                     "Expected dematerialization to move the chest out of the chunk");
 
             BlockEntity materialized = level.getBlockEntity(chestPos);
             if (!(materialized instanceof ChestBlockEntity materializedChest)) {
-                helper.fail("Expected getBlockEntity to materialize the dormant chest, got " + materialized);
+                helper.fail("Expected getBlockEntity to load the unloaded chest, got " + materialized);
                 return;
             }
 
-            helper.assertFalse(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected getBlockEntity to materialize the dormant section");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected getBlockEntity to load the unloaded section");
             helper.assertFalse(
                     chunk.getSection(index).hasOnlyAir(),
-                    "Expected the materialized section to hold the chest block");
+                    "Expected the loaded section to hold the chest block");
             helper.assertTrue(
                     level.getBlockState(chestPos).is(Blocks.CHEST),
-                    "Expected the block state and block entity to agree after materialization");
+                    "Expected the block state and block entity to agree after loading");
 
             ItemStack stack = materializedChest.getItem(0);
             helper.assertTrue(
                     stack.is(Items.DIAMOND) && stack.getCount() == 5,
-                    "Expected 5 diamonds after materializing the dormant chest, got " + stack);
+                    "Expected 5 diamonds after loading the unloaded chest, got " + stack);
         } finally {
             level.setBlock(chestPos, Blocks.AIR.defaultBlockState(), 3);
             runtime.getStore().delete(sectionPos);
@@ -583,26 +604,28 @@ public final class SectionReadThroughGameTests {
             helper.assertFalse(runtime.isActive(supportSectionPos), "Expected the support section to stay inactive");
 
             runtime.dematerializeSection(supportSectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk)
-                            .maxy$isDormantSection(chunk.getSectionIndexFromSectionY(supportSectionY)),
-                    "Expected the sugar cane support section to be dormant");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(supportSectionPos),
+                    "Expected the sugar cane support section to be unloaded");
             helper.assertTrue(
                     chunk.getSection(chunk.getSectionIndexFromSectionY(supportSectionY)).hasOnlyAir(),
-                    "Expected the dormant support section to stay an empty shell");
+                    "Expected the unloaded support section to stay an empty shell");
 
             BlockState cane = level.getBlockState(canePos);
             helper.assertTrue(cane.is(Blocks.SUGAR_CANE), "Expected the sugar cane to stay placed");
             helper.assertTrue(
                     level.getBlockState(dirtPos).is(Blocks.DIRT),
-                    "Expected dormant read-through to expose the dirt support");
+                    "Expected the block read to restore the dirt support");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(supportSectionPos),
+                    "Expected support reads to load the unloaded section");
             FluidState water = level.getFluidState(waterPos);
             helper.assertTrue(
                     water.is(Fluids.WATER) && water.isSource(),
-                    "Expected dormant read-through to expose the water source, got " + water);
+                    "Expected the fluid read to restore the water source, got " + water);
             helper.assertTrue(
                     cane.canSurvive(level, canePos),
-                    "Expected the sugar cane to survive against the dormant dirt/water support");
+                    "Expected the sugar cane to survive against the restored dirt/water support");
 
             cane.tick(level, canePos, level.getRandom());
 
@@ -611,7 +634,7 @@ public final class SectionReadThroughGameTests {
                     "Expected the scheduled sugar cane tick to keep the cane alive");
             helper.assertTrue(
                     level.getBlockState(dirtPos).is(Blocks.DIRT),
-                    "Expected the dormant dirt support to survive the scheduled tick");
+                    "Expected the restored dirt support to survive the scheduled tick");
         } finally {
             level.setBlock(canePos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(waterPos, Blocks.AIR.defaultBlockState(), 3);
@@ -666,24 +689,27 @@ public final class SectionReadThroughGameTests {
 
             runtime.dematerializeSection(dormantSectionPos);
             int dormantIndex = chunk.getSectionIndexFromSectionY(dormantSectionY);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(dormantIndex),
-                    "Expected the redstone/fluid section to be dormant");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(dormantSectionPos),
+                    "Expected the redstone/fluid section to be unloaded");
             helper.assertTrue(
                     chunk.getSection(dormantIndex).hasOnlyAir(),
-                    "Expected the dormant redstone/fluid section to stay an empty shell");
+                    "Expected the unloaded redstone/fluid section to stay an empty shell");
 
             BlockState redstone = level.getBlockState(redstonePos);
-            helper.assertTrue(redstone.is(Blocks.REDSTONE_BLOCK), "Expected dormant read-through to expose redstone");
-            helper.assertTrue(redstone.isSignalSource(), "Expected the dormant redstone block to stay a signal source");
+            helper.assertTrue(redstone.is(Blocks.REDSTONE_BLOCK), "Expected the block read to restore redstone");
+            helper.assertTrue(redstone.isSignalSource(), "Expected the restored redstone block to stay a signal source");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(dormantSectionPos),
+                    "Expected the redstone read to load the unloaded section");
 
             FluidState fluid = level.getFluidState(waterPos);
             helper.assertTrue(
                     fluid.is(Fluids.WATER) && fluid.isSource(),
-                    "Expected dormant read-through to expose the water source, got " + fluid);
+                    "Expected the fluid read to restore the water source, got " + fluid);
             helper.assertTrue(
                     level.getBlockState(waterPos).getFluidState().is(Fluids.WATER),
-                    "Expected the dormant water block state to keep its fluid state");
+                    "Expected the restored water block state to keep its fluid state");
             helper.assertTrue(
                     level.getBlockState(lampPos).is(Blocks.REDSTONE_LAMP),
                     "Expected the adjacent active section to keep the lamp");
@@ -738,30 +764,34 @@ public final class SectionReadThroughGameTests {
                     "Expected the placed heightmap top to expose the stone");
 
             runtime.dematerializeSection(sectionPos);
-            helper.assertTrue(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected the heightmap test section to be dormant");
-
-            int dormantHeight = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
-            helper.assertTrue(
-                    dormantHeight == expectedHeight,
-                    "Expected dormant WORLD_SURFACE height " + expectedHeight + ", got " + dormantHeight);
-            helper.assertTrue(
-                    level.getBlockState(new BlockPos(x, dormantHeight - 1, z)).is(Blocks.STONE),
-                    "Expected dormant read-through to expose the heightmap top stone");
-
-            runtime.materializeSection(sectionPos);
             helper.assertFalse(
-                    ((DormantSectionHolder) chunk).maxy$isDormantSection(index),
-                    "Expected materialization to clear the dormant heightmap section");
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the heightmap test section to be unloaded");
+            helper.assertTrue(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "Expected the unloaded heightmap section to stay an empty shell");
+
+            int unloadedHeight = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+            helper.assertTrue(
+                    unloadedHeight == expectedHeight,
+                    "Expected unloaded WORLD_SURFACE height " + expectedHeight + ", got " + unloadedHeight);
+            helper.assertTrue(
+                    level.getBlockState(new BlockPos(x, unloadedHeight - 1, z)).is(Blocks.STONE),
+                    "Expected the block read to restore the heightmap top stone");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected the heightmap block read to load the section");
+            helper.assertFalse(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "Expected the loaded heightmap section to hold the stone");
 
             int materializedHeight = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
             helper.assertTrue(
                     materializedHeight == expectedHeight,
-                    "Expected materialized WORLD_SURFACE height " + expectedHeight + ", got " + materializedHeight);
+                    "Expected loaded WORLD_SURFACE height " + expectedHeight + ", got " + materializedHeight);
             helper.assertTrue(
                     level.getBlockState(new BlockPos(x, materializedHeight - 1, z)).is(Blocks.STONE),
-                    "Expected materialization to keep the heightmap top stone");
+                    "Expected the loaded section to keep the heightmap top stone");
         } finally {
             level.setBlock(stonePos, Blocks.AIR.defaultBlockState(), 3);
             runtime.getStore().delete(sectionPos);
@@ -868,6 +898,13 @@ public final class SectionReadThroughGameTests {
 
     private static boolean readThroughEnabled() {
         return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+    }
+
+    private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
+        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+            runtime.tick();
+        }
+        runtime.tick();
     }
 
     private static ChunkPos reserveTestChunk(ServerLevel level, BlockPos origin, int chunkOffset) {

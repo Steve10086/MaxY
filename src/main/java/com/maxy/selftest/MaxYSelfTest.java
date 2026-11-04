@@ -546,7 +546,7 @@ public final class MaxYSelfTest {
                 proof.columnsAtCapacity(),
                 proof.columnGuardHits(),
                 proof.activeColumns());
-        check(proof.maxActiveSectionsPerColumn() < proof.sectionsCount(),
+        check(proof.maxActiveSectionsPerColumn() == proof.sectionsCount() && proof.columnGuardHits() == 0,
                 "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
                         + " columnsAtCapacity=" + proof.columnsAtCapacity()
                         + " guardHits=" + proof.columnGuardHits(),

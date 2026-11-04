@@ -32,9 +32,12 @@ public final class SectionEntityBridge {
     private SectionEntityBridge() {
     }
 
-    public static void updateVisibility(ServerLevel level, long sectionPos, Visibility visibility) {
+    public record VisibilityChange(long sectionPos, Visibility from, Visibility to) {
+    }
+
+    public static VisibilityChange requestVisibility(ServerLevel level, long sectionPos, Visibility visibility) {
         if (!Config.SECTION_LIFECYCLE_ENABLED.get() || level == null) {
-            return;
+            return null;
         }
 
         if (visibility == Visibility.HIDDEN && isEntityMaterializationEnabled()) {
@@ -44,31 +47,58 @@ public final class SectionEntityBridge {
             }
         }
 
+        EntitySection<Entity> section = manager(level).maxy$getSectionStorage().getSection(sectionPos);
+        if (section == null) {
+            return null;
+        }
+
+        Visibility old = section.updateChunkStatus(visibility);
+        if (old == visibility) {
+            return null;
+        }
+
+        return new VisibilityChange(sectionPos, old, visibility);
+    }
+
+    public static void applyVisibilityChange(ServerLevel level, VisibilityChange change) {
+        if (level == null || change == null) {
+            return;
+        }
+
         PersistentEntitySectionManagerAccess manager = manager(level);
-        EntitySection<Entity> section = manager.maxy$getSectionStorage().getSection(sectionPos);
+        EntitySection<Entity> section = manager.maxy$getSectionStorage().getSection(change.sectionPos());
         if (section == null) {
             return;
         }
 
-        Visibility old = section.updateChunkStatus(visibility);
-        boolean wasAccessible = old.isAccessible();
-        boolean isAccessible = visibility.isAccessible();
-        boolean wasTicking = old.isTicking();
-        boolean isTicking = visibility.isTicking();
+        Visibility from = change.from();
+        Visibility to = change.to();
+        boolean isAccessible = to.isAccessible();
+        boolean wasTicking = from.isTicking();
+        boolean isTicking = to.isTicking();
 
         if (wasTicking && !isTicking) {
             section.getEntities().filter(entity -> !entity.isAlwaysTicking()).forEach(manager::maxy$stopTicking);
         }
 
-        if (wasAccessible && !isAccessible) {
-            section.getEntities().filter(entity -> !entity.isAlwaysTicking()).forEach(manager::maxy$stopTracking);
-        } else if (!wasAccessible && isAccessible) {
-            section.getEntities().filter(entity -> !entity.isAlwaysTicking()).forEach(manager::maxy$startTracking);
-        }
+        section.getEntities().filter(entity -> !entity.isAlwaysTicking()).forEach(entity -> {
+            boolean tracked = level.getEntity(entity.getUUID()) != null;
+            if (!isAccessible) {
+                if (tracked) {
+                    manager.maxy$stopTracking(entity);
+                }
+            } else if (!tracked) {
+                manager.maxy$startTracking(entity);
+            }
+        });
 
         if (!wasTicking && isTicking) {
             section.getEntities().filter(entity -> !entity.isAlwaysTicking()).forEach(manager::maxy$startTicking);
         }
+    }
+
+    public static void updateVisibility(ServerLevel level, long sectionPos, Visibility visibility) {
+        applyVisibilityChange(level, requestVisibility(level, sectionPos, visibility));
     }
 
     public static void refreshChunk(ServerLevel level, long chunkKey, LongPredicate active) {
@@ -76,10 +106,17 @@ public final class SectionEntityBridge {
             return;
         }
 
+        SectionRuntime runtime = SectionRuntime.get(level);
         PersistentEntitySectionManagerAccess manager = manager(level);
         manager.maxy$getSectionStorage().getExistingSectionPositionsInChunk(chunkKey)
-                .forEach(sectionPos -> updateVisibility(
-                        level, sectionPos, active.test(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN));
+                .forEach(sectionPos -> {
+                    Visibility visibility = active.test(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN;
+                    if (runtime != null) {
+                        runtime.queueVisibility(sectionPos, visibility);
+                    } else {
+                        updateVisibility(level, sectionPos, visibility);
+                    }
+                });
     }
 
     public static void extractInactiveEntities(

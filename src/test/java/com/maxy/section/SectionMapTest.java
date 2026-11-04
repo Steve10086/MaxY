@@ -38,6 +38,57 @@ class SectionMapTest {
     }
 
     @Test
+    void getSectionFindsUpdatingVisibleAndPendingHolders() {
+        SectionMap map = new SectionMap();
+        long updatingPos = key(0, 0, 0);
+        long visiblePos = key(1, 0, 0);
+        long pendingPos = key(2, 0, 0);
+        SectionHolder updatingHolder = new SectionHolder(updatingPos);
+        SectionHolder visibleHolder = new SectionHolder(visiblePos);
+        SectionHolder pendingHolder = new SectionHolder(pendingPos);
+
+        assertNull(map.getSection(updatingPos));
+
+        map.putUpdatingSection(updatingPos, updatingHolder);
+        assertSame(updatingHolder, map.getSection(updatingPos));
+
+        map.putUpdatingSection(visiblePos, visibleHolder);
+        map.promote();
+        map.removeUpdatingSection(visiblePos);
+        assertNull(map.getUpdatingSection(visiblePos));
+        assertSame(visibleHolder, map.getVisibleSection(visiblePos));
+        assertSame(visibleHolder, map.getSection(visiblePos));
+
+        map.putUpdatingSection(pendingPos, pendingHolder);
+        map.scheduleUnload(pendingPos, pendingHolder);
+        assertNull(map.getUpdatingSection(pendingPos));
+        assertNull(map.getVisibleSection(pendingPos));
+        assertSame(pendingHolder, map.getSection(pendingPos));
+    }
+
+    @Test
+    void getSectionPrefersUpdatingThenVisibleOverPending() {
+        SectionMap map = new SectionMap();
+        long pos = key(3, -1, 2);
+        SectionHolder visibleHolder = new SectionHolder(pos);
+        SectionHolder updatingHolder = new SectionHolder(pos);
+
+        map.putUpdatingSection(pos, visibleHolder);
+        map.promote();
+        map.putUpdatingSection(pos, updatingHolder);
+
+        assertSame(updatingHolder, map.getSection(pos));
+        assertSame(visibleHolder, map.getVisibleSection(pos));
+
+        SectionHolder pendingHolder = new SectionHolder(pos);
+        map.removeUpdatingSection(pos);
+        map.scheduleUnload(pos, pendingHolder);
+
+        assertSame(visibleHolder, map.getSection(pos));
+        assertSame(pendingHolder, map.getPendingUnloadSections().get(0));
+    }
+
+    @Test
     void promoteCopiesUpdatingIntoVisibleAsSnapshot() {
         SectionMap map = new SectionMap();
         long first = key(0, 0, 0);

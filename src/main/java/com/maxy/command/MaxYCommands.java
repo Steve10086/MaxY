@@ -40,6 +40,12 @@ public final class MaxYCommands {
                         .then(Commands.literal("status").executes(MaxYCommands::status))
                         .then(Commands.literal("dump").executes(MaxYCommands::dump))
                         .then(Commands.literal("verify").executes(MaxYCommands::verify)))
+                .then(Commands.literal("lightscan")
+                        .executes(context -> LightScanCommand.execute(context.getSource(), -1))
+                        .then(Commands.argument("radius", IntegerArgumentType.integer(0))
+                                .executes(context -> LightScanCommand.execute(
+                                        context.getSource(),
+                                        IntegerArgumentType.getInteger(context, "radius")))))
                 .then(Commands.literal("selftest").executes(MaxYCommands::selftest))
                 .then(Commands.literal("loadtest")
                         .executes(MaxYCommands::loadtest)

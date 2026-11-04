@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
+import com.maxy.mixin.PersistentEntitySectionManagerAccess;
 import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.store.SectionData;
@@ -29,7 +30,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.entity.EntitySection;
 import net.minecraft.world.level.entity.PersistentEntitySectionManager;
+import net.minecraft.world.level.entity.Visibility;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -43,7 +46,7 @@ public final class SectionEntityGameTests {
     private SectionEntityGameTests() {
     }
 
-    @GameTest(template = "empty", timeoutTicks = 400)
+    @GameTest(template = "empty", timeoutTicks = 400, batch = "entityCrossSection")
     public static void entityCrossSectionMoveDoesNotDuplicate(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
@@ -165,7 +168,237 @@ public final class SectionEntityGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 400)
+    @GameTest(template = "empty", timeoutTicks = 300, batch = "entityQueuedVisibility")
+    public static void queuedVisibilityDefersTrackingUntilFlush(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!entityLifecycleEnabled()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 2500);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 20;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos spawnPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+        String name = "maxy-queued-visibility-zombie";
+
+        helper.runAfterDelay(20, () -> {
+            Zombie zombie = null;
+            try {
+                helper.assertFalse(runtime.isActive(sectionPos), "Test section should start inactive: " + sectionPos);
+
+                zombie = spawnZombie(level, spawnPos, name, helper);
+                if (zombie == null) {
+                    return;
+                }
+
+                UUID zombieId = zombie.getUUID();
+                PersistentEntitySectionManager<Entity> manager =
+                        ((ServerLevelAccessor) level).maxy$getEntityManager();
+
+                runtime.queueVisibility(sectionPos, Visibility.TICKING);
+                runtime.flushPendingVisibilityChanges();
+                helper.assertTrue(manager.isLoaded(zombieId), "Expected the zombie to stay loaded");
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "Expected flushing the ticking change to add the zombie to the level entity lookup");
+
+                runtime.queueVisibility(sectionPos, Visibility.HIDDEN);
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "queueVisibility must not remove entities from getAllEntities before flush");
+                helper.assertTrue(
+                        manager.isLoaded(zombieId),
+                        "queueVisibility must not extract entities from the section before flush");
+
+                runtime.flushPendingVisibilityChanges();
+                helper.assertFalse(
+                        containsEntity(level, zombieId),
+                        "Expected flushing the hidden change to stop tracking the zombie");
+                helper.assertTrue(
+                        manager.isLoaded(zombieId),
+                        "Expected tracking changes to keep the zombie loaded in its section");
+
+                runtime.queueVisibility(sectionPos, Visibility.TICKING);
+                runtime.flushPendingVisibilityChanges();
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "Expected the zombie to be tracked again after the ticking flush");
+
+                boolean[] visited = {false};
+                for (Entity entity : level.getEntities().getAll()) {
+                    visited[0] = true;
+                    if (entity.getUUID().equals(zombieId)) {
+                        runtime.queueVisibility(sectionPos, Visibility.HIDDEN);
+                    }
+                }
+
+                helper.assertTrue(visited[0], "Expected getAllEntities iteration to visit at least one entity");
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "queueVisibility during entity iteration must not remove the entity");
+                helper.assertTrue(
+                        manager.isLoaded(zombieId),
+                        "queueVisibility during entity iteration must not extract the entity");
+
+                runtime.flushPendingVisibilityChanges();
+                helper.assertFalse(
+                        containsEntity(level, zombieId),
+                        "Expected the queued hidden change to stop tracking the zombie after the flush");
+            } finally {
+                if (zombie != null) {
+                    zombie.discard();
+                }
+
+                runtime.flushPendingVisibilityChanges();
+                runtime.tick();
+                runtime.getStore().delete(sectionPos);
+                releaseTestChunk(level, chunkPos);
+            }
+
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 300, batch = "entityQueuedVisibilityMove")
+    public static void movingBeforeVisibilityFlushDoesNotTrackTwice(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!entityLifecycleEnabled()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 2600);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 20;
+        long trackedSection = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        long targetSection = SectionPos.asLong(chunkPos.x, sectionY + 1, chunkPos.z);
+        BlockPos spawnPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+        String name = "maxy-visibility-move-zombie";
+        UUID trackedViewId = UUID.randomUUID();
+        UUID targetViewId = UUID.randomUUID();
+
+        helper.runAfterDelay(20, () -> {
+            Zombie zombie = null;
+            try {
+                activateSectionOnly(helper, runtime, trackedViewId, trackedSection);
+                activateSectionOnly(helper, runtime, targetViewId, targetSection);
+                runtime.tick();
+                helper.assertTrue(
+                        runtime.isActive(trackedSection),
+                        "Expected the tracked section to be active: " + trackedSection);
+                helper.assertTrue(
+                        runtime.isActive(targetSection),
+                        "Expected the target section to be active: " + targetSection);
+
+                zombie = spawnZombie(level, spawnPos, name, helper);
+                if (zombie == null) {
+                    return;
+                }
+
+                UUID zombieId = zombie.getUUID();
+                PersistentEntitySectionManager<Entity> manager =
+                        ((ServerLevelAccessor) level).maxy$getEntityManager();
+                PersistentEntitySectionManagerAccess managerAccess =
+                        (PersistentEntitySectionManagerAccess) (Object) manager;
+                runtime.flushPendingVisibilityChanges();
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "Expected the zombie to be tracked in section A before the move");
+                helper.assertTrue(
+                        countTrackedEntities(level, zombieId) == 1,
+                        "Expected the zombie to be tracked exactly once before the move");
+
+                runtime.queueVisibility(trackedSection, Visibility.HIDDEN);
+                EntitySection<Entity> sectionA = managerAccess.maxy$getSectionStorage().getSection(trackedSection);
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "queueVisibility must not change tracking before flush");
+                helper.assertTrue(
+                        manager.isLoaded(zombieId),
+                        "queueVisibility must not unload the entity before flush");
+
+                double targetY = SectionPos.sectionToBlockCoord(sectionY + 1) + 8.0D;
+                try {
+                    zombie.setPos(spawnPos.getX() + 0.5D, targetY, spawnPos.getZ() + 0.5D);
+                } catch (RuntimeException exception) {
+                    helper.fail("Moving the entity before the visibility flush threw " + exception);
+                    return;
+                }
+
+                helper.assertTrue(
+                        sectionA != null && sectionA.getStatus() == Visibility.TICKING,
+                        "queueVisibility must not change the section status before flush");
+                helper.assertTrue(
+                        SectionPos.asLong(zombie.blockPosition()) == targetSection,
+                        "Expected the zombie to move into section B: " + targetSection);
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "Expected the zombie to stay tracked after moving into a ticking section");
+                helper.assertTrue(
+                        countTrackedEntities(level, zombieId) == 1,
+                        "Expected the move to track the zombie exactly once");
+
+                runtime.flushPendingVisibilityChanges();
+                helper.assertTrue(
+                        containsEntity(level, zombieId),
+                        "Expected the zombie to remain tracked in ticking section B after the flush");
+                helper.assertTrue(
+                        countTrackedEntities(level, zombieId) == 1,
+                        "Expected the flush to keep exactly one tracked zombie");
+                helper.assertTrue(
+                        manager.isLoaded(zombieId),
+                        "Expected the zombie to stay loaded in the entity manager");
+                helper.assertTrue(
+                        level.getEntity(zombieId) == zombie,
+                        "Expected the level entity lookup to resolve the tracked zombie");
+                EntitySection<Entity> sectionB =
+                        managerAccess.maxy$getSectionStorage().getSection(targetSection);
+                helper.assertTrue(
+                        sectionB != null
+                                && sectionB.getStatus() == Visibility.TICKING
+                                && sectionB.getEntities().anyMatch(entity -> entity.getUUID().equals(zombieId)),
+                        "Expected section B to hold the uniquely tracked zombie with a ticking status");
+            } finally {
+                if (zombie != null) {
+                    zombie.discard();
+                }
+
+                runtime.flushPendingVisibilityChanges();
+                runtime.removeView(trackedViewId);
+                runtime.removeView(targetViewId);
+                runtime.tick();
+                runtime.getStore().delete(trackedSection);
+                runtime.getStore().delete(targetSection);
+                releaseTestChunk(level, chunkPos);
+            }
+
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400, batch = "entityPersistence")
     public static void entityPersistenceSurvivesStoreReload(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
@@ -308,7 +541,7 @@ public final class SectionEntityGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 400)
+    @GameTest(template = "empty", timeoutTicks = 400, batch = "entityUnload")
     public static void entityUnloadSaveClearsInMemoryWithoutLosingFile(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
@@ -422,7 +655,7 @@ public final class SectionEntityGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 300)
+    @GameTest(template = "empty", timeoutTicks = 300, batch = "entityVehicle")
     public static void vehicleWithPassengerStaysInPlace(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
@@ -559,6 +792,27 @@ public final class SectionEntityGameTests {
         } catch (ReflectiveOperationException | RuntimeException exception) {
             helper.fail("Unable to activate only section " + SectionPos.of(sectionPos) + ": " + exception);
         }
+    }
+
+    private static boolean containsEntity(ServerLevel level, UUID entityId) {
+        for (Entity entity : level.getEntities().getAll()) {
+            if (entity.getUUID().equals(entityId)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int countTrackedEntities(ServerLevel level, UUID entityId) {
+        int count = 0;
+        for (Entity entity : level.getEntities().getAll()) {
+            if (entity.getUUID().equals(entityId)) {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private static int countNamedZombies(ServerLevel level, String name) {

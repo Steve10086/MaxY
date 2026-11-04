@@ -1,9 +1,6 @@
 package com.maxy.mixin;
 
-import java.util.BitSet;
-
 import com.maxy.Config;
-import com.maxy.section.DormantSectionHolder;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.core.BlockPos;
@@ -13,34 +10,12 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LevelChunk.class)
-public abstract class LevelChunkMixin implements DormantSectionHolder {
-    @Unique
-    private final BitSet maxy$dormantSections = new BitSet();
-
-    @Override
-    public boolean maxy$isDormantSection(int sectionIndex) {
-        return sectionIndex >= 0 && this.maxy$dormantSections.get(sectionIndex);
-    }
-
-    @Override
-    public void maxy$setDormantSection(int sectionIndex, boolean dormant) {
-        if (sectionIndex < 0) {
-            return;
-        }
-
-        if (dormant) {
-            this.maxy$dormantSections.set(sectionIndex);
-        } else {
-            this.maxy$dormantSections.clear(sectionIndex);
-        }
-    }
-
+public abstract class LevelChunkMixin {
     @Inject(method = "isTicking(Lnet/minecraft/core/BlockPos;)Z", at = @At("HEAD"), cancellable = true)
     private void maxy$gateBlockEntityTicking(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
@@ -57,7 +32,7 @@ public abstract class LevelChunkMixin implements DormantSectionHolder {
             return;
         }
 
-        if (!runtime.isActive(SectionPos.asLong(pos))) {
+        if (!runtime.isBlockTicking(SectionPos.asLong(pos))) {
             cir.setReturnValue(false);
         }
     }

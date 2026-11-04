@@ -134,21 +134,21 @@ ServerLevel
 - 光照状态；
 - 网络发送/遗忘状态。
 
-### 4.3 Section 生命周期模型：严格原版 vs 轻量覆写（待定，需对比）
+### 4.3 Section 生命周期模型：采用严格原版结构（方案 A）
 
-当前不能确定“严格复用原版 chunk 生命周期”还是“做轻量级覆写框架”哪个更优；两者必须在以下维度做对比后再决定，未决定前不得声称 section 生命周期完成。
+方案 A 已选定；方案 B 不再作为正式实现候选。P1/P2 及后续实现必须以原版 chunk 生命周期结构为语义基准。
 
-- **方案 A：严格原版结构**
-  - 以 `SectionMap` / `SectionHolder` / `SectionDistanceManager` / `SectionLevel` / `FullSectionStatus` / `SectionStatus` 对应原版 `ChunkMap` / `ChunkHolder` / `DistanceManager` / `ChunkLevel` / `FullChunkStatus` / `ChunkStatus`。
-  - 未加载 section 没有 `SectionHolder`；需要访问时按原版 `getChunk(..., require=true)` 语义 load-on-access。
-  - 复用原版 `NeighborUpdater`、full status、tick/entity/BE/light/network 生命周期；不新增 dormant 状态、pending 队列或 read-through 语义。
-  - 代价：代码量大、3D ticket 体积、与原版 column 系统耦合、需要重写实体/tick/light 的部分管理器。
-- **方案 B：轻量覆写框架**
-  - 保留原版 column 作为主骨架，只对 section 数据/存储/访问/渲染做覆盖。
-  - 实现快，但必须证明不会产生“dormant 混合状态”、不会把空气壳当语义、不会绕过原版生命周期；否则只是 demo 覆盖层，不能作为正式实现。
-  - 代价：兼容边界多、容易被原版/模组整列假设击穿、难以达到 `design.md` 1.1 的“完整继承原版 chunk 生命周期”。
+- 以 `SectionMap` / `SectionHolder` / `SectionDistanceManager` / `SectionLevel` / `FullSectionStatus` / `SectionStatus` 对应原版 `ChunkMap` / `ChunkHolder` / `DistanceManager` / `ChunkLevel` / `FullChunkStatus` / `ChunkStatus`。
+- `SectionMap` / `SectionHolder` / `SectionDistanceManager` 是 ticket、加载、full status、卸载的唯一权威；`activeCounts`/`activeByChunk` 只能作为派生统计或 tick 缓存，不能作为状态来源。
+- 未加载 section 没有 `SectionHolder`；需要访问时按原版 `getChunk(..., require=true)` 语义 load-on-access（`SectionRuntime.ensureSection`）。
+- 不新增 dormant 状态、pending section 队列或 read-through 语义；`DormantSectionHolder` 及其 BitSet/read-through 路径必须删除。
+- 复用原版 full status 驱动 tick/entity/BE/light/network 生命周期；block/fluid/BE/write/biome 访问必须经过 `ensureSection`。
+- `getSections()` 仍返回原版大小的 dense 数组，未加载位置用空 `LevelChunkSection` 占位，不因该调用物化整列。
+- 代价：代码量大、3D ticket 体积、与原版 column 系统耦合、需要重写实体/tick/light 的部分管理器；这些成本按 P1-P4 显式计入。
 
-对比必须至少覆盖：原版语义一致性、Sodium/Iris 兼容、模组兼容、代码量/维护成本、加载/生成/tick/保存/网络成本、1024 高度下的确定性、实体/BE/tick/light 边界、失败回退策略。该对比完成前，只能声明“当前实现处于哪个方案/覆盖层”，不能声明完整 section 生命周期。
+方案 B（保留 column 骨架的轻量覆写）被否决的原因：它无法在已加载 column 内可靠表达部分 section absent，最终会把空气壳/read-through 变成语义状态，违背 `design.md` 1.1 和 4.1。方案 B 只保留为历史对比，不得再作为发布路径。
+
+**当前实现状态（P1/P2 门禁）**：L-A 核心已落地；`ColumnStore`/`SectionStore` 存储证据由现有存储测试覆盖。P1/P2 仍需客户端 light 的 Sodium/Iris 外部运行时验证和最终门禁证据。P3 仍冻结，P1/P2 门禁通过前不得声明设计级 section 生命周期完成。
 
 ## 5. 3D 生成
 
@@ -231,18 +231,20 @@ section 级实体生命周期严格复用原版 chunk 逻辑：
 
 - **天空光按 column 处理**：
   - demo 默认露天，不额外区分维度/群系；
-  - 一个 section 的方块是否露天需要向上搜索同 column 的其他 section；
-  - 如果同 column 其他 section 没有阻挡，按 column 天空光处理；
-  - 如果有阻挡，按被阻挡状态处理。
+  - 每个 column 固定 16×16 天空光 map，记录当前最高已加载遮挡/露天边界；每个 section 的方块是否露天只由已加载 section 的遮挡决定；
+  - 向上搜索同 column 的其他已加载 section；未加载 section 等价空气，不得读取 `SectionStore`/`SectionData.section` 来计算天空光；
+  - section 加载只扫描 `map[x,z] < sectionMinY` 的列；section 卸载移除贡献并向下搜索新的最高已加载 section；只有整列卸载才清空 map；
+  - 如果同 column 其他已加载 section 没有阻挡，按 column 天空光处理；如果有阻挡，按被阻挡状态处理。
 - **Block light 参考原版 chunk 逻辑**：
   - section 卸载时按原版 chunk 卸载语义移除/禁用该 section 的光照数据与光源贡献；
   - section 重新加载时恢复已保存的 light 数据/光源并重算受影响邻居；
-  - 被卸载 section 的光源不再照亮仍 active 的相邻 section。
+  - 被卸载 section 的光源不再照亮仍 active 的相邻 section；
+  - section disable 通过 `LayerLightSectionStorage` 的 section 状态实现，light 线程操作经 mailbox 串行化；不得依赖 source scan 作为主禁用路径。
 - **column 级失效**：
   - 一个 column 中活动 section 变化会导致该 column 全部 section 的光照更新；
   - 使用 column dirty 队列 + tick 预算，避免每 tick 扫描总高度；
   - 这是光照成本与高度完全解耦的显式例外，必须计入性能模型。
-- **客户端**：Sodium/Iris 兼容模式继续 air proxy；光照同步不能假设客户端存在 section-absent 渲染。
+- **客户端**：Sodium/Iris 兼容模式继续 air proxy；section 更新包携带 block/sky light，客户端通过原版 `LevelLightEngine.queueSectionData`/`updateSectionStatus` 应用，不替换 `ViewArea`/Sodium 渲染图；光照同步不能假设客户端存在 section-absent 渲染。
 
 ## 8. 存储
 
@@ -289,7 +291,8 @@ key：`SectionPos`
 
 - 保留原版 column facade；客户端 `LevelChunkSection[]` 保持 dense、非 null。
 - 未加载/未物化 section 用空 `LevelChunkSection` 占位，即 air proxy；不实现 section-absent 渲染。
-- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包只更新数据并 dirty。
+- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包更新 section 数据、block/sky light 并 dirty。
+- 客户端 light 只走原版 `LevelLightEngine.queueSectionData`/`updateSectionStatus` 数据路径；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
 - 这是当前光影兼容路径；客户端高度解耦不作为该模式的强制验收。
 
 ### 9.2 Standalone section-first 模式

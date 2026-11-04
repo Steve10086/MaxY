@@ -7,8 +7,10 @@ import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
+import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.SectionSkyLightSources;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
@@ -265,33 +267,41 @@ public final class SectionPersistenceGameTests {
                     "Saving an active section must keep it materialized");
 
             runtime.removeView(viewId);
-            runtime.tick();
+            awaitNoTickets(runtime, sectionPos);
 
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Expected dematerialization to unload the section");
             helper.assertTrue(
                     chunk.getSection(index).hasOnlyAir(),
                     "Expected dematerialization to leave the chunk section as an empty shell");
-            helper.assertTrue(
-                    level.getBlockState(blockPos).is(Blocks.STONE),
-                    "Expected dormant read-through to expose the stored stone before saving");
-
-            int saved = runtime.saveSectionsForChunk(chunk);
-            helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to persist the dormant section");
-            helper.assertTrue(
-                    chunk.getSection(index).hasOnlyAir(),
-                    "Saving must not restore the dormant section into the LevelChunk");
-            helper.assertTrue(
-                    level.getBlockState(blockPos).is(Blocks.STONE),
-                    "Saving must not materialize the dormant shell, but read-through must still expose the stone");
-
-            helper.assertTrue(Files.isRegularFile(file), "Expected the dormant section file at " + file);
 
             SectionData data = runtime.getStore().get(sectionPos);
-            if (data == null) {
-                helper.fail("Expected SectionStore to keep the dormant section data");
+            if (data == null || data.getSection() == null) {
+                helper.fail("Expected SectionStore to keep the unloaded section data");
                 return;
             }
 
-            helper.assertTrue(data.getAccess() == null, "Dormant section data must not keep a live chunk access");
+            helper.assertTrue(data.getAccess() == null, "Unloaded section data must not keep a live chunk access");
+            helper.assertTrue(
+                    data.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "Expected the unloaded section data to keep the stored stone before saving");
+
+            int saved = runtime.saveSectionsForChunk(chunk);
+            helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to persist the unloaded section");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Saving must not load the unloaded section into the LevelChunk");
+            helper.assertTrue(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "Saving must not restore the unloaded section into the LevelChunk");
+            helper.assertTrue(data.getAccess() == null, "Saving must keep the stored section unmaterialized");
+            helper.assertTrue(
+                    data.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "Saving must keep the stored section payload");
+
+            helper.assertTrue(Files.isRegularFile(file), "Expected the unloaded section file at " + file);
+
             helper.assertFalse(data.isDirty(), "saveSectionsForChunk must clear the dirty flag");
 
             SectionData fromDisk = new SectionStore(storage).load(sectionPos);
@@ -460,7 +470,7 @@ public final class SectionPersistenceGameTests {
                     "Materializing the section must keep its block tick");
 
             runtime.removeView(viewId);
-            runtime.tick();
+            awaitNoTickets(runtime, sectionPos);
             helper.assertFalse(runtime.isActive(sectionPos), "Expected the test section to become inactive");
             helper.assertFalse(
                     blockTicks.hasScheduledTick(lampPos, Blocks.REDSTONE_LAMP),
@@ -548,6 +558,12 @@ public final class SectionPersistenceGameTests {
         int localX = glowPos.getX() & 15;
         int localY = glowPos.getY() & 15;
         int localZ = glowPos.getZ() & 15;
+        Object installedSources = ((ChunkAccessAccessor) chunk).maxy$getSkyLightSources();
+        if (!(installedSources instanceof SectionSkyLightSources skySources)) {
+            helper.fail("Expected the test chunk to use SectionSkyLightSources, got " + installedSources);
+            return;
+        }
+
         UUID viewId = UUID.randomUUID();
 
         level.setBlock(glowPos, Blocks.GLOWSTONE.defaultBlockState(), 3);
@@ -562,7 +578,7 @@ public final class SectionPersistenceGameTests {
             releaseTestChunk(level, chunkPos);
         };
 
-        awaitBlockLight(helper, sectionPos, glowPos, 40, () -> {
+        awaitBlockLight(helper, sectionPos, glowPos, 120, 0, null, () -> {
             try {
                 DataLayer before = blockLight(level, sectionPos);
                 if (before == null) {
@@ -577,7 +593,7 @@ public final class SectionPersistenceGameTests {
                 byte[] expectedSky = skyBefore == null ? null : skyBefore.getData().clone();
 
                 runtime.removeView(viewId);
-                runtime.tick();
+                awaitNoTickets(runtime, sectionPos);
 
                 SectionData dormant = runtime.getStore().get(sectionPos);
                 if (dormant == null) {
@@ -613,39 +629,64 @@ public final class SectionPersistenceGameTests {
                 }
 
                 runtime.getStore().remove(sectionPos);
+                runtime.updateView(viewId, sectionPos, 0);
                 runtime.materializeSection(sectionPos);
+                runtime.tick();
 
-                helper.assertTrue(
-                        level.getBlockState(glowPos).is(Blocks.GLOWSTONE),
-                        "Expected materialization to restore the glowstone");
+                awaitRestoredLight(helper, sectionPos, glowPos, skySources, 120, () -> {
+                    try {
+                        helper.assertTrue(
+                                level.getBlockState(glowPos).is(Blocks.GLOWSTONE),
+                                "Expected materialization to restore the glowstone");
 
-                DataLayer restored = blockLight(level, sectionPos);
-                if (restored == null) {
-                    helper.fail("Expected materialization to restore the block light layer");
-                    return;
-                }
+                        DataLayer restored = blockLight(level, sectionPos);
+                        if (restored == null) {
+                            helper.fail("Expected materialization to restore the block light layer");
+                            return;
+                        }
 
-                helper.assertTrue(
-                        Arrays.equals(expected, restored.getData()),
-                        "Expected the restored block light bytes to match the captured layer");
-                helper.assertTrue(
-                        restored.get(localX, localY, localZ) == light,
-                        "Expected glowstone light " + light + " after restoration, got "
-                                + restored.get(localX, localY, localZ));
-                if (expectedSky != null) {
-                    DataLayer restoredSky = skyLight(level, sectionPos);
-                    if (restoredSky == null) {
-                        helper.fail("Expected materialization to restore the sky light layer");
-                        return;
+                        helper.assertTrue(
+                                Arrays.equals(expected, restored.getData()),
+                                "Expected the restored block light bytes to match the captured layer");
+                        helper.assertTrue(
+                                restored.get(localX, localY, localZ) == light,
+                                "Expected glowstone light " + light + " after restoration, got "
+                                        + restored.get(localX, localY, localZ));
+
+                        DataLayer restoredSky = skyLight(level, sectionPos);
+                        int sourceY = skySources.getLowestSourceY(localX, localZ);
+                        helper.assertTrue(
+                                restoredSky != null && restoredSky.get(localX, localY, localZ) == 0,
+                                "Expected the restored sky layer to keep the glowstone block dark, got "
+                                        + (restoredSky == null ? "no layer" : restoredSky.get(localX, localY, localZ)));
+                        helper.assertTrue(
+                                sourceY > glowPos.getY(),
+                                "Expected the restored shadow source above the glowstone, got " + sourceY);
+                        helper.assertTrue(
+                                sourceY >= level.getMinBuildHeight() && sourceY < level.getMaxBuildHeight(),
+                                "Expected the restored shadow source inside the world, got " + sourceY);
+                        helper.assertTrue(
+                                level.getBrightness(LightLayer.SKY, new BlockPos(glowPos.getX(), sourceY, glowPos.getZ()))
+                                        == 15,
+                                "Expected sky light 15 at the restored source Y " + sourceY);
+                        helper.assertTrue(
+                                level.getBrightness(LightLayer.SKY, glowPos) == 0,
+                                "Expected the restored sky brightness at the glowstone to be 0");
+                        helper.assertTrue(
+                                skySources.getHighestLowestSourceY() >= sourceY,
+                                "Expected the highest shadow source to cover the restored column");
+
+                        cleanup.run();
+                        helper.succeed();
+                    } catch (Throwable throwable) {
+                        cleanup.run();
+                        throw throwable;
                     }
-
-                    helper.assertTrue(
-                            Arrays.equals(expectedSky, restoredSky.getData()),
-                            "Expected the restored sky light bytes to match the captured layer");
-                }
-
-                cleanup.run();
-                helper.succeed();
+                }, () -> {
+                    cleanup.run();
+                    helper.fail("Timed out waiting for restored block light and sky occlusion in section "
+                            + sectionPos);
+                });
             } catch (Throwable throwable) {
                 cleanup.run();
                 throw throwable;
@@ -656,15 +697,29 @@ public final class SectionPersistenceGameTests {
         });
     }
 
-    private static void awaitBlockLight(
+    private static void awaitRestoredLight(
             GameTestHelper helper,
             long sectionPos,
             BlockPos blockPos,
+            SectionSkyLightSources skySources,
             int attempts,
             Runnable onReady,
             Runnable onTimeout) {
-        DataLayer layer = blockLight(helper.getLevel(), sectionPos);
-        if (layer != null && layer.get(blockPos.getX() & 15, blockPos.getY() & 15, blockPos.getZ() & 15) > 0) {
+        ServerLevel level = helper.getLevel();
+        int localX = blockPos.getX() & 15;
+        int localY = blockPos.getY() & 15;
+        int localZ = blockPos.getZ() & 15;
+        DataLayer layer = blockLight(level, sectionPos);
+        DataLayer sky = skyLight(level, sectionPos);
+        int sourceY = skySources.getLowestSourceY(localX, localZ);
+        boolean blockReady = layer != null && layer.get(localX, localY, localZ) > 0;
+        boolean sourceInWorld = sourceY >= level.getMinBuildHeight() && sourceY < level.getMaxBuildHeight();
+        boolean skyReady = sky != null
+                && sky.get(localX, localY, localZ) == 0
+                && sourceY > blockPos.getY()
+                && sourceInWorld
+                && level.getBrightness(LightLayer.SKY, new BlockPos(blockPos.getX(), sourceY, blockPos.getZ())) == 15;
+        if (blockReady && skyReady) {
             onReady.run();
             return;
         }
@@ -674,7 +729,48 @@ public final class SectionPersistenceGameTests {
             return;
         }
 
-        helper.runAfterDelay(1, () -> awaitBlockLight(helper, sectionPos, blockPos, attempts - 1, onReady, onTimeout));
+        helper.runAfterDelay(
+                1,
+                () -> awaitRestoredLight(helper, sectionPos, blockPos, skySources, attempts - 1, onReady, onTimeout));
+    }
+
+    private static void awaitBlockLight(
+            GameTestHelper helper,
+            long sectionPos,
+            BlockPos blockPos,
+            int attempts,
+            int stableTicks,
+            byte[] previousSky,
+            Runnable onReady,
+            Runnable onTimeout) {
+        ServerLevel level = helper.getLevel();
+        DataLayer layer = blockLight(level, sectionPos);
+        DataLayer sky = skyLight(level, sectionPos);
+        byte[] currentSky = sky == null ? null : sky.getData().clone();
+        boolean blockReady =
+                layer != null && layer.get(blockPos.getX() & 15, blockPos.getY() & 15, blockPos.getZ() & 15) > 0;
+        int nextStableTicks = blockReady && Arrays.equals(previousSky, currentSky) ? stableTicks + 1 : 0;
+        if (blockReady && nextStableTicks >= 3) {
+            onReady.run();
+            return;
+        }
+
+        if (attempts <= 0) {
+            onTimeout.run();
+            return;
+        }
+
+        helper.runAfterDelay(
+                1,
+                () -> awaitBlockLight(
+                        helper,
+                        sectionPos,
+                        blockPos,
+                        attempts - 1,
+                        nextStableTicks,
+                        currentSky,
+                        onReady,
+                        onTimeout));
     }
 
     private static DataLayer blockLight(ServerLevel level, long sectionPos) {
@@ -713,6 +809,13 @@ public final class SectionPersistenceGameTests {
         if (fluidTicks != null) {
             fluidTicks.removeIf(tick -> SectionPos.asLong(tick.pos()) == sectionPos);
         }
+    }
+
+    private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
+        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+            runtime.tick();
+        }
+        runtime.tick();
     }
 
     private static ChunkPos reserveTestChunk(ServerLevel level, BlockPos origin, int chunkOffset) {

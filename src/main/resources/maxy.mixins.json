@@ -13,6 +13,8 @@
     "ChunkAccessAccessor",
     "ChunkAccessMixin",
     "ChunkMapMixin",
+    "LightEngineAccessor",
+    "LayerLightSectionStorageMixin",
     "ThreadedLevelLightEngineMixin",
     "ClientboundLevelChunkPacketDataMixin"
   ],

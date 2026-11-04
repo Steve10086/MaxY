@@ -56,6 +56,27 @@ neoForge {
             client()
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+
+            if (project.hasProperty('maxyQuickPlayWorld')) {
+                programArguments.addAll '--quickPlaySingleplayer', project.property('maxyQuickPlayWorld').toString()
+                systemProperty 'maxy.autotest', 'true'
+            }
+
+            if (project.hasProperty('maxyAutotestLightTargets')) {
+                systemProperty 'maxy.autotest.lightTargets', project.property('maxyAutotestLightTargets').toString()
+            }
+
+            if (project.hasProperty('maxyAutotestTeleport')) {
+                systemProperty 'maxy.autotest.teleport', project.property('maxyAutotestTeleport').toString()
+            }
+
+            if (project.hasProperty('maxyAutotestTeleportDimension')) {
+                systemProperty 'maxy.autotest.teleportDimension', project.property('maxyAutotestTeleportDimension').toString()
+            }
+
+            if (project.hasProperty('maxyAutotestLightOnly')) {
+                systemProperty 'maxy.autotest.lightOnly', project.property('maxyAutotestLightOnly').toString()
+            }
         }
 
         server {

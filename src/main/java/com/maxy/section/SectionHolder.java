@@ -53,6 +53,10 @@ public final class SectionHolder {
         return SectionLevel.fullStatus(this.ticketLevel);
     }
 
+    public boolean isFullStatusAtLeast(FullSectionStatus status) {
+        return this.getFullStatus().isOrAfter(Objects.requireNonNull(status, "status"));
+    }
+
     public SectionStatus getPersistedStatus() {
         return this.persistedStatus.get();
     }

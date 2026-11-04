@@ -14,9 +14,11 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
@@ -78,8 +80,19 @@ public final class SectionClientHandler {
             }
         }
 
+        SectionPos pos = SectionPos.of(sectionPos);
+        applyLight(level, LightLayer.BLOCK, pos, payload.blockLight());
+        applyLight(level, LightLayer.SKY, pos, payload.skyLight());
+        level.getLightEngine().updateSectionStatus(pos, section.hasOnlyAir());
         level.setSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ);
-        level.getLightEngine().updateSectionStatus(SectionPos.of(sectionPos), section.hasOnlyAir());
+    }
+
+    private static void applyLight(ClientLevel level, LightLayer layer, SectionPos pos, byte[] data) {
+        if (data.length == DataLayer.SIZE) {
+            level.getLightEngine().queueSectionData(layer, pos, new DataLayer(data));
+        } else {
+            level.getLightEngine().queueSectionData(layer, pos, null);
+        }
     }
 
     private static void removeBlockEntities(LevelChunk chunk, long sectionPos) {

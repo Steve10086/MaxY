@@ -3,7 +3,6 @@ package com.maxy.event;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.command.MaxYCommands;
-import com.maxy.section.SectionEntityBridge;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.core.SectionPos;
@@ -92,8 +91,7 @@ public final class SectionEvents {
 
         Entity entity = event.getEntity();
         long sectionPos = SectionPos.asLong(entity.blockPosition());
-        SectionEntityBridge.updateVisibility(
-                level,
+        runtime.queueVisibility(
                 sectionPos,
                 runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
     }
@@ -119,8 +117,7 @@ public final class SectionEvents {
         }
 
         long sectionPos = event.getPackedNewPos();
-        SectionEntityBridge.updateVisibility(
-                level,
+        runtime.queueVisibility(
                 sectionPos,
                 runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
     }

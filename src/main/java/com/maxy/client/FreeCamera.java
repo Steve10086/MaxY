@@ -149,6 +149,14 @@ public final class FreeCamera {
         return position;
     }
 
+    public static void setPositionForTest(Vec3 testPosition) {
+        if (!active) {
+            throw new IllegalStateException("FreeCamera must be active before setting a test position");
+        }
+
+        position = testPosition;
+    }
+
     public static float getYaw() {
         return yaw;
     }

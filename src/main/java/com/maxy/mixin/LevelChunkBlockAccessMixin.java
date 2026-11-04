@@ -1,7 +1,7 @@
 package com.maxy.mixin;
 
 import com.maxy.MaxYMod;
-import com.maxy.section.DormantSectionHolder;
+import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.core.BlockPos;
@@ -10,7 +10,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.FluidState;
 
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,93 +21,42 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class LevelChunkBlockAccessMixin {
     @Inject(
             method = "getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void maxy$readDormantBlockState(BlockPos pos, CallbackInfoReturnable<BlockState> cir) {
-        LevelChunk chunk = (LevelChunk) (Object) this;
-        int index = maxy$dormantSectionIndex(chunk, pos.getY());
-        if (index < 0) {
-            return;
-        }
-
-        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-
-        SectionRuntime runtime = SectionRuntime.get(serverLevel);
-        if (runtime == null) {
-            return;
-        }
-
-        cir.setReturnValue(runtime.getDormantBlockState(chunk, pos));
+            at = @At("HEAD"))
+    private void maxy$ensureBlockStateSection(BlockPos pos, CallbackInfoReturnable<BlockState> cir) {
+        maxy$ensureSection((LevelChunk) (Object) this, pos);
     }
 
     @Inject(
             method = "getFluidState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/material/FluidState;",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void maxy$readDormantFluidState(BlockPos pos, CallbackInfoReturnable<FluidState> cir) {
-        LevelChunk chunk = (LevelChunk) (Object) this;
-        int index = maxy$dormantSectionIndex(chunk, pos.getY());
-        if (index < 0) {
-            return;
-        }
-
-        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-
-        SectionRuntime runtime = SectionRuntime.get(serverLevel);
-        if (runtime == null) {
-            return;
-        }
-
-        cir.setReturnValue(runtime.getDormantFluidState(chunk, pos));
+            at = @At("HEAD"))
+    private void maxy$ensureFluidStateSection(BlockPos pos, CallbackInfoReturnable<FluidState> cir) {
+        maxy$ensureSection((LevelChunk) (Object) this, pos);
     }
 
     @Inject(
             method = "getFluidState(III)Lnet/minecraft/world/level/material/FluidState;",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void maxy$readDormantFluidStateAt(int x, int y, int z, CallbackInfoReturnable<FluidState> cir) {
-        LevelChunk chunk = (LevelChunk) (Object) this;
-        int index = maxy$dormantSectionIndex(chunk, y);
-        if (index < 0) {
-            return;
-        }
-
-        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-
-        SectionRuntime runtime = SectionRuntime.get(serverLevel);
-        if (runtime == null) {
-            return;
-        }
-
-        cir.setReturnValue(runtime.getDormantFluidState(chunk, new BlockPos(x, y, z)));
+            at = @At("HEAD"))
+    private void maxy$ensureFluidStateSectionAt(
+            int x, int y, int z, CallbackInfoReturnable<FluidState> cir) {
+        maxy$ensureSection((LevelChunk) (Object) this, new BlockPos(x, y, z));
     }
 
     @Inject(
             method = "getBlockEntity(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/chunk/LevelChunk$EntityCreationType;)Lnet/minecraft/world/level/block/entity/BlockEntity;",
             at = @At("HEAD"),
             cancellable = true)
-    private void maxy$materializeDormantBlockEntity(
+    private void maxy$ensureBlockEntitySection(
             BlockPos pos,
             LevelChunk.EntityCreationType creationType,
             CallbackInfoReturnable<BlockEntity> cir) {
         LevelChunk chunk = (LevelChunk) (Object) this;
-        int index = maxy$dormantSectionIndex(chunk, pos.getY());
-        if (index < 0) {
-            return;
-        }
-
-        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-
-        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        SectionRuntime runtime = maxy$runtime(chunk);
         if (runtime == null) {
+            return;
+        }
+
+        long sectionPos = SectionPos.asLong(pos);
+        if (runtime.isSectionLoaded(sectionPos)) {
             return;
         }
 
@@ -118,15 +66,12 @@ public abstract class LevelChunkBlockAccessMixin {
         }
 
         try {
-            runtime.materializeSection(SectionPos.asLong(pos));
+            maxy$ensureSection(runtime, sectionPos, pos);
         } finally {
             SectionRuntime.endBlockEntityMaterialization();
         }
 
-        LevelChunkSection section = chunk.getSection(index);
-        if (((DormantSectionHolder) chunk).maxy$isDormantSection(index)
-                || section == null
-                || section.hasOnlyAir()) {
+        if (!runtime.isSectionLoaded(sectionPos)) {
             cir.setReturnValue(null);
         }
     }
@@ -134,45 +79,49 @@ public abstract class LevelChunkBlockAccessMixin {
     @Inject(
             method = "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
             at = @At("HEAD"))
-    private void maxy$materializeDormantSectionBeforeWrite(
-            BlockPos pos, BlockState state, boolean isMoving, CallbackInfoReturnable<BlockState> cir) {
-        LevelChunk chunk = (LevelChunk) (Object) this;
-        int sectionY = SectionPos.blockToSectionCoord(pos.getY());
-        int index = chunk.getSectionIndexFromSectionY(sectionY);
-        if (index < 0 || index >= chunk.getSectionsCount()) {
-            return;
-        }
+    private void maxy$ensureWriteSection(
+            BlockPos pos,
+            BlockState state,
+            boolean isMoving,
+            CallbackInfoReturnable<BlockState> cir) {
+        maxy$ensureSection((LevelChunk) (Object) this, pos);
+    }
 
-        DormantSectionHolder holder = (DormantSectionHolder) chunk;
-        if (!holder.maxy$isDormantSection(index)) {
-            return;
-        }
-
-        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-
-        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+    private static void maxy$ensureSection(LevelChunk chunk, BlockPos pos) {
+        SectionRuntime runtime = maxy$runtime(chunk);
         if (runtime == null) {
             return;
         }
 
-        runtime.materializeSection(SectionPos.asLong(pos));
-        if (holder.maxy$isDormantSection(index)) {
-            MaxYMod.LOGGER.debug(
-                    "MaxY kept dormant section {} while writing {}; no stored section was available",
-                    SectionPos.of(pos),
-                    state);
+        long sectionPos = SectionPos.asLong(pos);
+        if (runtime.isSectionLoaded(sectionPos)) {
+            return;
         }
+
+        maxy$ensureSection(runtime, sectionPos, pos);
     }
 
-    private static int maxy$dormantSectionIndex(LevelChunk chunk, int blockY) {
-        int sectionY = SectionPos.blockToSectionCoord(blockY);
-        int index = chunk.getSectionIndexFromSectionY(sectionY);
-        if (index < 0 || index >= chunk.getSectionsCount()) {
-            return -1;
+    private static SectionRuntime maxy$runtime(LevelChunk chunk) {
+        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
+            return null;
         }
 
-        return ((DormantSectionHolder) chunk).maxy$isDormantSection(index) ? index : -1;
+        if (serverLevel.getServer() == null || !serverLevel.getServer().isSameThread()) {
+            return null;
+        }
+
+        return SectionRuntime.get(serverLevel);
+    }
+
+    private static void maxy$ensureSection(SectionRuntime runtime, long sectionPos, BlockPos pos) {
+        try {
+            runtime.ensureSection(sectionPos, FullSectionStatus.FULL);
+        } catch (RuntimeException exception) {
+            MaxYMod.LOGGER.debug(
+                    "MaxY failed to ensure section {} while accessing {}",
+                    SectionPos.of(pos),
+                    pos,
+                    exception);
+        }
     }
 }
