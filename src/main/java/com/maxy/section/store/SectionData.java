@@ -27,7 +27,6 @@ public final class SectionData {
     private SectionAccess access;
     private LevelChunkSection section;
     private byte[] blockLight;
-    private byte[] skyLight;
     private CompoundTag attachments;
     private boolean dirty;
     private long lastAccessTick;
@@ -177,23 +176,6 @@ public final class SectionData {
         return this.blockLight != null;
     }
 
-    @Nullable
-    public byte[] getSkyLight() {
-        return this.skyLight;
-    }
-
-    public void setSkyLight(byte[] skyLight) {
-        this.skyLight = skyLight;
-    }
-
-    public void clearSkyLight() {
-        this.skyLight = null;
-    }
-
-    public boolean hasSkyLight() {
-        return this.skyLight != null;
-    }
-
     public List<Short> getPostProcessing() {
         return this.postProcessing;
     }
@@ -279,7 +261,6 @@ public final class SectionData {
                 && !this.hasBlockTicks()
                 && !this.hasFluidTicks()
                 && this.blockLight == null
-                && this.skyLight == null
                 && !this.hasPostProcessing()
                 && !this.hasAttachments();
     }

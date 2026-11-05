@@ -159,7 +159,6 @@ public final class LightScanCommand {
                     blockTicking,
                     materialized,
                     data != null,
-                    data != null && data.hasSkyLight(),
                     data != null && data.hasBlockLight(),
                     sectionNonAir,
                     loadedForColumn,
@@ -527,7 +526,6 @@ public final class LightScanCommand {
         private final boolean blockTicking;
         private final boolean materialized;
         private final boolean sectionDataPresent;
-        private final boolean sectionDataHasSkyLight;
         private final boolean sectionDataHasBlockLight;
         private final boolean sectionNonAir;
         private final boolean loadedForColumn;
@@ -542,7 +540,6 @@ public final class LightScanCommand {
                 boolean blockTicking,
                 boolean materialized,
                 boolean sectionDataPresent,
-                boolean sectionDataHasSkyLight,
                 boolean sectionDataHasBlockLight,
                 boolean sectionNonAir,
                 boolean loadedForColumn,
@@ -555,7 +552,6 @@ public final class LightScanCommand {
             this.blockTicking = blockTicking;
             this.materialized = materialized;
             this.sectionDataPresent = sectionDataPresent;
-            this.sectionDataHasSkyLight = sectionDataHasSkyLight;
             this.sectionDataHasBlockLight = sectionDataHasBlockLight;
             this.sectionNonAir = sectionNonAir;
             this.loadedForColumn = loadedForColumn;
@@ -711,7 +707,6 @@ public final class LightScanCommand {
             boolean materialized = this.sectionView != null && this.sectionView.materialized;
             boolean sectionNonAir = this.sectionView != null && this.sectionView.sectionNonAir;
             boolean dataPresent = this.sectionView != null && this.sectionView.sectionDataPresent;
-            boolean dataSky = this.sectionView != null && this.sectionView.sectionDataHasSkyLight;
             boolean dataBlock = this.sectionView != null && this.sectionView.sectionDataHasBlockLight;
             boolean skyLayerPresent = this.sectionView != null && this.sectionView.skyLayer != null;
             int nibble = this.stale == null ? -1 : this.stale.nibble;
@@ -728,7 +723,6 @@ public final class LightScanCommand {
                     + " materialized=" + materialized
                     + " sectionNonAir=" + sectionNonAir
                     + " sectionData=" + (dataPresent ? "present" : "absent")
-                    + " dataSky=" + dataSky
                     + " dataBlock=" + dataBlock
                     + " sourceY=" + this.sourceY
                     + " expectedSourceY=" + this.expectedSourceY

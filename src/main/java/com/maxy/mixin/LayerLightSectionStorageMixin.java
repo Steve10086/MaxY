@@ -102,21 +102,4 @@ public abstract class LayerLightSectionStorageMixin implements SectionLightStora
             this.markSectionAndNeighborsAsAffected(sectionPos);
         }
     }
-
-    @Override
-    public void maxy$resetSectionData(long sectionPos, boolean keepData) {
-        this.queuedSections.remove(sectionPos);
-        if (keepData) {
-            this.toRemove.remove(sectionPos);
-            this.updateSectionStatus(sectionPos, false);
-            this.updatingSectionData.setLayer(sectionPos, new DataLayer());
-            this.changedSections.add(sectionPos);
-        } else {
-            this.updateSectionStatus(sectionPos, true);
-            this.toRemove.add(sectionPos);
-        }
-
-        this.hasInconsistencies = true;
-        this.markSectionAndNeighborsAsAffected(sectionPos);
-    }
 }

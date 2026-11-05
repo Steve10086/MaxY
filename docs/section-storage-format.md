@@ -54,12 +54,11 @@ world/maxy_sections/maxy/maxy_tall/12/-3/34.nbt
 | `block_ticks` | List\<Compound\> | 方块计划刻，保持 vanilla `SavedTick` 字段 `i/x/y/z/t/p` |
 | `fluid_ticks` | List\<Compound\> | 流体计划刻，格式同上 |
 | `block_light` | ByteArray | `LightLayer.BLOCK` 的 2048 字节 `DataLayer` 原始数据 |
-| `sky_light` | ByteArray | `LightLayer.SKY` 的 2048 字节 `DataLayer` 原始数据 |
 | `post_processing` | LongArray | 每 4 个 `short` 打包进一个 `long`（低 16 位在前） |
 | `post_processing_size` | Int | 打包前的 `short` 数量 |
 | `attachments` | Compound | section 级附件原始 NBT |
 
-只写入 `SectionData` 中实际存在的类别。例如没有光照数据时不写 `block_light`/`sky_light`，没有附件时不写 `attachments`。序列化不遍历世界总高度，也不访问同列其他 section。
+只写入 `SectionData` 中实际存在的类别。例如没有 block light 数据时不写 `block_light`，没有附件时不写 `attachments`。序列化不遍历世界总高度，也不访问同列其他 section。
 
 ### 3.1 方块与群系
 
@@ -77,9 +76,9 @@ world/maxy_sections/maxy/maxy_tall/12/-3/34.nbt
 
 计划刻直接保存为 vanilla `block_ticks` / `fluid_ticks` 的 ListTag 元素。S3 可以直接交给 `SavedTick.loadTick` / `SavedTick.loadTickList` 或 `LevelChunkTicks.load` 解析。
 
-### 3.5 光照
+### 3.5 Block light
 
-光照按 `LightLayer` 保存 `DataLayer.getData()` 的 2048 字节。加载时长度不是 2048 的层会被忽略并记录警告。
+只持久化 `LightLayer.BLOCK` 的 2048 字节 `DataLayer.getData()`。加载时长度不是 2048 的层会被忽略并记录警告。Sky light 不持久化；它由 `SectionSkyLightSources` 模型和原版 light engine 在 section/chunk 加载时重建。
 
 ### 3.6 Postprocessing
 

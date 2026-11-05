@@ -37,7 +37,6 @@ public final class SectionSerializer {
     public static final String BLOCK_TICKS_TAG = "block_ticks";
     public static final String FLUID_TICKS_TAG = "fluid_ticks";
     public static final String BLOCK_LIGHT_TAG = "block_light";
-    public static final String SKY_LIGHT_TAG = "sky_light";
     public static final String POST_PROCESSING_TAG = "post_processing";
     public static final String POST_PROCESSING_SIZE_TAG = "post_processing_size";
     public static final String ATTACHMENTS_TAG = "attachments";
@@ -83,10 +82,6 @@ public final class SectionSerializer {
 
         if (data.hasBlockLight()) {
             tag.putByteArray(BLOCK_LIGHT_TAG, data.getBlockLight());
-        }
-
-        if (data.hasSkyLight()) {
-            tag.putByteArray(SKY_LIGHT_TAG, data.getSkyLight());
         }
 
         if (data.hasPostProcessing()) {
@@ -164,11 +159,6 @@ public final class SectionSerializer {
         byte[] blockLight = loadLight(tag, BLOCK_LIGHT_TAG, sectionPos);
         if (blockLight != null) {
             data.setBlockLight(blockLight);
-        }
-
-        byte[] skyLight = loadLight(tag, SKY_LIGHT_TAG, sectionPos);
-        if (skyLight != null) {
-            data.setSkyLight(skyLight);
         }
 
         if (tag.contains(POST_PROCESSING_TAG, Tag.TAG_LONG_ARRAY)) {

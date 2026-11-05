@@ -241,10 +241,11 @@ section 级实体生命周期严格复用原版 chunk 逻辑：
   - 被卸载 section 的光源不再照亮仍 active 的相邻 section；
   - section disable 通过 `LayerLightSectionStorage` 的 section 状态实现，light 线程操作经 mailbox 串行化；不得依赖 source scan 作为主禁用路径。
 - **column 级失效**：
-  - 一个 column 中活动 section 变化会导致该 column 全部 section 的光照更新；
-  - 使用 column dirty 队列 + tick 预算，避免每 tick 扫描总高度；
+  - `SectionSkyLightSources` 是天空光 source 的唯一权威；模型只维护已加载 section 和每个 column 的 `sourceY`，只产生 dirty column，不直接调用 light engine；
+  - section 生命周期桥接层在模型变化后通过原版 `LevelLightEngine.checkBlock` 处理 dirty column，由原版 `SkyLightEngine.updateSourcesInColumn` 完成 column 级传播；
+  - 不手工 reset/rebuild DataLayer，不保留独立 sky scheduler；section/chunk 变化只改变模型输入；
   - 这是光照成本与高度完全解耦的显式例外，必须计入性能模型。
-- **客户端**：Sodium/Iris 兼容模式继续 air proxy；section 更新包携带 block/sky light，客户端通过原版 `LevelLightEngine.queueSectionData`/`updateSectionStatus` 应用，不替换 `ViewArea`/Sodium 渲染图；光照同步不能假设客户端存在 section-absent 渲染。
+- **客户端**：Sodium/Iris 兼容模式继续 air proxy；section 更新包只携带 section 方块与 block entity 数据，不携带 block/sky light；客户端 light 只通过原版 `ClientboundLightUpdatePacket` 和原版 `LevelLightEngine` 路径同步，不替换 `ViewArea`/Sodium 渲染图；光照同步不能假设客户端存在 section-absent 渲染。
 
 ## 8. 存储
 
@@ -272,7 +273,7 @@ key：`SectionPos`
 - block entities；
 - entities；
 - block/fluid ticks；
-- light；
+- block light（sky light 由 `SectionSkyLightSources` 模型和原版 light engine 重建，不存入 section 负载）；
 - postprocessing；
 - section 级 attachments（如需要）。
 
@@ -291,8 +292,8 @@ key：`SectionPos`
 
 - 保留原版 column facade；客户端 `LevelChunkSection[]` 保持 dense、非 null。
 - 未加载/未物化 section 用空 `LevelChunkSection` 占位，即 air proxy；不实现 section-absent 渲染。
-- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包更新 section 数据、block/sky light 并 dirty。
-- 客户端 light 只走原版 `LevelLightEngine.queueSectionData`/`updateSectionStatus` 数据路径；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
+- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包只更新 section 数据/block entities 并 dirty，不携带 block/sky light。
+- 客户端 light 只走原版 `ClientboundLightUpdatePacket` 和原版 `LevelLightEngine` 数据路径；section 模型不得直接写客户端 DataLayer；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
 - 这是当前光影兼容路径；客户端高度解耦不作为该模式的强制验收。
 
 ### 9.2 Standalone section-first 模式

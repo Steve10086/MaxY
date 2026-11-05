@@ -10,7 +10,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ThreadedLevelLightEngine;
 import net.minecraft.util.thread.ProcessorMailbox;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
@@ -48,12 +47,6 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
     private final ConcurrentLinkedQueue<long[]> maxy$sectionLightOperations = new ConcurrentLinkedQueue<>();
 
     @Unique
-    private final ConcurrentLinkedQueue<long[]> maxy$skyResetOperations = new ConcurrentLinkedQueue<>();
-
-    @Unique
-    private final ConcurrentLinkedQueue<Long> maxy$skyPropagationOperations = new ConcurrentLinkedQueue<>();
-
-    @Unique
     private final AtomicBoolean maxy$updateScheduled = new AtomicBoolean();
 
     @Override
@@ -74,18 +67,6 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
         this.maxy$schedule();
     }
 
-    @Override
-    public void maxy$resetSkySection(SectionPos pos, boolean keepData) {
-        this.maxy$skyResetOperations.add(new long[] {pos.asLong(), keepData ? 1L : 0L});
-        this.maxy$schedule();
-    }
-
-    @Override
-    public void maxy$propagateSkyLightSources(ChunkPos chunkPos) {
-        this.maxy$skyPropagationOperations.add(chunkPos.toLong());
-        this.maxy$schedule();
-    }
-
     @Unique
     private void maxy$schedule() {
         if (!this.maxy$updateScheduled.compareAndSet(false, true)) {
@@ -100,8 +81,6 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
             }
 
             if (!this.maxy$sectionLightOperations.isEmpty()
-                    || !this.maxy$skyResetOperations.isEmpty()
-                    || !this.maxy$skyPropagationOperations.isEmpty()
                     || ((LevelLightEngine) (Object) this).hasLightWork()) {
                 this.maxy$schedule();
             }
@@ -129,33 +108,6 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
                     storage.maxy$disableSection(operation[0]);
                 }
             }
-        }
-    }
-
-    @Inject(
-            method = "runUpdate",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/world/level/lighting/LevelLightEngine;runLightUpdates()I",
-                    shift = At.Shift.BEFORE))
-    private void maxy$applySkyResets(CallbackInfo ci) {
-        LayerLightEventListener listener = ((LevelLightEngine) (Object) this).getLayerListener(LightLayer.SKY);
-        if (!(listener instanceof LightEngine<?, ?> skyEngine)
-                || !(listener instanceof LightEngineAccessor accessor)
-                || !(accessor.maxy$getStorage() instanceof SectionLightStorageAccess storage)) {
-            this.maxy$skyResetOperations.clear();
-            this.maxy$skyPropagationOperations.clear();
-            return;
-        }
-
-        long[] operation;
-        while ((operation = this.maxy$skyResetOperations.poll()) != null) {
-            storage.maxy$resetSectionData(operation[0], operation[1] != 0L);
-        }
-
-        Long chunkKey;
-        while ((chunkKey = this.maxy$skyPropagationOperations.poll()) != null) {
-            skyEngine.propagateLightSources(new ChunkPos(chunkKey));
         }
     }
 

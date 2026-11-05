@@ -53,7 +53,7 @@ public class Config {
             .define("sectionEntityMaterializationEnabled", true);
 
     public static final ModConfigSpec.BooleanValue SECTION_NETWORK_SYNC_ENABLED = BUILDER
-            .comment("Whether MaxY sends custom section updates so clients follow server section "
+            .comment("Whether MaxY masks vanilla level chunk packets so clients follow server section "
                     + "materialization and dematerialization instead of receiving whole-column block data.")
             .define("sectionNetworkSyncEnabled", true);
 

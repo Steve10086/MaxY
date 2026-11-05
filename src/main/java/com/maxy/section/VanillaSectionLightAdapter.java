@@ -1,13 +1,8 @@
 package com.maxy.section;
 
-import java.util.Iterator;
-import java.util.LinkedHashSet;
-import java.util.Set;
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
@@ -20,7 +15,6 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
 
     private final ServerLevel level;
     private final LevelLightEngine lightEngine;
-    private final Set<Long> dirtyColumns = new LinkedHashSet<>();
     private final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
 
     public VanillaSectionLightAdapter(ServerLevel level) {
@@ -39,7 +33,6 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
         this.lightEngine.queueSectionData(LightLayer.BLOCK, sectionPos, null);
         this.checkNeighborBoundaries(sectionPos, layer);
         ((SectionLightEngineAccess) (Object) this.lightEngine).maxy$disableSection(sectionPos);
-        this.dirtyColumns.add(chunk.getPos().toLong());
     }
 
     @Override
@@ -53,47 +46,14 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
 
         DataLayer layer = this.lightEngine.getLayerListener(LightLayer.BLOCK).getDataLayerData(sectionPos);
         this.checkNeighborBoundaries(sectionPos, layer);
-        this.dirtyColumns.add(chunk.getPos().toLong());
-    }
-
-    @Override
-    public void resetSkySection(long pos, boolean keepData) {
-        if (!this.level.dimensionType().hasSkyLight()) {
-            return;
-        }
-
-        ((SectionLightEngineAccess) (Object) this.lightEngine)
-                .maxy$resetSkySection(SectionPos.of(pos), keepData);
-    }
-
-    @Override
-    public void rebuildSkyLight(ChunkPos chunkPos) {
-        if (!this.level.dimensionType().hasSkyLight()) {
-            return;
-        }
-
-        ((SectionLightEngineAccess) (Object) this.lightEngine).maxy$propagateSkyLightSources(chunkPos);
     }
 
     @Override
     public void tick(int budget) {
-        if (budget <= 0 || this.dirtyColumns.isEmpty()) {
-            return;
-        }
-
-        int processed = 0;
-        Iterator<Long> iterator = this.dirtyColumns.iterator();
-        while (processed < budget && iterator.hasNext()) {
-            long chunkKey = iterator.next();
-            iterator.remove();
-            this.lightEngine.propagateLightSources(new ChunkPos(chunkKey));
-            processed++;
-        }
     }
 
     @Override
     public void clear() {
-        this.dirtyColumns.clear();
     }
 
     private void checkBlockSources(long pos, LevelChunkSection section) {

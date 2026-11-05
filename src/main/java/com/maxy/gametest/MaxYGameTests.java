@@ -1,6 +1,6 @@
 package com.maxy.gametest;
 
-import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -9,7 +9,7 @@ import java.util.UUID;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ServerLevelAccessor;
-import com.maxy.network.SectionUpdatePayload;
+import com.maxy.network.SectionNetwork;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
@@ -23,17 +23,16 @@ import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.CommandNode;
 
-import io.netty.buffer.Unpooled;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkLevel;
@@ -48,7 +47,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -902,108 +900,109 @@ public final class MaxYGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "empty", timeoutTicks = 100)
-    public static void sectionUpdatePayloadRoundTrips(GameTestHelper helper) {
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void maskedChunkPacketCarriesLoadedSectionMask(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
-        LevelChunkSection section = new LevelChunkSection(biomes);
-        section.setBlockState(1, 2, 3, Blocks.STONE.defaultBlockState());
-        section.setBlockState(4, 5, 6, Blocks.DIRT.defaultBlockState());
-
-        byte[] sectionData = SectionUpdatePayload.encodeSection(section);
-        helper.assertTrue(sectionData.length > 0, "Expected a non-empty encoded section");
-
-        LevelChunkSection decoded = SectionUpdatePayload.decodeSection(sectionData, biomes);
-        helper.assertFalse(decoded.hasOnlyAir(), "Expected the decoded section to contain blocks");
-        helper.assertTrue(
-                decoded.getBlockState(1, 2, 3).is(Blocks.STONE),
-                "Expected stone at 1,2,3 after the section round trip, got " + decoded.getBlockState(1, 2, 3));
-        helper.assertTrue(
-                decoded.getBlockState(4, 5, 6).is(Blocks.DIRT),
-                "Expected dirt at 4,5,6 after the section round trip, got " + decoded.getBlockState(4, 5, 6));
-        helper.assertTrue(
-                decoded.getBlockState(0, 0, 0).isAir(),
-                "Expected air at 0,0,0 after the section round trip");
-
-        CompoundTag blockEntityTag = new CompoundTag();
-        blockEntityTag.putString("id", "minecraft:chest");
-        blockEntityTag.putInt("x", 3);
-        blockEntityTag.putInt("y", 4);
-        blockEntityTag.putInt("z", 5);
-        long sectionPos = SectionPos.asLong(0, 0, 0);
-        byte[] blockLight = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES];
-        byte[] skyLight = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES];
-        for (int index = 0; index < SectionUpdatePayload.MAX_LIGHT_BYTES; index++) {
-            blockLight[index] = (byte) (index & 0xFF);
-            skyLight[index] = (byte) ((index * 3 + 7) & 0xFF);
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
         }
 
-        SectionUpdatePayload payload =
-                new SectionUpdatePayload(sectionPos, sectionData, blockLight, skyLight, List.of(blockEntityTag));
-
-        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
-        SectionUpdatePayload.STREAM_CODEC.encode(buffer, payload);
-        byte[] encodedBytes = new byte[buffer.readableBytes()];
-        buffer.getBytes(buffer.readerIndex(), encodedBytes);
-        SectionUpdatePayload roundTripped = SectionUpdatePayload.STREAM_CODEC.decode(buffer);
-
-        helper.assertTrue(
-                roundTripped.sectionPos() == sectionPos,
-                "Expected section pos " + sectionPos + ", got " + roundTripped.sectionPos());
-        helper.assertTrue(
-                Arrays.equals(roundTripped.sectionData(), sectionData),
-                "Expected section bytes to round trip");
-        helper.assertTrue(
-                Arrays.equals(roundTripped.blockLight(), blockLight),
-                "Expected block light bytes to round trip");
-        helper.assertTrue(
-                Arrays.equals(roundTripped.skyLight(), skyLight),
-                "Expected sky light bytes to round trip");
-        helper.assertTrue(
-                roundTripped.blockEntities().size() == 1,
-                "Expected one block entity after the payload round trip, got " + roundTripped.blockEntities().size());
-        helper.assertTrue(
-                "minecraft:chest".equals(roundTripped.blockEntities().get(0).getString("id")),
-                "Expected the chest id to round trip");
-
-        FriendlyByteBuf reEncodedBuffer = new FriendlyByteBuf(Unpooled.buffer());
-        SectionUpdatePayload.STREAM_CODEC.encode(reEncodedBuffer, roundTripped);
-        byte[] reEncodedBytes = new byte[reEncodedBuffer.readableBytes()];
-        reEncodedBuffer.readBytes(reEncodedBytes);
-        helper.assertTrue(
-                Arrays.equals(encodedBytes, reEncodedBytes),
-                "Expected the payload codec bytes to be stable across a round trip");
-
-        SectionUpdatePayload emptyPayload =
-                new SectionUpdatePayload(sectionPos, new byte[0], new byte[0], new byte[0], List.of());
-        FriendlyByteBuf emptyBuffer = new FriendlyByteBuf(Unpooled.buffer());
-        SectionUpdatePayload.STREAM_CODEC.encode(emptyBuffer, emptyPayload);
-        SectionUpdatePayload emptyRoundTrip = SectionUpdatePayload.STREAM_CODEC.decode(emptyBuffer);
-        helper.assertTrue(emptyRoundTrip.sectionData().length == 0, "Expected empty section data to round trip");
-        helper.assertTrue(emptyRoundTrip.blockLight().length == 0, "Expected empty block light to round trip");
-        helper.assertTrue(emptyRoundTrip.skyLight().length == 0, "Expected empty sky light to round trip");
-        helper.assertTrue(emptyRoundTrip.blockEntities().isEmpty(), "Expected no block entities to round trip");
-
-        helper.succeed();
-    }
-
-    @GameTest(template = "empty", timeoutTicks = 100)
-    public static void sectionUpdatePayloadRejectsOversizedLight(GameTestHelper helper) {
-        long sectionPos = SectionPos.asLong(0, 0, 0);
-        byte[] oversized = new byte[SectionUpdatePayload.MAX_LIGHT_BYTES + 1];
-
-        try {
-            new SectionUpdatePayload(sectionPos, new byte[0], oversized, new byte[0], List.of());
-            helper.fail("Expected oversized block light to be rejected");
+        if (!Config.SECTION_NETWORK_SYNC_ENABLED.get()
+                || !Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
             return;
-        } catch (IllegalArgumentException expected) {
         }
 
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 850);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 10;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos blockPos = new BlockPos(
+                chunkPos.getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunkPos.getMinBlockZ() + 8);
+        UUID viewId = UUID.randomUUID();
+
         try {
-            new SectionUpdatePayload(sectionPos, new byte[0], new byte[0], oversized, List.of());
-            helper.fail("Expected oversized sky light to be rejected");
-            return;
-        } catch (IllegalArgumentException expected) {
+            level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
+            runtime.updateView(viewId, sectionPos, 0);
+            runtime.tick();
+            helper.assertTrue(runtime.isSectionLoaded(sectionPos), "Expected the test section to be loaded");
+
+            ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(
+                    chunk,
+                    level.getLightEngine(),
+                    null,
+                    null);
+            CompoundTag heightmaps = packet.getChunkData().getHeightmaps();
+            helper.assertTrue(
+                    heightmaps.contains(SectionNetwork.SECTION_MASK_KEY, Tag.TAG_BYTE_ARRAY),
+                    "Expected the masked packet to carry a section mask");
+            byte[] mask = heightmaps.getByteArray(SectionNetwork.SECTION_MASK_KEY);
+            int[] lengths = heightmaps.getIntArray(SectionNetwork.SECTION_LENGTHS_KEY);
+            BitSet loaded = runtime.snapshotLoadedSections(chunk);
+            helper.assertTrue(
+                    mask.length == chunk.getSectionsCount(),
+                    "Expected one mask byte per section, got " + mask.length);
+            helper.assertTrue(loaded.cardinality() > 0, "Expected at least one loaded section");
+
+            int changed = 0;
+            int sectionBytes = 0;
+            for (int index = 0; index < mask.length; index++) {
+                boolean maskLoaded = (mask[index] & SectionNetwork.SECTION_MASK_LOADED) != 0;
+                boolean maskChanged = (mask[index] & SectionNetwork.SECTION_MASK_CHANGED) != 0;
+                helper.assertTrue(
+                        maskLoaded == loaded.get(index),
+                        "Mask loaded state mismatch at section " + index);
+                helper.assertTrue(
+                        !maskChanged || maskLoaded,
+                        "Changed section must also be loaded at section " + index);
+                if (maskChanged) {
+                    changed++;
+                }
+            }
+
+            helper.assertTrue(
+                    changed == loaded.cardinality(),
+                    "Expected a full snapshot to mark every loaded section changed");
+            helper.assertTrue(
+                    lengths.length == changed,
+                    "Expected one length per changed section, got " + lengths.length);
+            for (int length : lengths) {
+                helper.assertTrue(length > 0, "Expected changed sections to carry serialized bytes");
+                sectionBytes += length;
+            }
+
+            helper.assertTrue(
+                    packet.getChunkData().getReadBuffer().readableBytes() == sectionBytes,
+                    "Expected the partial section buffer to match the stored lengths");
+
+            LevelChunk merged = new LevelChunk(level, chunkPos);
+            merged.replaceWithPacketData(
+                    packet.getChunkData().getReadBuffer(),
+                    packet.getChunkData().getHeightmaps(),
+                    output -> {
+                    });
+
+            int sectionIndex = chunk.getSectionIndexFromSectionY(sectionY);
+            helper.assertTrue(
+                    merged.getSection(sectionIndex).getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "Expected the masked packet merge to restore the changed section");
+            for (int index = 0; index < merged.getSectionsCount(); index++) {
+                if (!loaded.get(index)) {
+                    helper.assertTrue(
+                            merged.getSection(index).hasOnlyAir(),
+                            "Expected absent section " + index + " to merge as air");
+                }
+            }
+        } finally {
+            runtime.removeView(viewId);
+            runtime.tick();
+            releaseTestChunk(level, chunkPos);
         }
 
         helper.succeed();

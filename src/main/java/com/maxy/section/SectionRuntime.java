@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -77,8 +78,8 @@ public final class SectionRuntime {
     private final Set<Long> pendingUnloadPositions;
     private final Set<Long> chunksNeedingReextraction;
     private final Set<Long> chunksNeedingEntityExtraction;
+    private final LinkedHashSet<Long> pendingSkyLightChunks;
     private final Map<Long, Visibility> pendingVisibilityChanges;
-    private final Map<Long, Long> pendingLightSyncs;
     private final ThreadLocal<int[]> randomTickSectionYs = ThreadLocal.withInitial(() -> new int[0]);
     private long tickCount;
     private long sectionTickOrder;
@@ -103,8 +104,8 @@ public final class SectionRuntime {
         this.pendingUnloadPositions = new HashSet<>();
         this.chunksNeedingReextraction = new HashSet<>();
         this.chunksNeedingEntityExtraction = new HashSet<>();
+        this.pendingSkyLightChunks = new LinkedHashSet<>();
         this.pendingVisibilityChanges = new HashMap<>();
-        this.pendingLightSyncs = new HashMap<>();
     }
 
     @Nullable
@@ -236,6 +237,21 @@ public final class SectionRuntime {
 
         ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
         return column != null && this.isSectionMaterialized(pos, column);
+    }
+
+    public BitSet snapshotLoadedSections(LevelChunk chunk) {
+        int sectionCount = chunk.getSectionsCount();
+        BitSet loadedSections = new BitSet(sectionCount);
+        ChunkPos chunkPos = chunk.getPos();
+        for (int index = 0; index < sectionCount; index++) {
+            int sectionY = chunk.getSectionYFromSectionIndex(index);
+            long pos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+            if (this.isSectionLoaded(pos)) {
+                loadedSections.set(index);
+            }
+        }
+
+        return loadedSections;
     }
 
     @Nullable
@@ -447,9 +463,9 @@ public final class SectionRuntime {
                 && System.nanoTime() - startNanos < budgetNanos);
 
         this.lightLifecycle.tick(budgetMs);
+        this.flushPendingSkyLight();
         this.distanceManager.purgeExpiredTickets(this.tickCount);
         this.tickCount++;
-        this.flushPendingLightSyncs();
         this.rebuildActiveCaches();
         this.flushPendingVisibilityChanges();
         this.lastTickNanos = System.nanoTime() - startNanos;
@@ -634,7 +650,7 @@ public final class SectionRuntime {
         }
 
         this.installSkyLightSources(chunk);
-        this.resetChunkSkyLayers(chunk);
+        this.queueSkyLightFlush(chunk);
 
         for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
             if (SectionPosKey.chunkKey(holder.getPos()) == chunkKey) {
@@ -647,15 +663,14 @@ public final class SectionRuntime {
 
     public void onChunkUnload(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
-        this.pendingLightSyncs.remove(chunkKey);
         this.saveSectionsForChunk(chunk);
         this.store.flush();
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
+        this.pendingSkyLightChunks.remove(chunkKey);
         if (((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources) {
             sources.onColumnUnloaded();
         }
-        this.clearChunkSkyLayers(chunk);
 
         for (SectionData data : this.store.getByChunk(chunkKey)) {
             long pos = data.getPos();
@@ -750,22 +765,13 @@ public final class SectionRuntime {
 
             restoreBlockEntities(chunk, pos, section, data, true);
             SectionTicks.restore(this.level, chunk, pos, data, () -> ++this.sectionTickOrder);
-            byte[] storedBlockLight = data.hasBlockLight() ? data.getBlockLight() : null;
-            byte[] storedSkyLight = data.hasSkyLight() ? data.getSkyLight() : null;
-            boolean resetSky = storedSkyLight != null || (section != null && !section.hasOnlyAir());
-            this.restoreSectionLight(pos, data);
-            if (resetSky) {
-                this.resetSkyLayersAtOrBelow(chunk, sectionY, pos, true);
-            }
+            this.restoreBlockLight(pos, data);
 
             this.onSkySectionLoaded(chunk, pos);
-            if (resetSky) {
-                this.rebuildSkyLight(chunk);
-                this.queueLightSync(chunk.getPos());
-            }
+            this.queueSkyLightFlush(chunk);
 
             this.lightLifecycle.onSectionLoaded(pos, chunk, section);
-            SectionNetwork.sendSection(this.level, pos, storedBlockLight, storedSkyLight);
+            SectionNetwork.sendChunk(this.level, chunk, Set.of(pos));
         } else if (data != null) {
             data.setStatus(SectionStatus.FULL);
         }
@@ -834,7 +840,7 @@ public final class SectionRuntime {
 
                 data.setStatus(SectionStatus.FULL);
                 SectionTicks.capture(this.level, chunk, pos, data);
-                this.captureSectionLight(pos, data);
+                this.captureBlockLight(pos, data);
                 data.setSection(current);
                 data.setAccess(null);
                 data.markDirty();
@@ -857,15 +863,9 @@ public final class SectionRuntime {
             }
             sections[index] = createEmptySection();
             this.onSkySectionUnloaded(chunk, pos);
-            if (currentHasBlocks) {
-                this.resetSkyLayersAtOrBelow(chunk, sectionY, pos, false);
-                this.rebuildSkyLight(chunk);
-            } else {
-                this.resetSkySection(pos, false);
-            }
-            this.queueLightSync(chunk.getPos());
+            this.queueSkyLightFlush(chunk);
             this.lightLifecycle.onSectionUnloaded(pos, chunk);
-            SectionNetwork.broadcast(this.level, pos, null, List.of());
+            SectionNetwork.sendChunk(this.level, chunk, Set.of());
         }
     }
 
@@ -876,32 +876,24 @@ public final class SectionRuntime {
         data.clearBlockTicks();
         data.clearFluidTicks();
         data.clearBlockLight();
-        data.clearSkyLight();
         data.clearPostProcessing();
         data.clearAttachments();
     }
 
-    private void captureSectionLight(long pos, SectionData data) {
+    private void captureBlockLight(long pos, SectionData data) {
         SectionPos sectionPos = SectionPos.of(pos);
-        byte[] blockLight = copyLightData(
+        byte[] blockLight = copyStoredLightData(
                 this.level.getLightEngine().getLayerListener(LightLayer.BLOCK).getDataLayerData(sectionPos),
                 LightLayer.BLOCK,
                 sectionPos);
         if (blockLight != null) {
             data.setBlockLight(blockLight);
         }
-
-        byte[] skyLight = copyLightData(
-                this.level.getLightEngine().getLayerListener(LightLayer.SKY).getDataLayerData(sectionPos),
-                LightLayer.SKY,
-                sectionPos);
-        if (skyLight != null) {
-            data.setSkyLight(skyLight);
-        }
     }
 
     @Nullable
-    private static byte[] copyLightData(@Nullable DataLayer layer, LightLayer lightLayer, SectionPos sectionPos) {
+    private static byte[] copyStoredLightData(
+            @Nullable DataLayer layer, LightLayer lightLayer, SectionPos sectionPos) {
         if (layer == null) {
             return null;
         }
@@ -920,15 +912,13 @@ public final class SectionRuntime {
         return data.clone();
     }
 
-    private void restoreSectionLight(long pos, SectionData data) {
+    private void restoreBlockLight(long pos, SectionData data) {
         SectionPos sectionPos = SectionPos.of(pos);
         if (data.hasBlockLight()) {
             byte[] blockLight = data.getBlockLight();
             data.clearBlockLight();
             queueLightData(LightLayer.BLOCK, sectionPos, blockLight);
         }
-
-        data.clearSkyLight();
     }
 
     private void queueLightData(LightLayer lightLayer, SectionPos sectionPos, @Nullable byte[] data) {
@@ -1270,8 +1260,8 @@ public final class SectionRuntime {
         this.pendingUnloadPositions.clear();
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
+        this.pendingSkyLightChunks.clear();
         this.pendingVisibilityChanges.clear();
-        this.pendingLightSyncs.clear();
         this.columns.clear();
         this.store.clear();
         this.sectionMap = new SectionMap();
@@ -1556,129 +1546,11 @@ public final class SectionRuntime {
             return;
         }
 
-        SectionSkyLightSources sources = new SectionSkyLightSources(this, this.level, chunk);
+        BitSet loadedSections = this.snapshotLoadedSections(chunk);
+        SectionSkyLightSources sources = new SectionSkyLightSources(this.level, chunk);
         ((ChunkAccessAccessor) chunk).maxy$setSkyLightSources(sources);
-        sources.fillFrom(chunk);
-    }
-
-    private void resetChunkSkyLayers(LevelChunk chunk) {
-        if (!isBlockMaterializationEnabled()) {
-            return;
-        }
-
-        LevelChunkSection[] sections = sectionsOf(chunk);
-        for (int index = 0; index < sections.length; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            long pos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
-            this.lightLifecycle.resetSkySection(pos, true);
-        }
-
-        this.lightLifecycle.rebuildSkyLight(chunk.getPos());
-        this.queueLightSync(chunk.getPos());
-    }
-
-    private void clearChunkSkyLayers(LevelChunk chunk) {
-        if (!isBlockMaterializationEnabled()) {
-            return;
-        }
-
-        LevelChunkSection[] sections = sectionsOf(chunk);
-        for (int index = 0; index < sections.length; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            long pos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
-            this.lightLifecycle.resetSkySection(pos, false);
-        }
-    }
-
-    private void resetSkySection(long pos, boolean keepData) {
-        if (!isBlockMaterializationEnabled()) {
-            return;
-        }
-
-        this.lightLifecycle.resetSkySection(pos, keepData);
-    }
-
-    private void resetSkyLayersAtOrBelow(
-            LevelChunk chunk,
-            int maxSectionY,
-            long requiredPos,
-            boolean requiredKeepData) {
-        if (!isBlockMaterializationEnabled()) {
-            return;
-        }
-
-        LevelChunkSection[] sections = sectionsOf(chunk);
-        for (int index = 0; index < sections.length; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            if (sectionY > maxSectionY) {
-                continue;
-            }
-
-            long pos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
-            boolean keepData;
-            if (pos == requiredPos) {
-                keepData = requiredKeepData;
-            } else if (this.isSectionLoaded(pos)) {
-                keepData = true;
-            } else {
-                continue;
-            }
-
-            this.lightLifecycle.resetSkySection(pos, keepData);
-        }
-    }
-
-    private void rebuildSkyLight(LevelChunk chunk) {
-        if (!isBlockMaterializationEnabled()) {
-            return;
-        }
-
-        this.lightLifecycle.rebuildSkyLight(chunk.getPos());
-    }
-
-    private void queueLightSync(ChunkPos chunkPos) {
-        if (!isBlockMaterializationEnabled() || !this.level.dimensionType().hasSkyLight()) {
-            return;
-        }
-
-        long chunkKey = chunkPos.toLong();
-        if (!this.columns.containsKey(chunkKey)) {
-            return;
-        }
-
-        this.pendingLightSyncs.put(chunkKey, this.tickCount);
-    }
-
-    private void flushPendingLightSyncs() {
-        if (this.pendingLightSyncs.isEmpty()) {
-            return;
-        }
-
-        List<Long> ready = new ArrayList<>();
-        Iterator<Map.Entry<Long, Long>> iterator = this.pendingLightSyncs.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<Long, Long> entry = iterator.next();
-            if (this.tickCount - entry.getValue() < 2L) {
-                continue;
-            }
-
-            iterator.remove();
-            ready.add(entry.getKey());
-        }
-
-        for (long chunkKey : ready) {
-            if (this.columns.containsKey(chunkKey)) {
-                SectionNetwork.sendLightUpdate(this.level, new ChunkPos(chunkKey));
-            }
-        }
-    }
-
-    public int getPendingLightSyncCount() {
-        return this.pendingLightSyncs.size();
-    }
-
-    public boolean isLightSyncPending(long chunkKey) {
-        return this.pendingLightSyncs.containsKey(chunkKey);
+        sources.fillFrom(chunk, loadedSections);
+        this.queueSkyLightFlush(chunk);
     }
 
     private void onSkySectionLoaded(LevelChunk chunk, long pos) {
@@ -1693,13 +1565,39 @@ public final class SectionRuntime {
         }
     }
 
-    void markSkyLightColumnDirty(LevelChunk chunk, int localX, int localZ, int sourceY) {
-        int checkY = Math.max(this.level.getMinBuildHeight(), sourceY - 1);
-        BlockPos pos = new BlockPos(
-                chunk.getPos().getMinBlockX() + localX,
-                checkY,
-                chunk.getPos().getMinBlockZ() + localZ);
-        this.level.getLightEngine().checkBlock(pos);
+    private void queueSkyLightFlush(LevelChunk chunk) {
+        this.pendingSkyLightChunks.add(chunk.getPos().toLong());
+    }
+
+    private void flushPendingSkyLight() {
+        Iterator<Long> iterator = this.pendingSkyLightChunks.iterator();
+        if (!iterator.hasNext()) {
+            return;
+        }
+
+        long chunkKey = iterator.next();
+        iterator.remove();
+        ColumnStore column = this.columns.get(chunkKey);
+        if (column == null) {
+            return;
+        }
+
+        LevelChunk chunk = column.getChunk();
+        if (!(((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources)) {
+            return;
+        }
+
+        int minBuildHeight = this.level.getMinBuildHeight();
+        int baseX = chunk.getPos().getMinBlockX();
+        int baseZ = chunk.getPos().getMinBlockZ();
+        sources.drainDirtyColumns(index -> {
+            int localX = index & 15;
+            int localZ = index >> 4;
+            int sourceY = sources.getLowestSourceY(localX, localZ);
+            int checkY = Math.max(minBuildHeight, sourceY - 1);
+            this.level.getChunkSource().getLightEngine().checkBlock(
+                    new BlockPos(baseX + localX, checkY, baseZ + localZ));
+        });
     }
 
     private static LevelChunkSection[] sectionsOf(ChunkAccess chunk) {

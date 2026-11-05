@@ -621,40 +621,6 @@ public final class SectionSkyLightGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "empty", timeoutTicks = 400, batch = "skyLight")
-    public static void chunkSkyResetQueuesDelayedLightSync(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        SectionRuntime runtime = SectionRuntime.get(level);
-        if (!canRun(helper, runtime)) {
-            return;
-        }
-
-        ChunkPos chunkPos = reserveTestChunk(level, helper, 6000);
-        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
-        long chunkKey = chunkPos.toLong();
-
-        helper.startSequence().thenExecute(() -> {
-            runtime.onChunkUnload(chunk);
-            runtime.onChunkLoad(chunk);
-            helper.assertTrue(
-                    runtime.isLightSyncPending(chunkKey),
-                    "Expected a chunk sky reset to queue a light sync");
-            runtime.tick();
-            helper.assertTrue(
-                    runtime.isLightSyncPending(chunkKey),
-                    "Expected the queued light sync to wait at least one tick");
-            int guard = 0;
-            while (runtime.isLightSyncPending(chunkKey) && guard++ < 6) {
-                runtime.tick();
-            }
-            helper.assertTrue(
-                    !runtime.isLightSyncPending(chunkKey),
-                    "Expected the queued light sync to be sent or dropped after settling");
-            releaseTestChunk(level, chunkPos);
-            helper.succeed();
-        });
-    }
-
     private static boolean canRun(GameTestHelper helper, SectionRuntime runtime) {
         if (runtime == null) {
             helper.fail("SectionRuntime is not registered for the game test level");

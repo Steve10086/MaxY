@@ -102,11 +102,6 @@ public final class SectionStorageGameTests {
         blockLight[DataLayer.SIZE - 1] = 0x0F;
         data.setBlockLight(blockLight);
 
-        byte[] skyLight = new byte[DataLayer.SIZE];
-        Arrays.fill(skyLight, (byte) 0x44);
-        skyLight[100] = (byte) 0xAB;
-        data.setSkyLight(skyLight);
-
         short[] postProcessing = {1, 0x7FFF, -1, 0x1234, 42};
         for (short position : postProcessing) {
             data.addPostProcessing(position);
@@ -201,9 +196,6 @@ public final class SectionStorageGameTests {
         helper.assertTrue(
                 Arrays.equals(blockLight, loaded.getBlockLight()),
                 "Block light did not round trip");
-        helper.assertTrue(
-                Arrays.equals(skyLight, loaded.getSkyLight()),
-                "Sky light did not round trip");
 
         helper.assertTrue(
                 loaded.getPostProcessing().size() == postProcessing.length,
@@ -403,7 +395,6 @@ public final class SectionStorageGameTests {
             helper.assertFalse(loaded.hasBlockTicks(), "Expected no block ticks");
             helper.assertFalse(loaded.hasFluidTicks(), "Expected no fluid ticks");
             helper.assertFalse(loaded.hasBlockLight(), "Expected no block light");
-            helper.assertFalse(loaded.hasSkyLight(), "Expected no sky light");
             helper.assertFalse(loaded.hasPostProcessing(), "Expected no postprocessing");
             helper.assertFalse(loaded.hasAttachments(), "Expected no attachments");
             helper.assertTrue(loaded.isEmpty(), "Expected the loaded section to stay empty");

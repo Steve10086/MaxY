@@ -446,7 +446,6 @@ public final class MaxYClientLightCommand {
             }
 
             return "sectionData=present status=" + data.getStatus().name()
-                    + " dataSky=" + data.hasSkyLight()
                     + " dataBlock=" + data.hasBlockLight();
         }
 
