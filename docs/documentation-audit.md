@@ -156,3 +156,6 @@
 - 用户看到 handover/plan 的“完成”与实际代码行为不一致。
 
 在继续 R1/R2 重构前，应先修复文档权威结构和上述状态声明；否则后续子线程仍会围绕错误状态工作。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

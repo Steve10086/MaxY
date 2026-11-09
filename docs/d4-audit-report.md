@@ -110,3 +110,6 @@ This addendum supersedes only the stale verification counts and the view-distanc
 - Light closure: `ChunkHolderMixin` sends incremental light packets to all tracking players; target `(54,-29,46)` now reports client/server sky `0`.
 - Sodium/Iris passed the user's initial in-game acceptance. This is not a claim that P4 standalone section-absent rendering is complete.
 - Latest H3b movement: view18 static p50 9.320 / p95 15.567 / p99 21.590ms; horizontal p50 22.878 / p95 53.720 / p99 64.379ms; vertical p50 36.225 / p95 88.083 / p99 146.002ms. H3b vertical tail remains an accepted residual; P3/P4 remain frozen/deferred.
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

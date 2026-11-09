@@ -210,7 +210,7 @@ flushVisibility
 - `src/test/java/com/maxy/section/SectionDistanceManagerTest.java`
 - `src/test/java/com/maxy/section/SectionMapTest.java`
 - `src/test/java/com/maxy/section/SectionHolderTest.java`
-- `src/test/java/com/maxy/section/SectionMapEnsureSectionTest.java`
+- `src/test/java/com/maxy/section/SectionMapLevelRowTest.java`
 - `src/main/java/com/maxy/gametest/SectionEnsureSectionGameTests.java`
 - `src/main/java/com/maxy/gametest/SectionLightLifecycleGameTests.java`
 - `src/main/java/com/maxy/gametest/SectionSkyLightGameTests.java`
@@ -263,3 +263,6 @@ flushVisibility
 2. 工作区是否满足本文件第 2、3、5 节；
 3. `docs/design.md` 4.4 是否被实现，而不是被另一套结构替代；
 4. 是否存在未记录的全量扫描、永久 ACCESS、混合 holder 或 P3 预设。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

@@ -44,6 +44,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.EntityBlock;
@@ -90,6 +91,7 @@ public final class SectionRuntime {
     private final Set<Long> chunksNeedingEntityExtraction;
     private final LinkedHashSet<Long> pendingSkyLightChunks;
     private final Map<Long, Visibility> pendingVisibilityChanges;
+    private final Map<UUID, Entity> pendingEntityActivations;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> pendingNetworkSections;
     private final LongSet pendingNetworkFullChunks;
     private final LongSet accessTouchedThisTick = new LongOpenHashSet();
@@ -143,6 +145,7 @@ public final class SectionRuntime {
         this.chunksNeedingEntityExtraction = new HashSet<>();
         this.pendingSkyLightChunks = new LinkedHashSet<>();
         this.pendingVisibilityChanges = new HashMap<>();
+        this.pendingEntityActivations = new HashMap<>();
         this.pendingNetworkSections = new Long2ObjectOpenHashMap<>();
         this.pendingNetworkFullChunks = new LongOpenHashSet();
     }
@@ -711,6 +714,7 @@ public final class SectionRuntime {
         this.accessTouchedThisTick.clear();
         this.tickCount++;
         this.flushPendingVisibilityChanges();
+        this.flushPendingEntityActivations();
         this.flushSectionNetwork();
         this.lastTickNanos = System.nanoTime() - startNanos;
     }
@@ -803,6 +807,32 @@ public final class SectionRuntime {
 
     public void queueVisibility(long sectionPos, Visibility visibility) {
         this.pendingVisibilityChanges.put(sectionPos, visibility);
+    }
+
+    public void queueEntityActivation(Entity entity) {
+        if (entity != null) {
+            this.pendingEntityActivations.put(entity.getUUID(), entity);
+        }
+    }
+
+    public void flushPendingEntityActivations() {
+        if (this.pendingEntityActivations.isEmpty()) {
+            return;
+        }
+
+        Iterator<Map.Entry<UUID, Entity>> iterator = this.pendingEntityActivations.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Entity entity = iterator.next().getValue();
+            if (entity.isRemoved()) {
+                iterator.remove();
+                continue;
+            }
+
+            if (SectionEntityBridge.areEntitiesLoaded(this.level, SectionPosKey.chunkKey(SectionPos.asLong(entity.blockPosition())))) {
+                SectionEntityBridge.ensureEntityActive(this.level, entity);
+                iterator.remove();
+            }
+        }
     }
 
     public void flushPendingVisibilityChanges() {
@@ -1746,6 +1776,7 @@ public final class SectionRuntime {
         this.chunksNeedingEntityExtraction.clear();
         this.pendingSkyLightChunks.clear();
         this.pendingVisibilityChanges.clear();
+        this.pendingEntityActivations.clear();
         this.pendingNetworkSections.clear();
         this.pendingNetworkFullChunks.clear();
         this.accessTouchedThisTick.clear();

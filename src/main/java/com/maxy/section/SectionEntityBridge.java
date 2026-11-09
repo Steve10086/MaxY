@@ -25,6 +25,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.entity.EntityInLevelCallback;
 import net.minecraft.world.level.entity.EntitySection;
 import net.minecraft.world.level.entity.EntitySectionStorage;
+import net.minecraft.world.level.entity.EntityTickList;
 import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 import net.minecraft.world.level.entity.Visibility;
 
@@ -99,6 +100,22 @@ public final class SectionEntityBridge {
 
     public static void updateVisibility(ServerLevel level, long sectionPos, Visibility visibility) {
         applyVisibilityChange(level, requestVisibility(level, sectionPos, visibility));
+    }
+
+    public static void ensureEntityActive(ServerLevel level, Entity entity) {
+        if (!isEntityMaterializationEnabled() || level == null || entity == null) {
+            return;
+        }
+
+        PersistentEntitySectionManager<Entity> entityManager = entityManager(level);
+        if (!entityManager.isLoaded(entity.getUUID())) {
+            return;
+        }
+
+        EntityTickList tickers = ((ServerLevelAccessor) level).maxy$getEntityTickList();
+        if (!tickers.contains(entity)) {
+            manager(level).maxy$startTicking(entity);
+        }
     }
 
     public static void refreshChunk(ServerLevel level, long chunkKey, LongPredicate active) {

@@ -29,7 +29,10 @@ import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Unit;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.entity.EntitySection;
@@ -46,6 +49,115 @@ public final class SectionEntityGameTests {
     private static final String UNLOAD_NAME = "maxy-entity-unload-zombie";
 
     private SectionEntityGameTests() {
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void entityTicksAndRestoresAcrossSectionUnload(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!entityLifecycleEnabled()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 2150);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 10;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos spawnPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(sectionY) + 8,
+                chunk.getPos().getMinBlockZ() + 8);
+        UUID viewId = UUID.randomUUID();
+        ItemEntity item = null;
+        boolean forced = false;
+
+        try {
+            forced = level.setChunkForced(chunkPos.x, chunkPos.z, true);
+            helper.assertTrue(forced, "Expected the test chunk to be forced");
+            runtime.updateView(viewId, sectionPos, 0);
+            runtime.tick();
+            helper.assertTrue(runtime.isActive(sectionPos), "Expected the entity section to be active");
+
+            item = new ItemEntity(
+                    level,
+                    spawnPos.getX() + 0.5D,
+                    spawnPos.getY() + 0.5D,
+                    spawnPos.getZ() + 0.5D,
+                    new ItemStack(Items.DIAMOND));
+            item.setNoGravity(true);
+            item.setPickUpDelay(32767);
+            item.setDeltaMovement(0.1D, 0.0D, 0.0D);
+            if (!level.addFreshEntity(item)) {
+                helper.fail("Expected the test item entity to be added");
+                return;
+            }
+
+            ItemEntity spawned = item;
+            UUID itemId = spawned.getUUID();
+            double startX = spawned.getX();
+            helper.runAfterDelay(20, () -> {
+                helper.assertFalse(spawned.isRemoved(), "Expected the active item entity to stay loaded");
+                helper.assertTrue(
+                        spawned.tickCount > 0 && Math.abs(spawned.getX() - startX) > 0.05D,
+                        "Expected the active item entity to tick and move");
+
+                runtime.removeView(viewId);
+                awaitNoTickets(runtime, sectionPos);
+                helper.assertTrue(
+                        spawned.isRemoved() || level.getEntity(itemId) == null,
+                        "Expected the inactive item entity to be extracted");
+
+                runtime.updateView(viewId, sectionPos, 0);
+                runtime.tick();
+                helper.assertTrue(runtime.isActive(sectionPos), "Expected the section to reactivate");
+                Entity restored = level.getEntity(itemId);
+                if (!(restored instanceof ItemEntity restoredItem)) {
+                    helper.fail("Expected the extracted item entity to be restored");
+                    return;
+                }
+
+                try {
+                    helper.assertTrue(
+                            Math.abs(restoredItem.getX() - startX) > 0.05D,
+                            "Expected the restored item entity to keep its ticked position");
+                } finally {
+                    restoredItem.discard();
+                    runtime.removeView(viewId);
+                    runtime.tick();
+                    runtime.getStore().delete(sectionPos);
+                    releaseTestChunk(level, chunkPos);
+                    level.setChunkForced(chunkPos.x, chunkPos.z, false);
+                }
+
+                helper.succeed();
+            });
+        } catch (RuntimeException exception) {
+            if (item != null) {
+                item.discard();
+            }
+            runtime.removeView(viewId);
+            runtime.tick();
+            runtime.getStore().delete(sectionPos);
+            releaseTestChunk(level, chunkPos);
+            if (forced) {
+                level.setChunkForced(chunkPos.x, chunkPos.z, false);
+            }
+            throw exception;
+        }
+    }
+
+    private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
+        for (int attempt = 0; attempt < 110 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+            runtime.tick();
+        }
+        runtime.tick();
     }
 
     @GameTest(template = "empty", timeoutTicks = 400, batch = "entityCrossSection")

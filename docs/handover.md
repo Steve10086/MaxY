@@ -88,7 +88,7 @@ ServerLevel
   - `MaxYPersistTest`：`/maxy persisttest setup|check|clear`。
   - `MaxYEntityLoadTest`：`/maxy loadtest`。
 - `com.maxy.gametest`
-  - `MaxYGameTests`、`SectionStorageGameTests`、`SectionPersistenceGameTests`、`SectionEntityGameTests`、`SectionReadThroughGameTests`。
+  - `MaxYGameTests`、`SectionStorageGameTests`、`SectionPersistenceGameTests`、`SectionEntityGameTests`、`SectionLoadOnAccessGameTests`。
 - Mixin：
   - `ChunkAccessAccessor`、`ChunkAccessMixin`、`ChunkMapMixin`、`LevelChunkMixin`、
     `LevelChunkBlockAccessMixin`、`ServerLevelAccessor`、`ServerLevelMixin`、
@@ -221,3 +221,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 - [x] `run/`、`build/` 在 `.gitignore`，不提交测试世界/日志。
 - [ ] 交接前确认没有游戏/服务端残留进程。
 - [x] D4 性能已由 H3a/H3b view18 场景覆盖；H3b vertical 尾延迟作为已接受残余。Sodium/Iris 已通过游戏内初步验收；P3/P4 仍未完成，但不阻塞 D4 关闭。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

@@ -222,26 +222,6 @@ class SectionDistanceManagerTest {
     }
 
     @Test
-    void typedTicketPropagatesAcrossTheTwentySixNeighborhood() {
-        SectionMap map = new SectionMap();
-        SectionDistanceManager manager = new SectionDistanceManager(map);
-        long origin = key(-11, 7, -13);
-
-        manager.addTicket(SectionTicketType.FORCED, origin, 30, UUID.randomUUID());
-        Set<Long> changed = manager.runAllUpdates();
-
-        assertTrue(changed.contains(origin));
-        assertEquals(31, manager.getLevel(key(-10, 7, -13)));
-        assertEquals(31, manager.getLevel(key(-10, 8, -12)));
-        assertEquals(31, manager.getLevel(key(-12, 6, -14)));
-        assertEquals(SectionLevel.FULL_SECTION_LEVEL, manager.getLevel(key(-8, 7, -13)));
-        assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(key(-7, 7, -13)));
-        assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(key(1, 7, -13)));
-        assertNotNull(map.getSection(origin));
-        assertNull(map.getSection(key(-10, 7, -13)));
-    }
-
-    @Test
     void removingATicketFallsBackToTheMaxLevel() {
         SectionMap map = new SectionMap();
         SectionDistanceManager manager = new SectionDistanceManager(map);
@@ -263,6 +243,29 @@ class SectionDistanceManagerTest {
         assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(origin));
         assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(neighbor));
         assertTrue(manager.runAllUpdates().isEmpty());
+    }
+
+    @Test
+    void removingAPropagatedSourceClearsItsPropagatedLevels() {
+        SectionMap map = new SectionMap();
+        SectionDistanceManager manager = new SectionDistanceManager(map);
+        long origin = key(0, 0, 0);
+        long neighbor = key(1, 0, 0);
+        UUID sourceKey = UUID.randomUUID();
+
+        manager.addTicket(SectionTicketType.PLAYER, origin, 31, sourceKey);
+        manager.runAllUpdates();
+        assertEquals(31, manager.getLevel(origin));
+        assertEquals(32, manager.getLevel(neighbor));
+
+        manager.removeTicket(SectionTicketType.PLAYER, origin, 31, sourceKey);
+        Set<Long> changed = manager.runAllUpdates();
+
+        assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(origin));
+        assertEquals(SectionLevel.MAX_LEVEL + 1, manager.getLevel(neighbor));
+        assertTrue(changed.contains(origin));
+        assertFalse(changed.contains(neighbor));
+        assertNull(map.getSection(neighbor));
     }
 
     @Test

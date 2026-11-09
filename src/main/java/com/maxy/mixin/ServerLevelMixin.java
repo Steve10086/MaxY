@@ -31,8 +31,18 @@ public abstract class ServerLevelMixin {
             return;
         }
 
-        if (!runtime.isColumnBlockTicking(chunkKey)) {
-            cir.setReturnValue(false);
+        cir.setReturnValue(runtime.isColumnBlockTicking(chunkKey));
+    }
+
+    @Inject(method = "shouldTickBlocksAt(J)Z", at = @At("HEAD"), cancellable = true)
+    private void maxy$gateBlockTickingColumn(long chunkKey, CallbackInfoReturnable<Boolean> cir) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
+        if (runtime != null) {
+            cir.setReturnValue(runtime.isColumnBlockTicking(chunkKey));
         }
     }
 

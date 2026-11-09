@@ -278,3 +278,6 @@ read-through 落地前，`LevelChunk.getBlockState(BlockPos)` / `getFluidState(i
 - 本报告记录时 `DormantSectionHolder` BitSet + read-through 是可运行的临时兼容层，不是最终架构；D4/P1-P2 已关闭并按当前范围纳入主线，稀疏 source-row holder 以 `SectionMap` 为唯一 holder 表，最终独立审计为 PASS WITH RISKS。性能已由 H3a/H3b view18 场景覆盖；H3b vertical 尾延迟和 P3/P4 等仍作为已记录残余。
 - 原版 chunk 系统的关键是 **column 原子 + chunk 级 tick/渲染/存储**；它没有“已加载 chunk 内空气 section = 未加载”的概念。
 - 在实现 section-aware block 读取、更新门控和客户端渲染之前，不应默认启用方块 section 物化；最终模型以 `design.md` 4.3/4.4 和 `docs/d4-section-holder-table.md` 为准。D4 已关闭，最终独立审计为 PASS WITH RISKS；H3 性能残余和 P3/P4 仍未完成，Sodium/Iris 已通过游戏内初步验收。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

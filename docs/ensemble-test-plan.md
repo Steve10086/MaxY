@@ -195,3 +195,6 @@ D4/P1-P2 已关闭并按当前范围纳入主线；最终独立审计为 PASS WI
 - L3/L4 手动步骤失败时最多重试一次，不要无限重启。
 - 不伪造 PASS：persisttest 标记不存在时输出 FAIL。
 - 提交问题时附 `run/logs/ensemble-test-report.txt` 和对应日志片段。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

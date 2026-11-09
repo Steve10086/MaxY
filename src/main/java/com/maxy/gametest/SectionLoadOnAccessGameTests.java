@@ -50,12 +50,12 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 @GameTestHolder(MaxYMod.MODID)
 @PrefixGameTestTemplate(false)
-public final class SectionReadThroughGameTests {
-    private SectionReadThroughGameTests() {
+public final class SectionLoadOnAccessGameTests {
+    private SectionLoadOnAccessGameTests() {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void sugarcaneReadsDormantSupport(GameTestHelper helper) {
+    public static void sugarcaneReadLoadsSupportSection(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -63,7 +63,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -126,7 +126,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void ladderAndButtonReadDormantSupport(GameTestHelper helper) {
+    public static void ladderAndButtonReadLoadsSupportSection(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -134,7 +134,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -220,7 +220,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)
-    public static void sandDoesNotFallThroughDormantSupport(GameTestHelper helper) {
+    public static void sandDoesNotFallThroughLoadOnAccessSupport(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -228,7 +228,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -289,7 +289,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void writeToDormantSectionMaterializes(GameTestHelper helper) {
+    public static void writeToUnloadedSectionMaterializes(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -297,7 +297,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -404,7 +404,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void dormantReadThroughSurvivesStoreReload(GameTestHelper helper) {
+    public static void loadOnAccessSurvivesStoreReload(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -412,7 +412,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -491,7 +491,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void blockEntityReadFromDormantSectionMaterializes(GameTestHelper helper) {
+    public static void blockEntityReadFromUnloadedSectionMaterializes(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -499,7 +499,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -567,7 +567,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 400)
-    public static void sugarcaneScheduledTickSurvivesDormantSupport(GameTestHelper helper) {
+    public static void sugarcaneScheduledTickSurvivesReloadedSupport(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -575,7 +575,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -651,7 +651,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void redstoneAndFluidReadDormantSupport(GameTestHelper helper) {
+    public static void redstoneAndFluidReadLoadsSupport(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -659,7 +659,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -729,7 +729,7 @@ public final class SectionReadThroughGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void heightmapMatchesDormantReadThrough(GameTestHelper helper) {
+    public static void heightmapMatchesLoadOnAccess(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -737,7 +737,7 @@ public final class SectionReadThroughGameTests {
             return;
         }
 
-        if (!readThroughEnabled()) {
+        if (!loadOnAccessEnabled()) {
             helper.succeed();
             return;
         }
@@ -897,7 +897,7 @@ public final class SectionReadThroughGameTests {
         return null;
     }
 
-    private static boolean readThroughEnabled() {
+    private static boolean loadOnAccessEnabled() {
         return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
     }
 

@@ -37,6 +37,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RedstoneLampBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.chunk.DataLayer;
@@ -530,6 +531,96 @@ public final class SectionPersistenceGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 500)
+    public static void scheduledBlockTickExecutesAcrossSectionLifecycle(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1850);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 18;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos lampPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 6,
+                SectionPos.sectionToBlockCoord(sectionY) + 6,
+                chunk.getPos().getMinBlockZ() + 6);
+        UUID viewId = UUID.randomUUID();
+        boolean forced = false;
+
+        try {
+            forced = level.setChunkForced(chunkPos.x, chunkPos.z, true);
+            helper.assertTrue(forced, "Expected the test chunk to be forced");
+            level.setBlock(
+                    lampPos,
+                    Blocks.REDSTONE_LAMP.defaultBlockState().setValue(RedstoneLampBlock.LIT, true),
+                    3);
+            level.scheduleTick(lampPos, Blocks.REDSTONE_LAMP, 20);
+
+            runtime.updateView(viewId, sectionPos, 0);
+            runtime.tick();
+            helper.assertTrue(runtime.isBlockTicking(sectionPos), "Expected the lamp section to block-tick");
+            helper.assertTrue(
+                    level.getBlockState(lampPos).getValue(RedstoneLampBlock.LIT),
+                    "Expected the lamp to start lit");
+
+            helper.runAfterDelay(60, () -> {
+                helper.assertFalse(
+                        level.getBlockState(lampPos).getValue(RedstoneLampBlock.LIT),
+                        "Expected the scheduled lamp tick to execute while the section is block-ticking");
+
+                level.setBlock(
+                        lampPos,
+                        Blocks.REDSTONE_LAMP.defaultBlockState().setValue(RedstoneLampBlock.LIT, true),
+                        3);
+                level.scheduleTick(lampPos, Blocks.REDSTONE_LAMP, 20);
+                level.setChunkForced(chunkPos.x, chunkPos.z, false);
+                runtime.removeView(viewId);
+                awaitNoTickets(runtime, sectionPos);
+                helper.assertFalse(
+                        runtime.isBlockTicking(sectionPos),
+                        "Expected the section to stop block-ticking while unloaded");
+
+                runtime.updateView(viewId, sectionPos, 0);
+                runtime.tick();
+                helper.runAfterDelay(60, () -> {
+                    try {
+                        helper.assertFalse(
+                                level.getBlockState(lampPos).getValue(RedstoneLampBlock.LIT),
+                                "Expected the restored scheduled tick to execute after section reload");
+                    } finally {
+                        level.setBlock(lampPos, Blocks.AIR.defaultBlockState(), 3);
+                        runtime.removeView(viewId);
+                        runtime.tick();
+                        runtime.getStore().delete(sectionPos);
+                        releaseTestChunk(level, chunkPos);
+                        level.setChunkForced(chunkPos.x, chunkPos.z, false);
+                    }
+
+                    helper.succeed();
+                });
+            });
+        } catch (RuntimeException exception) {
+            level.setBlock(lampPos, Blocks.AIR.defaultBlockState(), 3);
+            runtime.removeView(viewId);
+            runtime.tick();
+            runtime.getStore().delete(sectionPos);
+            releaseTestChunk(level, chunkPos);
+            if (forced) {
+                level.setChunkForced(chunkPos.x, chunkPos.z, false);
+            }
+            throw exception;
+        }
+    }
     @GameTest(template = "empty", timeoutTicks = 500)
     public static void sectionLightRoundTrip(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();

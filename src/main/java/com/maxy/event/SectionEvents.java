@@ -99,9 +99,12 @@ public final class SectionEvents {
 
         Entity entity = event.getEntity();
         long sectionPos = SectionPos.asLong(entity.blockPosition());
-        runtime.queueVisibility(
-                sectionPos,
-                runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
+        if (runtime.isActive(sectionPos)) {
+            runtime.queueVisibility(sectionPos, Visibility.TICKING);
+            runtime.queueEntityActivation(entity);
+        } else {
+            runtime.queueVisibility(sectionPos, Visibility.HIDDEN);
+        }
     }
 
     @SubscribeEvent
@@ -126,8 +129,11 @@ public final class SectionEvents {
 
         long sectionPos = event.getPackedNewPos();
         boolean active = runtime.isActive(sectionPos);
-        runtime.queueVisibility(sectionPos, active ? Visibility.TICKING : Visibility.HIDDEN);
-        if (!active) {
+        if (active) {
+            runtime.queueVisibility(sectionPos, Visibility.TICKING);
+            runtime.queueEntityActivation(entity);
+        } else {
+            runtime.queueVisibility(sectionPos, Visibility.HIDDEN);
             runtime.scheduleEntityExtraction(sectionPos);
         }
     }

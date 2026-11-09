@@ -114,3 +114,6 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 - Iris GitHub `1.21.1`：https://github.com/IrisShaders/Iris/tree/1.21.1
 - Iris 1.8.14-beta.1 commit：https://github.com/IrisShaders/Iris/commit/12ea3bf16b39c0a70ec31dc9de1483c77bd3ccc3
 - Sodium Extra：https://modrinth.com/mod/sodium-extra
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

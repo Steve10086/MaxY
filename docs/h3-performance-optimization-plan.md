@@ -1,4 +1,4 @@
-﻿# H3 Performance Optimization Plan
+# H3 Performance Optimization Plan
 
 Status: fixed single-task plan, 2026-11-08; updated with the completed `simulationDistance` prerequisite, final D4 performance run, and D4 closure note. H3 remains open because the H3b vertical tail is an accepted D4 residual but not an H3 validation result. This document defines one optimization task; it is not a general roadmap.
 
@@ -183,3 +183,6 @@ D4 closure (2026-11-08) does not imply H3 closure: D4 was accepted with the H3b 
 - Benchmark code must be disabled by default and must not alter production lifecycle semantics.
 - Existing H3a/H3b movement harness, raw tick sampling, and vanilla comparison setup are the evidence source.
 - No phase may use `sectionLifecycleEnabled=false` as a substitute for a true vanilla server.
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

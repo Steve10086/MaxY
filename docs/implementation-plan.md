@@ -171,3 +171,6 @@
 - 不在 P1 替换 `LevelChunk.sections` 的字段类型（Java 不允许改字段类型；稀疏化落在访问接口和遍历点）。
 - 不在 P1 改网络协议；P1 的客户端工具只观察，不改变收发语义。
 - 不在 P1 改实体管理器的 key；P2 再按 `design.md` 第 6 节改造。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

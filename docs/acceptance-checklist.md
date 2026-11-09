@@ -184,3 +184,6 @@ MaxY selftest: X passed, 0 failed
 - `/save-all` 是原版权限等级 4 命令，验收流程不使用；持久化和手动保存分别使用 `/maxy persisttest` 与 `/maxy save`（权限 2）。
 
 以上边界即使出现现象，也不影响当前覆盖层 demo 验收；design 12 完整验收仍需后续 lifecycle 工作、P3/P4 和逐条映射。H3 性能与 Sodium/Iris 初步验收证据已补齐，但 H3b vertical 尾延迟仍作为残余跟踪。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

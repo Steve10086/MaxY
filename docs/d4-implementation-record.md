@@ -175,7 +175,7 @@ Reasons:
   missing rows, changed-set tracking, pending unload eligibility/budget,
   wake-up behavior, and immutable debug snapshots.
 
-`src/test/java/com/maxy/section/SectionMapEnsureSectionTest.java`
+`src/test/java/com/maxy/section/SectionMapLevelRowTest.java`
 
 - Rewritten to verify sparse source-row creation/update semantics through
   `getOrCreate`/`setLevel` and pending recycling.
@@ -279,7 +279,7 @@ FullSectionStatusTest            5
 SectionDistanceManagerTest      30
 SectionHolderTest               10
 SectionLevelTest                 7
-SectionMapEnsureSectionTest      7
+SectionMapLevelRowTest             4
 SectionMapTest                  12
 SectionPosKeyTest                7
 SectionResultTest                8
@@ -699,3 +699,29 @@ holder/ticket/materialization).
 - Latest H3b movement run: view18 static p50 9.320 / p95 15.567 / p99 21.590ms; view18 horizontal p50 22.878 / p95 53.720 / p99 64.379ms; view18 vertical p50 36.225 / p95 88.083 / p99 146.002ms. This is accepted for D4 closure.
 - Known residuals outside the D4 functional closure: H3b vertical remains above true vanilla at the tail; H3 itself is not closed; P3/P4 remain frozen/deferred.
 - Documentation alignment for non-authoritative docs was completed before the mainline commit.
+
+## 15. P1/P2 Test Cleanup And Behavior Evidence (2026-11-09)
+
+Test cleanup:
+
+- Unit tests: `115 -> 111`. Removed duplicate `SectionMapEnsureSectionTest` methods already covered by `SectionMapTest`, renamed the remaining class to `SectionMapLevelRowTest`, removed the duplicate typed 26-neighbor propagation case, and removed the duplicate holder boundary mapping already covered by `SectionLevelTest`. Added a propagated-source shrink regression (`removingAPropagatedSourceClearsItsPropagatedLevels`).
+- GameTests: `70 -> 74`. Added actual random-tick block effects, actual scheduled-tick execution in BLOCK_TICKING and after unload/reload, block-entity tick/inventory persistence, and entity tick/extract/restore tests. Renamed the stale `SectionReadThroughGameTests` class to `SectionLoadOnAccessGameTests`; its methods now describe load-on-access rather than forbidden read-through. Extended the layered-view test with the `SD == VD` case.
+- Current verification: 111/111 unit tests, 74/74 GameTests.
+
+Why the first behavior tests failed:
+
+- It was not access denial. The GameTest server has no players and no forced chunks; after `emptyTime >= 300`, vanilla `ServerLevel` skips its entity and block-entity tick sections. The behavior tests must force their test chunk while measuring real ticking.
+- The first entity attempt also used a no-AI zombie and asserted position movement; the entity was ticking (`tickCount=20`) but the no-AI movement was not a valid tick probe. The retained test uses a forced chunk and an ItemEntity, and verifies tick movement plus extraction/restoration.
+- End-to-end command evidence (2026-11-09):
+  - `/maxy selftest`: `MaxY selftest: 26 passed, 0 failed`.
+  - `/maxy persisttest setup` then `check`: setup complete and `MaxY persisttest: PASS`.
+  - `/maxy loadtest 500`: `MaxY loadtest: PASS`.
+  - The command runner uses `scripts/client-command.ps1` and waits 40 ticks after the result before stopping, so persistence setup is flushed before the world restart.
+- Remaining P1/P2 evidence gap: 1024 vs 2048 cost comparison is still a P5 item; Sodium/Iris compatibility is intentionally outside this pass.
+
+Production integration exposed by the new evidence:
+
+- `ServerLevelMixin` now makes `isPositionTickingWithEntitiesLoaded` and `shouldTickBlocksAt` follow MaxY block-ticking columns; `LevelMixin` gates block-entity ticker execution by `SectionRuntime.isBlockTicking`. This keeps the vanilla block-tick/block-entity paths from bypassing section status.
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

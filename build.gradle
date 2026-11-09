@@ -57,7 +57,17 @@ neoForge {
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
 
-            if (project.hasProperty('maxyQuickPlayWorld')) {
+            if (project.hasProperty('maxyCommandWorld')) {
+                programArguments.addAll '--quickPlaySingleplayer', project.property('maxyCommandWorld').toString()
+                systemProperty 'maxy.commandRunner', 'true'
+                systemProperty 'maxy.command', project.property('maxyCommand').toString()
+                systemProperty 'maxy.command.success',
+                        project.findProperty('maxyCommandSuccess')?.toString() ?: ''
+                systemProperty 'maxy.command.failure',
+                        project.findProperty('maxyCommandFailure')?.toString() ?: ''
+                systemProperty 'maxy.command.timeoutTicks',
+                        project.findProperty('maxyCommandTimeoutTicks')?.toString() ?: '2400'
+            } else if (project.hasProperty('maxyQuickPlayWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyQuickPlayWorld').toString()
                 systemProperty 'maxy.autotest', 'true'
             }

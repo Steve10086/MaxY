@@ -317,3 +317,6 @@ Files changed in this pass:
 | `docs/d4-docs-alignment-record.md` | This final alignment section. |
 
 This pass did not edit `docs/design.md` or `docs/readme.txt`; no code, tests, or build files were modified by this documentation pass. The aligned state is the content committed to mainline after this pass.
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

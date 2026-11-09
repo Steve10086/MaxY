@@ -139,3 +139,6 @@ long[i] = short[4i] | short[4i+1] << 16 | short[4i+2] << 32 | short[4i+3] << 48
 - 旧世界迁移和整列 region 文件兼容。
 
 本层已能序列化 tick/light/entity 数据，运行时也接入了 `SectionStore`；但“存得下/读得回”不等于“生命周期语义完成”。实体提取/恢复仍沿用现有 `SectionEntityBridge` 路径，tick/light 仍主要依赖 column 调度器。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

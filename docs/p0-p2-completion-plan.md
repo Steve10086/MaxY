@@ -143,3 +143,6 @@
 - L5 `maxPerColumn < sectionsCount`，`guardHits` 可 >0。
 
 以上门槛只证明覆盖层 demo 与 D4 关闭状态，不等于 design 12 或 P4 完成。D4 最终独立审计为 PASS WITH RISKS；性能证据已由 H3a/H3b view18 补齐，Sodium/Iris 已通过游戏内初步验收；后续 lifecycle 工作、P3/P4 和 design 4.3/4.4/7.1/9/10.2 的逐条映射仍需继续。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.

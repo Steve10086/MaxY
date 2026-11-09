@@ -162,7 +162,7 @@ D4/P1-P2 采用稀疏 source-row 结构，避免为纯传播位置分配 holder�
 
 该结构保留了 `SectionMap`/`SectionHolder`/`SectionDistanceManager` 的权威边界，但以 source-only holder 降低空闲内存和扫描成本；D4 失败的全 holder-ring 候选已归档，不再作为发布路径。
 
-**当前实现状态（P1/P2 门禁）**：L-A 核心已落地；`ColumnStore`/`SectionStore` 存储证据由现有存储测试覆盖；D3 同步已归档。当前证据：115/115 单元测试、70/70 GameTest；客户端 autotest `PASS_WITH_WARNINGS`，严格 freecam 断言通过，`viewDistance=3` idle `p50≈2.78–2.86ms / p95≈4.15–4.82ms / p99≈4.95–5.72ms`，rested `holders=343`。P1/P2 仍需客户端 light 的 Sodium/Iris 外部运行时验证和最终门禁证据。P3 仍冻结，P1/P2 门禁通过前不得声明设计级 section 生命周期完成。
+**当前实现状态（P1/P2 门禁）**：P1/P2 门禁已通过并关闭（2026-11-09）。L-A 核心、`ColumnStore`/`SectionStore` 存储、稀疏 source-row holder、view/simulation 分层、tick/entity/BE/light 生命周期证据均已落地。当前证据：111/111 单元测试、74/74 GameTest；客户端 autotest `PASS_WITH_WARNINGS`，严格 freecam 断言通过；`/maxy selftest` 26 passed / 0 failed，`persisttest setup → restart → check` PASS，`loadtest 500` PASS；H3a/H3b view18 性能证据已记录。Sodium/Iris 仅按游戏内人工测试验收，不纳入自动门禁；P4 standalone 仍不声明完成。P3 已解除 P1/P2 门禁冻结，但尚未开始实现。
 
 ### 4.5 View distance 与 simulation distance 分层
 
@@ -459,7 +459,7 @@ key：`SectionPos`
 - 3D 生成管线工作量大，尤其是 noise/surface/carver/feature 的 section 化。
 - 原版和 mod 对 `LevelChunk` 的整列假设很多，兼容 facade 需要严格测试。
 - `getSections()` 返回 dense 占位数组，与未加载 section 的真实数据不同；依赖整列真实数据的 mod 需要显式兼容适配，不能假设无成本。
-- section 生命周期模型已按 4.3/4.4 选定严格原版结构并采用稀疏 source-row 实现；P1/P2 仍需 Sodium/Iris 运行时和最终门禁证据，不能因此声称设计级生命周期完成。
+- section 生命周期模型已按 4.3/4.4 选定严格原版结构并采用稀疏 source-row 实现；P1/P2 门禁已关闭。Sodium/Iris 仅按游戏内人工测试验收，P3/P4 仍未完成，不能因此声称完整设计级生命周期完成。
 - Sodium/Iris 客户端渲染与 section-absent 渲染不兼容；P4 必须包含兼容模式/双模式/桥接或 fork 的成本，原估算偏低。
 - 结构跨 section、feature 跨 section 的确定性需要重点验证。
 - 光照、heightmap、实体跨 section 是 bug 高发区。

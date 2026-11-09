@@ -523,6 +523,11 @@ public final class MaxYGameTests {
             helper.assertTrue(runtime.isActive(edgePos), "Simulation radius above view must activate the whole view");
             helper.assertTrue(runtime.isBlockTicking(edgePos), "Expected the whole view to be block-ticking");
             helper.assertTrue(runtime.isSectionLoaded(edgePos), "Expected the whole view to remain loaded");
+
+            runtime.updateView(viewId, centerPos, 3, 3);
+            runtime.tick();
+            helper.assertTrue(runtime.isActive(edgePos), "Equal simulation and view radii must activate the whole view");
+            helper.assertTrue(runtime.isBlockTicking(edgePos), "Equal simulation and view radii must block-tick the whole view");
         } finally {
             runtime.removeView(viewId);
             runtime.tick();

@@ -79,3 +79,6 @@
 - `acceptance-checklist.md` 必须注明验证的是“当前覆盖层 demo”还是 `design.md` 完整验收。
 - `ensemble-test-plan.md` 必须与当前代码字段一致，不得引用已删除的旧整列兼容字段。
 - 任何“已完成”声明必须能映射到具体设计项和测试证据；不再以单独 status 文档作为前提。
+## P1/P2 Closure (2026-11-09)
+
+P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.
