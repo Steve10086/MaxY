@@ -1,14 +1,9 @@
 package com.maxy.section.store;
 
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.BiConsumer;
 
 import javax.annotation.Nullable;
@@ -16,10 +11,18 @@ import javax.annotation.Nullable;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionStatus;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+
 public final class SectionStore {
-    private final LinkedHashMap<Long, SectionData> sections = new LinkedHashMap<>();
-    private final Map<Long, LinkedHashSet<Long>> byChunk = new LinkedHashMap<>();
-    private final Set<Long> missingSections = new HashSet<>();
+    private final Long2ObjectLinkedOpenHashMap<SectionData> sections = new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<LongLinkedOpenHashSet> byChunk = new Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet missingSections = new LongOpenHashSet();
     private SectionStorage storage;
     private long storageLoadCount;
 
@@ -76,6 +79,7 @@ public final class SectionStore {
         }
 
         SectionData result = loaded.get();
+        result.setPersisted(true);
         this.missingSections.remove(pos);
         this.sections.put(pos, result);
         this.index(pos);
@@ -98,6 +102,7 @@ public final class SectionStore {
         }
 
         this.missingSections.remove(pos);
+        data.setPersisted(true);
         data.clearDirty();
         return true;
     }
@@ -108,7 +113,7 @@ public final class SectionStore {
         }
 
         int saved = 0;
-        for (SectionData data : List.copyOf(this.sections.values())) {
+        for (SectionData data : new ArrayList<>(this.sections.values())) {
             if (data.isDirty() && this.save(data.getPos())) {
                 saved++;
             }
@@ -123,8 +128,11 @@ public final class SectionStore {
     }
 
     public boolean delete(long pos) {
+        SectionData data = this.sections.get(pos);
         SectionStorage currentStorage = this.storage;
-        if (currentStorage != null && !currentStorage.delete(pos)) {
+        if (currentStorage != null
+                && (data == null || data.isPersisted())
+                && !currentStorage.delete(pos)) {
             return false;
         }
 
@@ -161,18 +169,20 @@ public final class SectionStore {
 
     public void forEach(BiConsumer<Long, SectionData> consumer) {
         Objects.requireNonNull(consumer, "consumer");
-        this.sections.forEach(consumer);
+        for (Long2ObjectMap.Entry<SectionData> entry : this.sections.long2ObjectEntrySet()) {
+            consumer.accept(entry.getLongKey(), entry.getValue());
+        }
     }
 
     public List<SectionData> getByChunk(long chunkKey) {
-        Set<Long> positions = this.byChunk.get(chunkKey);
+        LongSet positions = this.byChunk.get(chunkKey);
         if (positions == null || positions.isEmpty()) {
             return List.of();
         }
 
         List<SectionData> result = new ArrayList<>(positions.size());
-        for (long pos : positions) {
-            SectionData data = this.sections.get(pos);
+        for (LongIterator iterator = positions.iterator(); iterator.hasNext();) {
+            SectionData data = this.sections.get(iterator.nextLong());
             if (data != null) {
                 result.add(data);
             }
@@ -225,12 +235,12 @@ public final class SectionStore {
     }
 
     private void index(long pos) {
-        this.byChunk.computeIfAbsent(SectionPosKey.chunkKey(pos), key -> new LinkedHashSet<>()).add(pos);
+        this.byChunk.computeIfAbsent(SectionPosKey.chunkKey(pos), key -> new LongLinkedOpenHashSet()).add(pos);
     }
 
     private void unindex(long pos) {
         long chunkKey = SectionPosKey.chunkKey(pos);
-        Set<Long> positions = this.byChunk.get(chunkKey);
+        LongSet positions = this.byChunk.get(chunkKey);
         if (positions == null) {
             return;
         }

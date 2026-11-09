@@ -13,6 +13,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -28,20 +29,22 @@ import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
 import com.maxy.section.store.SectionStore;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -51,12 +54,15 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.entity.Visibility;
+import net.minecraft.world.level.lighting.LayerLightEventListener;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.LevelResource;
 
 public final class SectionRuntime {
-    private static final Map<ResourceKey<Level>, SectionRuntime> RUNTIMES = new HashMap<>();
+    private static final Reference2ObjectOpenHashMap<ServerLevel, SectionRuntime> RUNTIMES =
+            new Reference2ObjectOpenHashMap<>();
     private static final int VIEW_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
+    private static final int PLAYER_VIEW_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.FULL);
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
     private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
@@ -68,18 +74,25 @@ public final class SectionRuntime {
     private SectionMap sectionMap;
     private final SectionStore store;
     private final Map<UUID, SectionTrackingView> views;
+    private final Map<UUID, SectionTrackingView> simulationViews;
+    private final Map<UUID, SectionTrackingView> blockSimulationViews;
+    private final Map<UUID, Integer> viewLevels;
     private final Map<Long, UUID> forcedViewIds;
     private final Map<Long, Set<UUID>> playerViewsBySection;
+    private final Map<Long, Set<UUID>> simulationViewsBySection;
+    private final Map<Long, Set<UUID>> blockSimulationViewsBySection;
     private final Map<Long, Set<UUID>> forcedViewsBySection;
-    private final Map<Long, ColumnStore> columns;
+    private final Long2ObjectOpenHashMap<ColumnStore> columns;
     private final Map<Long, Integer> activeCounts;
-    private final Map<Long, LinkedHashSet<Long>> activeByChunk;
-    private final Map<Long, LinkedHashSet<Long>> blockTickingByChunk;
-    private final Set<Long> pendingUnloadPositions;
+    private final Long2ObjectOpenHashMap<LinkedHashSet<Long>> activeByChunk;
+    private final Long2ObjectOpenHashMap<LinkedHashSet<Long>> blockTickingByChunk;
     private final Set<Long> chunksNeedingReextraction;
     private final Set<Long> chunksNeedingEntityExtraction;
     private final LinkedHashSet<Long> pendingSkyLightChunks;
     private final Map<Long, Visibility> pendingVisibilityChanges;
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> pendingNetworkSections;
+    private final LongSet pendingNetworkFullChunks;
+    private final LongSet accessTouchedThisTick = new LongOpenHashSet();
     private final ThreadLocal<int[]> randomTickSectionYs = ThreadLocal.withInitial(() -> new int[0]);
     private long tickCount;
     private long sectionTickOrder;
@@ -87,25 +100,51 @@ public final class SectionRuntime {
     private long randomTickCalls;
     private long randomTickSections;
 
+    public enum SectionAccessStatus {
+        READY,
+        STRICT_VIEW_REJECTED,
+        NO_COLUMN,
+        MATERIALIZE_FAILED
+    }
+
+    public record SectionAccessResult(
+            SectionAccessStatus status,
+            @Nullable SectionHolder holder,
+            @Nullable SectionData data,
+            @Nullable LevelChunkSection section) {
+        public boolean isReady() {
+            return this.status == SectionAccessStatus.READY;
+        }
+    }
+
+    private record SectionSaveResult(int saved, LongSet failed) {
+    }
+
     private SectionRuntime(ServerLevel level) {
         this.level = level;
         this.lightLifecycle = new VanillaSectionLightAdapter(level);
-        this.distanceManager = new SectionDistanceManager();
         this.sectionMap = new SectionMap();
+        this.distanceManager = new SectionDistanceManager(this.sectionMap);
         this.store = new SectionStore(createStorage(level));
         this.views = new HashMap<>();
+        this.simulationViews = new HashMap<>();
+        this.blockSimulationViews = new HashMap<>();
+        this.viewLevels = new HashMap<>();
         this.forcedViewIds = new HashMap<>();
         this.playerViewsBySection = new HashMap<>();
+        this.simulationViewsBySection = new HashMap<>();
+        this.blockSimulationViewsBySection = new HashMap<>();
         this.forcedViewsBySection = new HashMap<>();
-        this.columns = new HashMap<>();
+        this.columns = new Long2ObjectOpenHashMap<>();
         this.activeCounts = new HashMap<>();
-        this.activeByChunk = new HashMap<>();
-        this.blockTickingByChunk = new HashMap<>();
-        this.pendingUnloadPositions = new HashSet<>();
+        this.activeByChunk = new Long2ObjectOpenHashMap<>();
+        this.blockTickingByChunk = new Long2ObjectOpenHashMap<>();
         this.chunksNeedingReextraction = new HashSet<>();
         this.chunksNeedingEntityExtraction = new HashSet<>();
         this.pendingSkyLightChunks = new LinkedHashSet<>();
         this.pendingVisibilityChanges = new HashMap<>();
+        this.pendingNetworkSections = new Long2ObjectOpenHashMap<>();
+        this.pendingNetworkFullChunks = new LongOpenHashSet();
     }
 
     @Nullable
@@ -136,7 +175,7 @@ public final class SectionRuntime {
     }
 
     public static SectionRuntime get(ServerLevel level) {
-        return RUNTIMES.get(level.dimension());
+        return RUNTIMES.get(level);
     }
 
     public static Collection<SectionRuntime> all() {
@@ -155,11 +194,11 @@ public final class SectionRuntime {
     }
 
     public static void onLevelLoad(ServerLevel level) {
-        RUNTIMES.computeIfAbsent(level.dimension(), key -> new SectionRuntime(level));
+        RUNTIMES.computeIfAbsent(level, key -> new SectionRuntime(level));
     }
 
     public static void onLevelUnload(ServerLevel level) {
-        SectionRuntime runtime = RUNTIMES.remove(level.dimension());
+        SectionRuntime runtime = RUNTIMES.remove(level);
         if (runtime != null) {
             runtime.close();
         }
@@ -209,29 +248,96 @@ public final class SectionRuntime {
     }
 
     public SectionHolder ensureSection(long pos, FullSectionStatus status) {
-        SectionHolder holder = this.sectionMap.ensureSection(pos, status);
-        this.distanceManager.addTicket(
+        return this.ensureSectionAccess(pos, status).holder();
+    }
+
+    public SectionAccessResult ensureSectionAccess(long pos, FullSectionStatus status) {
+        Objects.requireNonNull(status, "status");
+        if (status == FullSectionStatus.INACCESSIBLE) {
+            throw new IllegalArgumentException("ensureSection only supports loadable statuses");
+        }
+
+        SectionHolder existing = this.sectionMap.getSection(pos);
+        if (!this.level.players().isEmpty() && !this.isWithinAnyView(pos) && !this.isForcedChunk(pos)) {
+            return new SectionAccessResult(SectionAccessStatus.STRICT_VIEW_REJECTED, existing, null, null);
+        }
+
+        boolean addedAccess = this.distanceManager.addTicket(
                 SectionTicketType.ACCESS,
                 pos,
                 SectionLevel.byStatus(FullSectionStatus.FULL),
                 pos);
-
-        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
-        if (column == null || SECTION_MATERIALIZE_GUARD.get().contains(pos)) {
-            return holder;
+        this.accessTouchedThisTick.add(pos);
+        if (addedAccess && (existing == null
+                || existing.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL)) {
+            this.distanceManager.runAllUpdates();
         }
 
-        if (this.isSectionMaterialized(pos, column)) {
-            return holder;
+        SectionHolder holder = this.sectionMap.getSection(pos);
+        if (holder == null) {
+            return new SectionAccessResult(SectionAccessStatus.MATERIALIZE_FAILED, null, null, null);
+        }
+
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column == null) {
+            return new SectionAccessResult(SectionAccessStatus.NO_COLUMN, holder, null, null);
+        }
+
+        if (!holder.isDataLevel() || SECTION_MATERIALIZE_GUARD.get().contains(pos)) {
+            return new SectionAccessResult(SectionAccessStatus.MATERIALIZE_FAILED, holder, null, null);
         }
 
         this.materializeSection(pos);
-        return holder;
+        SectionData data = this.store.get(pos);
+        LevelChunkSection section = data != null
+                && data.getAccess() instanceof VanillaSectionAccess access
+                ? access.getSection()
+                : null;
+        if (section == null || !this.isSectionMaterialized(pos, column)) {
+            return new SectionAccessResult(SectionAccessStatus.MATERIALIZE_FAILED, holder, data, null);
+        }
+
+        return new SectionAccessResult(SectionAccessStatus.READY, holder, data, section);
+    }
+
+    public void touchSectionAccess(long pos) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
+        if (this.accessTouchedThisTick.contains(pos)) {
+            return;
+        }
+
+        if (this.isWithinAnyView(pos)) {
+            return;
+        }
+
+        if (!this.level.players().isEmpty() && !this.isForcedChunk(pos)) {
+            return;
+        }
+
+        if (!this.isSectionLoaded(pos)
+                && !this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)) {
+            return;
+        }
+
+        this.accessTouchedThisTick.add(pos);
+        SectionHolder holder = this.sectionMap.getSection(pos);
+        boolean addedAccess = this.distanceManager.addTicket(
+                SectionTicketType.ACCESS,
+                pos,
+                SectionLevel.byStatus(FullSectionStatus.FULL),
+                pos);
+        if (addedAccess && (holder == null
+                || holder.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL)) {
+            this.distanceManager.runAllUpdates();
+        }
     }
 
     public boolean isSectionLoaded(long pos) {
         SectionHolder holder = this.sectionMap.getSection(pos);
-        if (holder == null || !holder.getFullStatus().isLoaded()) {
+        if (holder == null || !holder.isDataLevel()) {
             return false;
         }
 
@@ -274,13 +380,7 @@ public final class SectionRuntime {
     }
 
     public boolean hasSectionHolder(long pos) {
-        for (SectionHolder holder : this.sectionMap.getAllSections()) {
-            if (holder.getPos() == pos) {
-                return true;
-            }
-        }
-
-        return false;
+        return this.sectionMap.getSection(pos) != null;
     }
 
     public void updateView(ServerPlayer player, long centerSectionPos) {
@@ -289,8 +389,13 @@ public final class SectionRuntime {
         }
 
         int serverViewDistance = this.level.getServer().getPlayerList().getViewDistance();
-        int horizontalRadius = Mth.clamp(player.requestedViewDistance(), 2, Math.max(2, serverViewDistance));
-        this.updateView(player.getUUID(), centerSectionPos, horizontalRadius);
+        int viewRadius = Mth.clamp(player.requestedViewDistance(), 2, Math.max(2, serverViewDistance));
+        int simulationRadius = this.level.getServer().getPlayerList().getSimulationDistance();
+        this.updateView(
+                player.getUUID(),
+                centerSectionPos,
+                viewRadius,
+                simulationRadius);
     }
 
     public void updateView(UUID viewId, long centerSectionPos) {
@@ -305,8 +410,19 @@ public final class SectionRuntime {
     }
 
     public void updateView(UUID viewId, long centerSectionPos, int horizontalRadius) {
+        int radius = Math.max(0, horizontalRadius);
+        this.updateView(viewId, centerSectionPos, radius, radius);
+    }
+
+    public void updateView(UUID viewId, long centerSectionPos, int viewRadius, int simulationRadius) {
         int sectionsCount = this.level.getSectionsCount();
-        int verticalRadius = Math.min(Math.max(0, horizontalRadius), maxVerticalRadius(sectionsCount));
+        int maxVerticalRadius = maxVerticalRadius(sectionsCount);
+        int viewRadiusXZ = Math.max(0, viewRadius);
+        int viewRadiusY = Math.min(viewRadiusXZ, maxVerticalRadius);
+        int simulationRadiusXZ = Math.min(Math.max(0, simulationRadius), viewRadiusXZ);
+        int simulationRadiusY = Math.min(Math.max(0, simulationRadius), viewRadiusY);
+        int blockRadiusXZ = Math.min(Math.max(0, simulationRadius) + 1, viewRadiusXZ);
+        int blockRadiusY = Math.min(Math.max(0, simulationRadius) + 1, viewRadiusY);
 
         int minSection = this.level.getMinSection();
         int maxSection = this.level.getMaxSection();
@@ -316,10 +432,19 @@ public final class SectionRuntime {
                 sectionY,
                 SectionPosKey.z(centerSectionPos));
 
+        this.viewLevels.put(viewId, PLAYER_VIEW_TICKET_LEVEL);
         this.updateView(viewId, SectionTrackingView.of(
                 clampedCenter,
-                Math.max(0, horizontalRadius),
-                verticalRadius));
+                viewRadiusXZ,
+                viewRadiusY));
+        this.updateSimulationView(viewId, SectionTrackingView.of(
+                clampedCenter,
+                simulationRadiusXZ,
+                simulationRadiusY));
+        this.updateBlockSimulationView(viewId, SectionTrackingView.of(
+                clampedCenter,
+                blockRadiusXZ,
+                blockRadiusY));
     }
 
     public static int maxVerticalRadius(int sectionsCount) {
@@ -337,6 +462,32 @@ public final class SectionRuntime {
                 pos -> this.addPlayerView(pos, viewId),
                 pos -> this.removePlayerView(pos, viewId));
         this.views.put(viewId, newView);
+    }
+
+    private void updateSimulationView(UUID viewId, SectionTrackingView newView) {
+        SectionTrackingView oldView = this.simulationViews.get(viewId);
+        if (newView.equals(oldView)) {
+            return;
+        }
+
+        newView.difference(
+                oldView,
+                pos -> this.addSimulationView(pos, viewId),
+                pos -> this.removeSimulationView(pos, viewId));
+        this.simulationViews.put(viewId, newView);
+    }
+
+    private void updateBlockSimulationView(UUID viewId, SectionTrackingView newView) {
+        SectionTrackingView oldView = this.blockSimulationViews.get(viewId);
+        if (newView.equals(oldView)) {
+            return;
+        }
+
+        newView.difference(
+                oldView,
+                pos -> this.addBlockSimulationView(pos, viewId),
+                pos -> this.removeBlockSimulationView(pos, viewId));
+        this.blockSimulationViews.put(viewId, newView);
     }
 
     private void updateForcedView(UUID viewId, SectionTrackingView newView) {
@@ -363,6 +514,8 @@ public final class SectionRuntime {
             this.removeForcedView(pos, viewId);
         }, pos -> {
         });
+        this.removeSimulationViews(viewId);
+        this.viewLevels.remove(viewId);
     }
 
     private void addPlayerView(long pos, UUID viewId) {
@@ -372,7 +525,10 @@ public final class SectionRuntime {
 
         Set<UUID> viewIds = this.playerViewsBySection.computeIfAbsent(pos, ignored -> new HashSet<>());
         if (viewIds.add(viewId) && viewIds.size() == 1) {
-            this.addViewTicket(SectionTicketType.PLAYER, pos);
+            this.addViewTicket(
+                    SectionTicketType.PLAYER,
+                    pos,
+                    this.viewLevels.getOrDefault(viewId, VIEW_TICKET_LEVEL));
         }
     }
 
@@ -384,7 +540,73 @@ public final class SectionRuntime {
 
         if (viewIds.isEmpty()) {
             this.playerViewsBySection.remove(pos);
-            this.removeViewTicket(SectionTicketType.PLAYER, pos);
+            this.removeViewTicket(
+                    SectionTicketType.PLAYER,
+                    pos,
+                    this.viewLevels.getOrDefault(viewId, VIEW_TICKET_LEVEL));
+        }
+    }
+
+    private void addSimulationView(long pos, UUID viewId) {
+        if (!this.isSectionYInRange(pos)) {
+            return;
+        }
+
+        Set<UUID> viewIds = this.simulationViewsBySection.computeIfAbsent(pos, ignored -> new HashSet<>());
+        if (viewIds.add(viewId) && viewIds.size() == 1) {
+            this.addViewTicket(SectionTicketType.SIMULATION, pos, VIEW_TICKET_LEVEL);
+        }
+    }
+
+    private void removeSimulationView(long pos, UUID viewId) {
+        Set<UUID> viewIds = this.simulationViewsBySection.get(pos);
+        if (viewIds == null || !viewIds.remove(viewId)) {
+            return;
+        }
+
+        if (viewIds.isEmpty()) {
+            this.simulationViewsBySection.remove(pos);
+            this.removeViewTicket(SectionTicketType.SIMULATION, pos, VIEW_TICKET_LEVEL);
+        }
+    }
+
+    private void addBlockSimulationView(long pos, UUID viewId) {
+        if (!this.isSectionYInRange(pos)) {
+            return;
+        }
+
+        Set<UUID> viewIds = this.blockSimulationViewsBySection.computeIfAbsent(pos, ignored -> new HashSet<>());
+        if (viewIds.add(viewId) && viewIds.size() == 1) {
+            this.addViewTicket(SectionTicketType.BLOCK_SIMULATION, pos, SectionLevel.BLOCK_TICKING_LEVEL);
+        }
+    }
+
+    private void removeBlockSimulationView(long pos, UUID viewId) {
+        Set<UUID> viewIds = this.blockSimulationViewsBySection.get(pos);
+        if (viewIds == null || !viewIds.remove(viewId)) {
+            return;
+        }
+
+        if (viewIds.isEmpty()) {
+            this.blockSimulationViewsBySection.remove(pos);
+            this.removeViewTicket(
+                    SectionTicketType.BLOCK_SIMULATION,
+                    pos,
+                    SectionLevel.BLOCK_TICKING_LEVEL);
+        }
+    }
+
+    private void removeSimulationViews(UUID viewId) {
+        SectionTrackingView simulationView = this.simulationViews.remove(viewId);
+        if (simulationView != null) {
+            simulationView.difference(null, pos -> this.removeSimulationView(pos, viewId), pos -> {
+            });
+        }
+
+        SectionTrackingView blockView = this.blockSimulationViews.remove(viewId);
+        if (blockView != null) {
+            blockView.difference(null, pos -> this.removeBlockSimulationView(pos, viewId), pos -> {
+            });
         }
     }
 
@@ -395,13 +617,32 @@ public final class SectionRuntime {
 
         Set<UUID> viewIds = this.forcedViewsBySection.computeIfAbsent(pos, ignored -> new HashSet<>());
         if (viewIds.add(viewId) && viewIds.size() == 1) {
-            this.addViewTicket(SectionTicketType.FORCED, pos);
+            this.addViewTicket(SectionTicketType.FORCED, pos, VIEW_TICKET_LEVEL);
         }
     }
 
     private boolean isSectionYInRange(long pos) {
         int sectionY = SectionPosKey.y(pos);
         return sectionY >= this.level.getMinSection() && sectionY < this.level.getMaxSection();
+    }
+
+    private boolean isWithinAnyView(long pos) {
+        return this.playerViewsBySection.containsKey(pos)
+                || this.simulationViewsBySection.containsKey(pos)
+                || this.blockSimulationViewsBySection.containsKey(pos)
+                || this.forcedViewsBySection.containsKey(pos);
+    }
+
+    private boolean isForcedChunk(long pos) {
+        return this.level.getForcedChunks().contains(
+                ChunkPos.asLong(SectionPosKey.x(pos), SectionPosKey.z(pos)));
+    }
+
+    public void markSectionDirty(long pos) {
+        SectionData data = this.store.get(pos);
+        if (data != null) {
+            data.markDirty();
+        }
     }
 
     private void removeForcedView(long pos, UUID viewId) {
@@ -412,16 +653,16 @@ public final class SectionRuntime {
 
         if (viewIds.isEmpty()) {
             this.forcedViewsBySection.remove(pos);
-            this.removeViewTicket(SectionTicketType.FORCED, pos);
+            this.removeViewTicket(SectionTicketType.FORCED, pos, VIEW_TICKET_LEVEL);
         }
     }
 
-    private void addViewTicket(SectionTicketType<UUID> type, long pos) {
-        this.distanceManager.addTicket(type, pos, VIEW_TICKET_LEVEL, viewTicketKey(type, pos));
+    private void addViewTicket(SectionTicketType<UUID> type, long pos, int level) {
+        this.distanceManager.addTicket(type, pos, level, viewTicketKey(type, pos));
     }
 
-    private void removeViewTicket(SectionTicketType<UUID> type, long pos) {
-        this.distanceManager.removeTicket(type, pos, VIEW_TICKET_LEVEL, viewTicketKey(type, pos));
+    private void removeViewTicket(SectionTicketType<UUID> type, long pos, int level) {
+        this.distanceManager.removeTicket(type, pos, level, viewTicketKey(type, pos));
     }
 
     private static UUID viewTicketKey(SectionTicketType<?> type, long pos) {
@@ -444,15 +685,18 @@ public final class SectionRuntime {
             this.updateView(player, SectionPos.asLong(player.blockPosition()));
         }
 
-        Set<Long> changedTicketLevels = this.distanceManager.runAllUpdates();
-        this.ensureSourceHolders();
-        this.syncChangedHolderTicketLevels(changedTicketLevels);
+        this.distanceManager.purgeExpiredTickets(this.tickCount);
+        this.distanceManager.runAllUpdates();
         this.reextractPendingChunks(startNanos, budgetNanos);
         this.extractPendingChunkEntities(System.nanoTime(), budgetNanos);
-        this.applyHolderStates();
-        this.scheduleUnloads();
 
-        this.sectionMap.promote();
+        Set<Long> changed = this.sectionMap.drainChanged();
+        if (!changed.isEmpty()) {
+            for (long pos : changed) {
+                this.applyChangedLevel(pos);
+            }
+            this.scheduleUnloads(changed);
+        }
 
         int batchSize = budgetMs;
         int processed;
@@ -464,46 +708,95 @@ public final class SectionRuntime {
 
         this.lightLifecycle.tick(budgetMs);
         this.flushPendingSkyLight();
-        this.distanceManager.purgeExpiredTickets(this.tickCount);
+        this.accessTouchedThisTick.clear();
         this.tickCount++;
-        this.rebuildActiveCaches();
         this.flushPendingVisibilityChanges();
+        this.flushSectionNetwork();
         this.lastTickNanos = System.nanoTime() - startNanos;
     }
 
-    private void ensureSourceHolders() {
-        for (Map.Entry<Long, Integer> entry : this.distanceManager.getSourceLevels().entrySet()) {
-            long pos = entry.getKey();
-            int level = entry.getValue();
-            FullSectionStatus status = SectionLevel.fullStatus(level);
-            if (status == FullSectionStatus.INACCESSIBLE) {
-                continue;
-            }
+    private void applyChangedLevel(long pos) {
+        SectionHolder holder = this.sectionMap.getSection(pos);
+        if (holder == null) {
+            return;
+        }
 
-            SectionHolder holder = this.sectionMap.ensureSection(pos, status);
-            if (holder.getTicketLevel() != level) {
-                holder.setTicketLevel(level);
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+        boolean wasActive = this.activeCounts.containsKey(pos);
+        int level = holder.getTicketLevel();
+        if (level > SectionLevel.FULL_SECTION_LEVEL) {
+            if (column != null && this.isSectionMaterialized(pos, column)) {
+                this.dematerializeSection(pos);
             }
+            holder.setFuture(SectionStatus.FULL, null);
+        } else if (column != null) {
+            this.materializeSection(pos);
+        }
+
+        this.updateActiveCaches(pos, holder, column);
+        boolean active = column != null && level <= SectionLevel.ENTITY_TICKING_LEVEL;
+        if (wasActive && !active) {
+            this.scheduleEntityExtraction(pos);
         }
     }
 
-    private void applyHolderStates() {
-        for (SectionHolder holder : this.sectionMap.getAllSections()) {
-            long pos = holder.getPos();
-            ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
-            FullSectionStatus status = holder.getFullStatus();
+    private void updateActiveCaches(long pos, SectionHolder holder, @Nullable ColumnStore column) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        boolean active = column != null
+                && holder.getTicketLevel() <= SectionLevel.ENTITY_TICKING_LEVEL;
+        boolean wasActive = this.activeCounts.containsKey(pos);
+        if (active) {
+            this.activeCounts.put(pos, 1);
+            this.activeByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(pos);
+        } else if (wasActive) {
+            this.activeCounts.remove(pos);
+            this.removeChunkEntry(this.activeByChunk, chunkKey, pos);
+        }
 
-            if (status.isLoaded()) {
-                if (column != null && !this.isSectionMaterialized(pos, column)) {
-                    this.materializeSection(pos);
-                }
-            } else if (column != null && this.isSectionMaterialized(pos, column)) {
-                this.dematerializeSection(pos);
+        boolean blockTicking = column != null
+                && holder.getTicketLevel() <= SectionLevel.BLOCK_TICKING_LEVEL;
+        LinkedHashSet<Long> blockTickingSections = this.blockTickingByChunk.get(chunkKey);
+        boolean wasBlockTicking = blockTickingSections != null && blockTickingSections.contains(pos);
+        if (blockTicking) {
+            this.blockTickingByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(pos);
+        } else if (wasBlockTicking) {
+            this.removeChunkEntry(this.blockTickingByChunk, chunkKey, pos);
+        }
+
+        if (active != wasActive) {
+            this.queueVisibility(pos, active ? Visibility.TICKING : Visibility.HIDDEN);
+        }
+    }
+
+    private void removeChunkEntry(Long2ObjectMap<LinkedHashSet<Long>> entries, long chunkKey, long pos) {
+        LinkedHashSet<Long> positions = entries.get(chunkKey);
+        if (positions == null) {
+            return;
+        }
+
+        positions.remove(pos);
+        if (positions.isEmpty()) {
+            entries.remove(chunkKey);
+        }
+    }
+
+    private void deactivateColumn(long chunkKey) {
+        Set<Long> active = this.activeByChunk.remove(chunkKey);
+        if (active != null) {
+            for (long pos : active) {
+                this.activeCounts.remove(pos);
+                this.queueVisibility(pos, Visibility.HIDDEN);
             }
+        }
 
-            boolean active = column != null && status.isEntityTicking();
-            if (active != this.activeCounts.containsKey(pos)) {
-                this.queueVisibility(pos, active ? Visibility.TICKING : Visibility.HIDDEN);
+        this.blockTickingByChunk.remove(chunkKey);
+    }
+
+    private void scheduleUnloads(Set<Long> changed) {
+        for (long pos : changed) {
+            SectionHolder holder = this.sectionMap.getSection(pos);
+            if (holder != null && holder.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL) {
+                this.sectionMap.markPendingUnload(pos);
             }
         }
     }
@@ -524,55 +817,111 @@ public final class SectionRuntime {
         }
     }
 
-    private void scheduleUnloads() {
-        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
-            long pos = holder.getPos();
-            if (!holder.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING)
-                    && !this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)
-                    && holder.getReferenceCount() == 0) {
-                this.sectionMap.scheduleUnload(pos, holder);
-                this.pendingUnloadPositions.add(pos);
-            }
-        }
-    }
-
-    private void rebuildActiveCaches() {
-        this.activeCounts.clear();
-        this.activeByChunk.clear();
-        this.blockTickingByChunk.clear();
-        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
-            long pos = holder.getPos();
-            long chunkKey = SectionPosKey.chunkKey(pos);
-            if (!this.columns.containsKey(chunkKey)) {
-                continue;
-            }
-
-            if (holder.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING)) {
-                this.activeCounts.put(pos, 1);
-                this.activeByChunk
-                        .computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>())
-                        .add(pos);
-            }
-
-            if (holder.isFullStatusAtLeast(FullSectionStatus.BLOCK_TICKING)) {
-                this.blockTickingByChunk
-                        .computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>())
-                        .add(pos);
-            }
-        }
-    }
-
-    private void syncChangedHolderTicketLevels(Set<Long> changed) {
-        if (changed.isEmpty()) {
+    private void queueSectionNetwork(LevelChunk chunk, long pos, boolean fullChunk) {
+        long chunkKey = chunk.getPos().toLong();
+        if (fullChunk) {
+            this.pendingNetworkFullChunks.add(chunkKey);
             return;
         }
 
-        for (long pos : changed) {
-            SectionHolder holder = this.sectionMap.getSection(pos);
-            if (holder != null) {
-                holder.setTicketLevel(this.distanceManager.getLevel(pos));
+        this.pendingNetworkSections
+                .computeIfAbsent(chunkKey, ignored -> new LongOpenHashSet())
+                .add(pos);
+    }
+
+    public void flushSectionNetwork() {
+        if (this.pendingNetworkSections.isEmpty() && this.pendingNetworkFullChunks.isEmpty()) {
+            return;
+        }
+
+        Long2ObjectOpenHashMap<LongOpenHashSet> pendingSections = new Long2ObjectOpenHashMap<>(this.pendingNetworkSections);
+        LongOpenHashSet pendingFull = new LongOpenHashSet(this.pendingNetworkFullChunks);
+        Long2ObjectOpenHashMap<LongOpenHashSet> retrySections = new Long2ObjectOpenHashMap<>();
+        LongOpenHashSet retryFull = new LongOpenHashSet();
+        this.pendingNetworkSections.clear();
+        this.pendingNetworkFullChunks.clear();
+
+        for (Long2ObjectMap.Entry<LongOpenHashSet> entry : pendingSections.long2ObjectEntrySet()) {
+            ColumnStore column = this.columns.get(entry.getLongKey());
+            if (column == null) {
+                continue;
+            }
+
+            Set<Long> changed = Set.copyOf(entry.getValue());
+            if (!this.isNetworkLightReady(column.getChunk(), changed)) {
+                retrySections.put(entry.getLongKey(), new LongOpenHashSet(entry.getValue()));
+                if (pendingFull.contains(entry.getLongKey())) {
+                    retryFull.add(entry.getLongKey());
+                }
+                continue;
+            }
+
+            SectionNetwork.sendChunk(this.level, column.getChunk(), changed);
+        }
+
+        for (LongIterator iterator = pendingFull.longIterator(); iterator.hasNext();) {
+            long chunkKey = iterator.nextLong();
+            if (pendingSections.containsKey(chunkKey)) {
+                continue;
+            }
+
+            ColumnStore column = this.columns.get(chunkKey);
+            if (column != null) {
+                if (!this.isNetworkLightReady(column.getChunk(), Set.of())) {
+                    retryFull.add(chunkKey);
+                    continue;
+                }
+                SectionNetwork.sendChunk(this.level, column.getChunk(), Set.of());
             }
         }
+
+        this.pendingNetworkSections.putAll(retrySections);
+        this.pendingNetworkFullChunks.addAll(retryFull);
+    }
+
+    private boolean isNetworkLightReady(LevelChunk chunk, Set<Long> changedSections) {
+        long chunkKey = chunk.getPos().toLong();
+        if (this.pendingSkyLightChunks.contains(chunkKey)) {
+            return false;
+        }
+
+        if (!this.level.dimensionType().hasSkyLight()) {
+            return true;
+        }
+
+        if (this.level.getLightEngine() instanceof SectionLightEngineAccess access
+                && access.maxy$hasPendingWork()) {
+            return false;
+        }
+
+        LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
+        if (skyLight == null || changedSections.isEmpty()) {
+            return true;
+        }
+
+        for (long sectionPos : changedSections) {
+            ColumnStore column = this.columns.get(chunkKey);
+            if (column == null || !this.isSectionMaterialized(sectionPos, column)) {
+                continue;
+            }
+
+            int sectionY = SectionPos.y(sectionPos);
+            int index = sectionIndex(chunk, sectionY);
+            if (index < 0) {
+                continue;
+            }
+
+            LevelChunkSection section = sectionsOf(chunk)[index];
+            if (section == null || section.hasOnlyAir()) {
+                continue;
+            }
+
+            if (skyLight.getDataLayerData(SectionPos.of(chunk.getPos(), sectionY)) == null) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void syncForcedViews() {
@@ -652,8 +1001,26 @@ public final class SectionRuntime {
         this.installSkyLightSources(chunk);
         this.queueSkyLightFlush(chunk);
 
-        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
-            if (SectionPosKey.chunkKey(holder.getPos()) == chunkKey) {
+        int chunkX = chunk.getPos().x;
+        int chunkZ = chunk.getPos().z;
+        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
+            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+            SectionHolder holder = this.sectionMap.getSection(pos);
+            if (holder == null) {
+                continue;
+            }
+
+            this.applyChangedLevel(pos);
+            if (holder.isDataLevel()
+                    && (this.level.players().isEmpty()
+                            || this.isWithinAnyView(pos)
+                            || this.isForcedChunk(pos))) {
+                this.distanceManager.addTicket(
+                        SectionTicketType.ACCESS,
+                        pos,
+                        SectionLevel.byStatus(FullSectionStatus.FULL),
+                        pos);
+                this.accessTouchedThisTick.add(pos);
                 this.attachAccess(holder);
             }
         }
@@ -663,7 +1030,8 @@ public final class SectionRuntime {
 
     public void onChunkUnload(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
-        this.saveSectionsForChunk(chunk);
+        this.captureMaterializedSectionsForUnload(chunk);
+        SectionSaveResult saveResult = this.saveSectionsForChunkDetailed(chunk, true);
         this.store.flush();
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
@@ -675,19 +1043,50 @@ public final class SectionRuntime {
         for (SectionData data : this.store.getByChunk(chunkKey)) {
             long pos = data.getPos();
             data.setAccess(null);
-            SectionHolder holder = this.sectionMap.getVisibleSection(pos);
-            if (holder == null) {
-                holder = this.sectionMap.getUpdatingSection(pos);
-            }
+            SectionHolder holder = this.sectionMap.getSection(pos);
             if (holder != null) {
                 holder.setFuture(SectionStatus.FULL, null);
             }
-            this.store.remove(pos);
+            if (saveResult.failed().contains(pos)) {
+                data.markDirty();
+            } else {
+                this.store.remove(pos);
+            }
         }
+
+        this.pendingNetworkSections.remove(chunkKey);
+        this.pendingNetworkFullChunks.remove(chunkKey);
+        this.releaseColumnLifecycle(chunk);
+        this.deactivateColumn(chunkKey);
         this.columns.remove(chunkKey);
     }
 
+    private void releaseColumnLifecycle(LevelChunk chunk) {
+        int chunkX = chunk.getPos().x;
+        int chunkZ = chunk.getPos().z;
+        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
+            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+            SectionHolder holder = this.sectionMap.getSection(pos);
+            if (holder != null) {
+                holder.setFuture(SectionStatus.FULL, null);
+            }
+
+            if (this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)) {
+                this.distanceManager.removeTicket(
+                        SectionTicketType.ACCESS,
+                        pos,
+                        SectionLevel.byStatus(FullSectionStatus.FULL),
+                        pos);
+            }
+        }
+    }
+
     public void materializeSection(long pos) {
+        SectionHolder holder = this.sectionMap.getSection(pos);
+        if (holder == null || !holder.isDataLevel()) {
+            return;
+        }
+
         Set<Long> materializing = SECTION_MATERIALIZE_GUARD.get();
         if (!materializing.add(pos)) {
             return;
@@ -771,7 +1170,9 @@ public final class SectionRuntime {
             this.queueSkyLightFlush(chunk);
 
             this.lightLifecycle.onSectionLoaded(pos, chunk, section);
-            SectionNetwork.sendChunk(this.level, chunk, Set.of(pos));
+            if (this.hasNetworkContent(data, section)) {
+                this.queueSectionNetwork(chunk, pos, false);
+            }
         } else if (data != null) {
             data.setStatus(SectionStatus.FULL);
         }
@@ -838,13 +1239,7 @@ public final class SectionRuntime {
                     this.store.put(data);
                 }
 
-                data.setStatus(SectionStatus.FULL);
-                SectionTicks.capture(this.level, chunk, pos, data);
-                this.captureBlockLight(pos, data);
-                data.setSection(current);
-                data.setAccess(null);
-                data.markDirty();
-                extractBlockEntities(chunk, pos, data);
+                this.captureSectionState(pos, chunk, current, data);
             } else if (wasMaterialized) {
                 clearSectionData(data);
                 data.markDirty();
@@ -865,7 +1260,74 @@ public final class SectionRuntime {
             this.onSkySectionUnloaded(chunk, pos);
             this.queueSkyLightFlush(chunk);
             this.lightLifecycle.onSectionUnloaded(pos, chunk);
-            SectionNetwork.sendChunk(this.level, chunk, Set.of());
+            if (this.hasNetworkContent(data, current)) {
+                this.queueSectionNetwork(chunk, pos, true);
+            }
+        }
+    }
+
+    private boolean hasNetworkContent(@Nullable SectionData data, @Nullable LevelChunkSection section) {
+        if (section != null && !section.hasOnlyAir()) {
+            return true;
+        }
+        if (data == null) {
+            return false;
+        }
+
+        return data.hasBlockEntities()
+                || data.hasEntities()
+                || data.hasBlockTicks()
+                || data.hasFluidTicks()
+                || data.hasBlockLight()
+                || data.hasPostProcessing()
+                || data.hasAttachments();
+    }
+
+    private void captureSectionState(long pos, LevelChunk chunk, LevelChunkSection section, SectionData data) {
+        data.setStatus(SectionStatus.FULL);
+        SectionTicks.capture(this.level, chunk, pos, data);
+        this.captureBlockLight(pos, data);
+        data.setSection(section);
+        data.setAccess(null);
+        data.markDirty();
+        extractBlockEntities(chunk, pos, data);
+    }
+
+    private void captureMaterializedSectionsForUnload(LevelChunk chunk) {
+        if (!isBlockMaterializationEnabled()) {
+            return;
+        }
+
+        ColumnStore column = this.columns.get(chunk.getPos().toLong());
+        if (column == null) {
+            return;
+        }
+
+        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
+            long pos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
+            if (!this.isSectionMaterialized(pos, column)) {
+                continue;
+            }
+
+            SectionData data = this.store.get(pos);
+            if (isEntityMaterializationEnabled() && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
+                if (data == null) {
+                    data = this.store.getOrCreate(pos, SectionStatus.FULL);
+                }
+
+                SectionEntityBridge.extractSectionEntities(this.level, pos, data);
+            }
+
+            LevelChunkSection section = column.getSection(sectionY);
+            if (section == null) {
+                continue;
+            }
+
+            if (data == null) {
+                data = this.store.getOrCreate(pos, SectionStatus.FULL);
+            }
+
+            this.captureSectionState(pos, chunk, section, data);
         }
     }
 
@@ -955,7 +1417,8 @@ public final class SectionRuntime {
         for (int index = 0; index < sectionCount; index++) {
             int sectionY = chunk.getSectionYFromSectionIndex(index);
             long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-            if (this.isActive(pos)) {
+            SectionHolder holder = this.sectionMap.getSection(pos);
+            if (holder != null && holder.isDataLevel()) {
                 this.materializeSection(pos);
             } else {
                 this.dematerializeSection(pos);
@@ -964,17 +1427,34 @@ public final class SectionRuntime {
     }
 
     public int saveSectionsForChunk(ChunkAccess chunk) {
+        return this.saveSectionsForChunk(chunk, true);
+    }
+
+    public int saveDirtySectionsForChunk(ChunkAccess chunk) {
+        return this.saveSectionsForChunk(chunk, false);
+    }
+
+    private int saveSectionsForChunk(ChunkAccess chunk, boolean force) {
+        return this.saveSectionsForChunkDetailed(chunk, force).saved();
+    }
+
+    private SectionSaveResult saveSectionsForChunkDetailed(ChunkAccess chunk, boolean force) {
         long chunkKey = chunk.getPos().toLong();
         int saved = 0;
+        LongOpenHashSet failed = new LongOpenHashSet();
         for (SectionData data : this.store.getByChunk(chunkKey)) {
-            if (data.isDirty() || data.getAccess() != null) {
-                if (this.store.save(data.getPos(), true)) {
-                    saved++;
-                }
+            if (!data.isDirty() && (!force || data.getAccess() == null)) {
+                continue;
+            }
+
+            if (this.store.save(data.getPos(), force)) {
+                saved++;
+            } else {
+                failed.add(data.getPos());
             }
         }
 
-        return saved;
+        return new SectionSaveResult(saved, failed);
     }
 
     public SectionStats snapshot() {
@@ -982,7 +1462,7 @@ public final class SectionRuntime {
                 this.columns.size(),
                 this.getActiveSectionCount(),
                 this.sectionMap.size(),
-                this.sectionMap.visibleSize(),
+                this.sectionMap.size(),
                 this.sectionMap.pendingUnloadCount(),
                 this.store.size(),
                 this.store.chunkCount(),
@@ -1054,28 +1534,15 @@ public final class SectionRuntime {
 
     public Set<Long> getActiveSections() {
         Set<Long> active = new HashSet<>();
-        for (SectionHolder holder : this.sectionMap.getAllSections()) {
-            long pos = holder.getPos();
-            if (holder.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING)
-                    && this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
-                active.add(pos);
-            }
+        for (Set<Long> column : this.activeByChunk.values()) {
+            active.addAll(column);
         }
 
         return Set.copyOf(active);
     }
 
     public int getActiveSectionCount() {
-        int count = 0;
-        for (SectionHolder holder : this.sectionMap.getAllSections()) {
-            long pos = holder.getPos();
-            if (holder.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING)
-                    && this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
-                count++;
-            }
-        }
-
-        return count;
+        return this.activeCounts.size();
     }
 
     public boolean hasTicket(long sectionPos, SectionTicketType<?> type) {
@@ -1207,27 +1674,40 @@ public final class SectionRuntime {
 
             if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
                 LevelChunkSection chunkSection = column.getSection(SectionPosKey.y(pos));
+                SectionHolder holder = this.sectionMap.getSection(pos);
+                boolean dataLevel = holder != null && holder.isDataLevel();
                 if (chunkSection == null) {
                     problems.add("Store entry is outside its column at " + formatPos(pos));
-                } else if (this.isActive(pos)) {
+                } else if (dataLevel) {
                     if (chunkSection != vanillaAccess.getSection()) {
-                        problems.add("Active store access is not materialized at " + formatPos(pos));
+                        problems.add("Data-level store access is not materialized at " + formatPos(pos));
                     }
-                } else if (!this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)
-                        && chunkSection == vanillaAccess.getSection()
+                } else if (chunkSection == vanillaAccess.getSection()
                         && !this.chunksNeedingReextraction.contains(chunkKey)) {
-                    problems.add("Inactive store access is still materialized at " + formatPos(pos));
+                    problems.add("Unloaded store access is still materialized at " + formatPos(pos));
                 }
             }
         });
 
-        for (SectionHolder holder : this.sectionMap.getVisibleSections()) {
+        for (SectionHolder holder : this.sectionMap.getAllSections()) {
             long pos = holder.getPos();
-            if (!holder.isFullStatusAtLeast(FullSectionStatus.ENTITY_TICKING)
-                    && !this.pendingUnloadPositions.contains(pos)
-                    && !this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)
-                    && holder.getReferenceCount() == 0) {
-                problems.add("Visible holder is not active at " + formatPos(pos));
+            boolean sourced = this.getTicketCount(pos) > 0;
+            if (holder.getTicketLevel() > SectionLevel.MAX_LEVEL
+                    && !this.sectionMap.isPendingUnload(pos)
+                    && holder.getReferenceCount() == 0
+                    && !holder.hasGenerationFuture()) {
+                problems.add("Out-of-graph holder is not pending unload at " + formatPos(pos));
+            }
+
+            if (!sourced && holder.isDataLevel()) {
+                problems.add("Holder without a source ticket is data-level at " + formatPos(pos));
+            }
+
+            ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+            if (column != null
+                    && holder.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL
+                    && this.isSectionMaterialized(pos, column)) {
+                problems.add("Holder above FULL is still materialized at " + formatPos(pos));
             }
         }
 
@@ -1250,22 +1730,29 @@ public final class SectionRuntime {
         this.store.flush();
 
         this.views.clear();
+        this.simulationViews.clear();
+        this.blockSimulationViews.clear();
+        this.viewLevels.clear();
         this.forcedViewIds.clear();
         this.playerViewsBySection.clear();
+        this.simulationViewsBySection.clear();
+        this.blockSimulationViewsBySection.clear();
         this.forcedViewsBySection.clear();
         this.lightLifecycle.clear();
         this.activeCounts.clear();
         this.activeByChunk.clear();
         this.blockTickingByChunk.clear();
-        this.pendingUnloadPositions.clear();
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
         this.pendingSkyLightChunks.clear();
         this.pendingVisibilityChanges.clear();
+        this.pendingNetworkSections.clear();
+        this.pendingNetworkFullChunks.clear();
+        this.accessTouchedThisTick.clear();
         this.columns.clear();
         this.store.clear();
         this.sectionMap = new SectionMap();
-        this.distanceManager = new SectionDistanceManager();
+        this.distanceManager = new SectionDistanceManager(this.sectionMap);
         this.randomTickSectionYs.set(new int[0]);
         this.tickCount = 0L;
         this.sectionTickOrder = 0L;
@@ -1322,7 +1809,7 @@ public final class SectionRuntime {
 
     private void onSectionUnloaded(SectionHolder holder) {
         long pos = holder.getPos();
-        this.pendingUnloadPositions.remove(pos);
+        this.deactivateSection(pos);
         ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
         if (column == null) {
             this.store.remove(pos);
@@ -1332,6 +1819,15 @@ public final class SectionRuntime {
         if (this.isSectionMaterialized(pos, column)) {
             this.dematerializeSection(pos);
         }
+    }
+
+    private void deactivateSection(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        if (this.activeCounts.remove(pos) != null) {
+            this.removeChunkEntry(this.activeByChunk, chunkKey, pos);
+            this.queueVisibility(pos, Visibility.HIDDEN);
+        }
+        this.removeChunkEntry(this.blockTickingByChunk, chunkKey, pos);
     }
 
     private void reextractPendingChunks(long startNanos, long budgetNanos) {
@@ -1459,7 +1955,7 @@ public final class SectionRuntime {
             LevelChunkSection section,
             SectionData data,
             boolean removeRestored) {
-        if (data.getBlockEntities().isEmpty()) {
+        if (!data.hasBlockEntities()) {
             return;
         }
 
@@ -1570,13 +2066,18 @@ public final class SectionRuntime {
     }
 
     private void flushPendingSkyLight() {
-        Iterator<Long> iterator = this.pendingSkyLightChunks.iterator();
-        if (!iterator.hasNext()) {
+        if (this.pendingSkyLightChunks.isEmpty()) {
             return;
         }
 
-        long chunkKey = iterator.next();
-        iterator.remove();
+        LongOpenHashSet pending = new LongOpenHashSet(this.pendingSkyLightChunks);
+        this.pendingSkyLightChunks.clear();
+        for (LongIterator iterator = pending.longIterator(); iterator.hasNext();) {
+            this.flushSkyLightChunk(iterator.nextLong());
+        }
+    }
+
+    private void flushSkyLightChunk(long chunkKey) {
         ColumnStore column = this.columns.get(chunkKey);
         if (column == null) {
             return;
@@ -1598,6 +2099,40 @@ public final class SectionRuntime {
             this.level.getChunkSource().getLightEngine().checkBlock(
                     new BlockPos(baseX + localX, checkY, baseZ + localZ));
         });
+        this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
+
+        if (this.hasMissingSkyLightData(chunk)) {
+            this.pendingSkyLightChunks.add(chunkKey);
+            sources.markAllColumnsDirty();
+        }
+    }
+
+    private boolean hasMissingSkyLightData(LevelChunk chunk) {
+        if (!this.level.dimensionType().hasSkyLight()) {
+            return false;
+        }
+
+        LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
+        if (skyLight == null) {
+            return false;
+        }
+
+        BitSet loadedSections = this.snapshotLoadedSections(chunk);
+        for (int index = loadedSections.nextSetBit(0);
+                index >= 0;
+                index = loadedSections.nextSetBit(index + 1)) {
+            LevelChunkSection section = chunk.getSection(index);
+            if (section == null || section.hasOnlyAir()) {
+                continue;
+            }
+
+            int sectionY = chunk.getSectionYFromSectionIndex(index);
+            if (skyLight.getDataLayerData(SectionPos.of(chunk.getPos(), sectionY)) == null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static LevelChunkSection[] sectionsOf(ChunkAccess chunk) {

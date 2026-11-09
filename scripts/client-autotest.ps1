@@ -1,10 +1,11 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$WorldName = 'maxy-autotest',
     [string]$SourceWorld = 'maxy-entity-repro',
     [int]$TimeoutSeconds = 900,
     [int]$CompleteExitTimeoutSeconds = 180,
     [string]$LightTargets = '',
+    [string]$LightPlace = '',
     [string]$Teleport = '',
     [string]$TeleportDimension = '',
     [switch]$LightOnly,
@@ -105,6 +106,9 @@ Remove-Item -LiteralPath $ClientLog, $ClientErr -Force -ErrorAction SilentlyCont
 $command = "gradlew.bat runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
 if (-not [string]::IsNullOrWhiteSpace($LightTargets)) {
     $command = "$command -PmaxyAutotestLightTargets=$LightTargets"
+}
+if (-not [string]::IsNullOrWhiteSpace($LightPlace)) {
+    $command = "$command -PmaxyAutotestLightPlace=$LightPlace"
 }
 if (-not [string]::IsNullOrWhiteSpace($Teleport)) {
     $command = "$command -PmaxyAutotestTeleport=$Teleport"

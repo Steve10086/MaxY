@@ -18,17 +18,18 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 
 public final class SectionData {
     private final long pos;
-    private final Map<BlockPos, CompoundTag> blockEntities = new LinkedHashMap<>();
-    private final Map<UUID, CompoundTag> entities = new LinkedHashMap<>();
-    private final List<CompoundTag> blockTicks = new ArrayList<>();
-    private final List<CompoundTag> fluidTicks = new ArrayList<>();
-    private final List<Short> postProcessing = new ArrayList<>();
+    private Map<BlockPos, CompoundTag> blockEntities;
+    private Map<UUID, CompoundTag> entities;
+    private List<CompoundTag> blockTicks;
+    private List<CompoundTag> fluidTicks;
+    private List<Short> postProcessing;
     private SectionStatus status;
     private SectionAccess access;
     private LevelChunkSection section;
     private byte[] blockLight;
     private CompoundTag attachments;
     private boolean dirty;
+    private boolean persisted;
     private long lastAccessTick;
 
     public SectionData(long pos, SectionStatus status) {
@@ -70,54 +71,72 @@ public final class SectionData {
     }
 
     public Map<BlockPos, CompoundTag> getBlockEntities() {
+        if (this.blockEntities == null) {
+            this.blockEntities = new LinkedHashMap<>();
+        }
         return this.blockEntities;
     }
 
     public void putBlockEntity(BlockPos pos, CompoundTag tag) {
-        this.blockEntities.put(Objects.requireNonNull(pos, "pos"), Objects.requireNonNull(tag, "tag"));
+        this.getBlockEntities().put(Objects.requireNonNull(pos, "pos"), Objects.requireNonNull(tag, "tag"));
     }
 
     public void clearBlockEntities() {
-        this.blockEntities.clear();
+        if (this.blockEntities != null) {
+            this.blockEntities.clear();
+        }
     }
 
     public boolean hasBlockEntities() {
-        return !this.blockEntities.isEmpty();
+        return this.blockEntities != null && !this.blockEntities.isEmpty();
     }
 
     public Map<UUID, CompoundTag> getEntities() {
+        if (this.entities == null) {
+            this.entities = new LinkedHashMap<>();
+        }
         return this.entities;
     }
 
     public void putEntity(UUID uuid, CompoundTag tag) {
-        this.entities.put(Objects.requireNonNull(uuid, "uuid"), Objects.requireNonNull(tag, "tag"));
+        this.getEntities().put(Objects.requireNonNull(uuid, "uuid"), Objects.requireNonNull(tag, "tag"));
     }
 
     public void removeEntity(UUID uuid) {
-        this.entities.remove(uuid);
+        if (this.entities != null) {
+            this.entities.remove(uuid);
+        }
     }
 
     public boolean hasEntities() {
-        return !this.entities.isEmpty();
+        return this.entities != null && !this.entities.isEmpty();
     }
 
     public void clearEntities() {
-        this.entities.clear();
+        if (this.entities != null) {
+            this.entities.clear();
+        }
     }
 
     public List<CompoundTag> getBlockTicks() {
+        if (this.blockTicks == null) {
+            this.blockTicks = new ArrayList<>();
+        }
         return this.blockTicks;
     }
 
     public void setBlockTicks(List<CompoundTag> ticks) {
-        this.blockTicks.clear();
+        if ((ticks == null || ticks.isEmpty()) && this.blockTicks == null) {
+            return;
+        }
+        this.getBlockTicks().clear();
         if (ticks != null) {
             this.blockTicks.addAll(ticks);
         }
     }
 
     public void addBlockTick(CompoundTag tick) {
-        this.blockTicks.add(Objects.requireNonNull(tick, "tick"));
+        this.getBlockTicks().add(Objects.requireNonNull(tick, "tick"));
     }
 
     public void putBlockTick(CompoundTag tick) {
@@ -125,26 +144,34 @@ public final class SectionData {
     }
 
     public void clearBlockTicks() {
-        this.blockTicks.clear();
+        if (this.blockTicks != null) {
+            this.blockTicks.clear();
+        }
     }
 
     public boolean hasBlockTicks() {
-        return !this.blockTicks.isEmpty();
+        return this.blockTicks != null && !this.blockTicks.isEmpty();
     }
 
     public List<CompoundTag> getFluidTicks() {
+        if (this.fluidTicks == null) {
+            this.fluidTicks = new ArrayList<>();
+        }
         return this.fluidTicks;
     }
 
     public void setFluidTicks(List<CompoundTag> ticks) {
-        this.fluidTicks.clear();
+        if ((ticks == null || ticks.isEmpty()) && this.fluidTicks == null) {
+            return;
+        }
+        this.getFluidTicks().clear();
         if (ticks != null) {
             this.fluidTicks.addAll(ticks);
         }
     }
 
     public void addFluidTick(CompoundTag tick) {
-        this.fluidTicks.add(Objects.requireNonNull(tick, "tick"));
+        this.getFluidTicks().add(Objects.requireNonNull(tick, "tick"));
     }
 
     public void putFluidTick(CompoundTag tick) {
@@ -152,11 +179,13 @@ public final class SectionData {
     }
 
     public void clearFluidTicks() {
-        this.fluidTicks.clear();
+        if (this.fluidTicks != null) {
+            this.fluidTicks.clear();
+        }
     }
 
     public boolean hasFluidTicks() {
-        return !this.fluidTicks.isEmpty();
+        return this.fluidTicks != null && !this.fluidTicks.isEmpty();
     }
 
     @Nullable
@@ -177,26 +206,34 @@ public final class SectionData {
     }
 
     public List<Short> getPostProcessing() {
+        if (this.postProcessing == null) {
+            this.postProcessing = new ArrayList<>();
+        }
         return this.postProcessing;
     }
 
     public void setPostProcessing(List<Short> positions) {
-        this.postProcessing.clear();
+        if ((positions == null || positions.isEmpty()) && this.postProcessing == null) {
+            return;
+        }
+        this.getPostProcessing().clear();
         if (positions != null) {
             this.postProcessing.addAll(positions);
         }
     }
 
     public void addPostProcessing(short position) {
-        this.postProcessing.add(position);
+        this.getPostProcessing().add(position);
     }
 
     public void clearPostProcessing() {
-        this.postProcessing.clear();
+        if (this.postProcessing != null) {
+            this.postProcessing.clear();
+        }
     }
 
     public boolean hasPostProcessing() {
-        return !this.postProcessing.isEmpty();
+        return this.postProcessing != null && !this.postProcessing.isEmpty();
     }
 
     public CompoundTag getAttachments() {
@@ -217,6 +254,14 @@ public final class SectionData {
 
     public boolean hasAttachments() {
         return this.attachments != null && !this.attachments.isEmpty();
+    }
+
+    public boolean isPersisted() {
+        return this.persisted;
+    }
+
+    public void setPersisted(boolean persisted) {
+        this.persisted = persisted;
     }
 
     public boolean isDirty() {

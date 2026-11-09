@@ -2,7 +2,9 @@
 
 > **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文是项目管理用的施工图，不替代设计文档，也不构成设计验收。
 
-本文件只决定先后顺序、文件归属和验收方式。所有实现必须服从 `design.md` 的约束；当前实现是“原版 column 骨架 + section 覆盖层”，`design.md` 4.3 的生命周期模型尚未决定。
+**最终状态（2026-11-08，取代下文旧 current-state 段落）**：D4/P1-P2 功能实现完成并获准纳入主线；最终独立审计 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。当前架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss demote/dematerialize/recycle；view/entity/block simulation 为 `33/31/32`；ACCESS 为 100 tick bounded lease。证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`；`ChunkHolderMixin` 将增量 light packet 发给所有 tracking 玩家，目标 `(54,-29,46)` client/server sky 均为 `0`。Sodium/Iris 已通过用户游戏内初步验收，不声称 P4 standalone 已完成。H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms；H3b vertical 尾延迟为已接受残余，P3/P4 仍冻结/延后。下文 2026-11-07 及更早段落保留为历史。
+
+本文件只决定先后顺序、文件归属和验收方式。所有实现必须服从 `design.md` 的约束；当前分支 `d4-unified-holder` 从 `1aea640 Archive: D3 masked chunk sync` 开始，D4 实现位于当前未提交工作区。`design.md` 4.3 已选定严格原版结构（方案 A），4.4 规定 D4 稀疏 source-row 结构；D4/P1-P2 已实现（见 `docs/d4-implementation-record.md`），失败候选已归档于 `ac3ed20`（分支 `archive/d4-failed-candidate`）。最终独立审计 `docs/d4-audit-report.md` 为 **PASS WITH RISKS**：functional D4/P1-P2 sparse source-row 合同通过，115/115 单元测试、66/66 GameTest。**2026-11-07 sparse source-row addendum（取代旧 unified/full-ring 与“性能未测量”表述）**：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。Freecam 为纯客户端功能；严格 autotest 在偏移 -4/+4/+6/+8/+12 无服务端 holder/ticket/materialization，-3..+3 loaded/active；客户端 autotest `PASS_WITH_WARNINGS` failures=0 warnings=1、`verifyProblems=0`；idle `viewDistance=3` 稳定后 p50 2.758ms / p95 4.102ms / p99 5.756ms，rested holders=343/storeSections=343。剩余风险包括 Sodium/Iris 运行时、P3/P4、view-movement/larger-distance/write-heavy 性能、block-entity/inventory persistence、same-tick chunk churn、`Can't keep up!`、`computedPositions`、design 13/14、残留 processUnloads 重入、pinned-row 扫描成本和覆盖缺口。D4 不是最终完成。
 
 ## 1. 交付策略
 
@@ -59,7 +61,7 @@
 - ticket 传播结果与“到最近 ticket 的 3D 切比雪夫距离”一致。
 - 增加高度只增加数据条目，不增加单个 section 的固定成本。
 
-当前状态：以上为骨架；`SectionMap`/`SectionHolder` 尚未成为生命周期权威，实际激活状态仍是 `SectionRuntime.activeCounts`/`activeByChunk`。权威化归入 R1。
+当前状态：D4 已按 design 4.4 实现稀疏 source-row holder 并关闭；`SectionMap` 是唯一 holder 表，`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止。`SectionRuntime.activeCounts`/`activeByChunk` 是增量派生缓存。最终独立审计为 PASS WITH RISKS；H3a/H3b view18 性能证据已补齐，Sodium/Iris 已通过游戏内初步验收，P3/P4 仍未完成。
 
 ### M3 运行时接入与工具（子线程 D）
 
@@ -82,7 +84,7 @@
 - `PersistentEntitySectionManager`/`SectionEntityBridge`/`SectionTicks` 仍主要依赖 column 容器/管理器，尚未由 holder full status 驱动。
 - 验收：实体卸载/重载无丢失、无重复；方块实体/计划刻/随机刻随 section 启停。该验收当前只覆盖覆盖层，R3 再补 full status 驱动。
 
-### M5 3D 生成（后续，子线程 G）
+### M5 3D 生成（后续，P3 仍冻结）
 
 - `SectionStatus`/`SectionStep`/`SectionPyramid`/`SectionGenerationTask`
 - column 级 `STRUCTURE_STARTS`/`STRUCTURE_REFERENCES`/`BIOMES`
@@ -105,11 +107,19 @@
 - 常见世界生成 mod 兼容
 - 对照 `design.md` 第 12 节逐条验收
 
-## 3. R1-R4 服务端权威化拆分（未完成）
+## 3. D4 与 R1-R4 服务端权威化拆分（D4 已实现，最终审计 PASS WITH RISKS）
 
-最终模型按 `design.md` 4.3 对比决定；以下按严格原版路径列出。
+`design.md` 4.3 已选定严格原版结构（方案 A），4.4 规定 D4 稀疏 source-row 结构；旧“严格原版 vs 轻量覆写对比”不再作为当前门禁。D4 按 `docs/d4-section-holder-table.md` 实现并关闭（见 `docs/d4-implementation-record.md`）；最终独立审计为 PASS WITH RISKS，functional sparse source-row 合同通过，H3a/H3b view18 性能证据已补齐，Sodium/Iris 已通过游戏内初步验收，P3/P4 仍未完成。
 
-### R1：SectionMap/SectionHolder/SectionDistanceManager 权威化
+### D4：稀疏 section holder 表（已实现；最终审计 PASS WITH RISKS）
+
+- `SectionMap` 是唯一 holder 表，只有 source 位置创建 `SectionHolder` 行；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，不保存第二套 holder 索引；`updatingSections`/`visibleSections`/`pendingUnloads` 三套 holder 索引已移除。
+- BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；只有 level <= `FULL_SECTION_LEVEL`（33）且 column 已加载的 source section 才物化。
+- source ticket 消失后 holder demote 到 `MAX_LEVEL + 1`、dematerialize 为空壳并回收；存在引用/生成 future 时保留行。存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。
+- ACCESS 为 100 tick 有界 lease，真实访问刷新，不得永久 pin。
+- 实现与测试见 `docs/d4-implementation-record.md`；最终独立审计为 PASS WITH RISKS，functional 合同通过；D4 已关闭，性能残余和 P3/P4 继续跟踪。
+
+### R1：SectionMap/SectionHolder/SectionDistanceManager 权威化（由 D4 具体化）
 
 - 让 `SectionMap`/`SectionHolder`/`SectionDistanceManager` 成为 ticket、加载、full status 的唯一权威。
 - `SectionRuntime.activeCounts`/`activeByChunk` 降级为统计或删除。
@@ -127,11 +137,11 @@
 - 实现 design 7.1：column 天空光 + chunk-like block light，卸载移除/重载恢复，活动 section 变化触发 column 光照更新。
 - 验收：entity/BE/tick/light 随 full status 正确启停，卸载/重载无丢失/重复。
 
-### R4：模型对比与设计验收
+### R4：设计验收与后续兼容验证
 
-- 按 design 4.3 对比严格原版/轻量覆写（语义、Sodium/Iris、mod 兼容、成本、1024 确定性、实体/BE/tick/light 边界、失败回退）。
+- D4 结构已由 design 4.3/4.4 决定，不再需要严格原版/轻量覆写模型对比；Sodium/Iris 已通过游戏内初步验收，H3a/H3b view18 性能证据已补齐，mod 兼容和 1024 确定性继续验收。
 - 按 design 9 评估 air proxy/standalone 两模式；按 design 12 逐条验收。
-- 验收：对比结论 + 测试证据齐全后，才能声明设计级 section 生命周期完成。
+- 验收：D4 证据 + 测试证据已满足 D4 关闭；design 12 映射和 P4 仍需后续完成，不能把 D4 关闭读成完整设计级生命周期完成。
 
 ## 4. 关键接口约定
 
@@ -140,8 +150,9 @@
 - `SectionLevel` 数值镜像 `ChunkLevel`，但依赖关系以后由 `SectionPyramid` 提供；P1 先使用固定 `MAX_LEVEL`。
 - `SectionPosKey` 必须与 `net.minecraft.core.SectionPos` 的位布局一致：x 22 位、y 20 位、z 22 位，均带符号。
 - 内部代码只使用 `SectionAccess`/`SectionStore` 的稀疏接口，不调用 `LevelChunk.getSections()`；`getSections()` 按 design 10.2 返回原版 dense 数组，未加载位置用空 `LevelChunkSection` 占位，不整列物化。
-- 当前 `SectionRuntime.activeCounts`/`activeByChunk` 是实际状态，`SectionMap` 只是骨架；R1 后 section 状态以 `SectionMap`/`SectionHolder` 的 ticket/full status 为准。
-- `DormantSectionHolder` BitSet + read-through 是临时兼容层，不是最终接口；R2 后改为 `SectionMap` load-on-access。
+- D4 已实现：`SectionMap` 是唯一 holder 表，`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level；`SectionRuntime.activeCounts`/`activeByChunk` 是增量派生缓存；最终独立审计为 PASS WITH RISKS。
+- `SectionTicketType.ACCESS` timeout 当前为 100 tick 有界 lease（见 `docs/d4-section-holder-table.md` 3.4）；R5 已补字面值测试。
+- 当前工作区未发现 `DormantSectionHolder`/read-through 符号；未物化 section 访问走 `SectionMap` load-on-access。
 - 所有 mixin 注入点必须检查配置开关；关闭时行为与 vanilla 等价。
 - 不修改 `BlockPos`/`SectionPos` 打包；demo 高度 1024 在合法范围内。
 

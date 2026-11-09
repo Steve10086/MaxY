@@ -1,7 +1,9 @@
 package com.maxy.client;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import javax.annotation.Nullable;
 
@@ -10,6 +12,7 @@ import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.section.SectionHolder;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionSkyLightSources;
+import com.maxy.section.store.ColumnStore;
 import com.maxy.section.store.SectionData;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -29,6 +32,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import it.unimi.dsi.fastutil.longs.LongIterator;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -38,6 +42,7 @@ import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 public final class MaxYClientLightCommand {
     private static final String ROOT = "maxyclientlight";
     private static final String PREFIX = "[MaxYClientLight]";
+    private static final Map<ResourceKey<Level>, Map<Long, LightRecord>> RECORDS = new HashMap<>();
 
     private MaxYClientLightCommand() {
     }
@@ -50,6 +55,20 @@ public final class MaxYClientLightCommand {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal(ROOT)
                 .executes(context -> execute(context.getSource(), null))
+                .then(Commands.literal("record").executes(context -> recordSnapshot(context.getSource())))
+                .then(Commands.literal("save").executes(context -> recordSnapshot(context.getSource())))
+                .then(Commands.literal("clear").executes(context -> clearRecords(context.getSource())))
+                .then(Commands.literal("pull")
+                        .executes(context -> pull(context.getSource(), null))
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(context -> pull(
+                                                        context.getSource(),
+                                                        new BlockPos(
+                                                                IntegerArgumentType.getInteger(context, "x"),
+                                                                IntegerArgumentType.getInteger(context, "y"),
+                                                                IntegerArgumentType.getInteger(context, "z"))))))))
                 .then(Commands.argument("x", IntegerArgumentType.integer())
                         .then(Commands.argument("y", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -59,6 +78,195 @@ public final class MaxYClientLightCommand {
                                                         IntegerArgumentType.getInteger(context, "x"),
                                                         IntegerArgumentType.getInteger(context, "y"),
                                                         IntegerArgumentType.getInteger(context, "z"))))))));
+    }
+
+    private static int recordSnapshot(CommandSourceStack source) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            emit(source, "record unavailable reason=no-client-level");
+            return 0;
+        }
+
+        MinecraftServer server = mc.hasSingleplayerServer() ? mc.getSingleplayerServer() : null;
+        if (server == null) {
+            emit(source, "record unavailable reason=no-integrated-server");
+            return 0;
+        }
+
+        ResourceKey<Level> dimension = mc.level.dimension();
+        try {
+            server.execute(() -> recordServer(source, server, dimension));
+        } catch (RuntimeException exception) {
+            emit(source, "record unavailable reason=schedule-failed error=" + describe(exception));
+        }
+        return 1;
+    }
+
+    private static int clearRecords(CommandSourceStack source) {
+        RECORDS.clear();
+        emit(source, "record cleared");
+        return 1;
+    }
+
+    private static int pull(CommandSourceStack source, @Nullable BlockPos requested) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            emit(source, "pull unavailable reason=no-client-level");
+            return 0;
+        }
+
+        BlockPos target = requested;
+        if (target == null) {
+            if (mc.player == null) {
+                emit(source, "usage: /" + ROOT + " pull [x y z]");
+                return 0;
+            }
+            target = mc.player.blockPosition();
+        }
+
+        ClientProbe client = ClientProbe.capture(mc, target);
+        MinecraftServer server = mc.hasSingleplayerServer() ? mc.getSingleplayerServer() : null;
+        if (server == null) {
+            emit(source, "pull unavailable reason=no-integrated-server");
+            return 0;
+        }
+
+        ResourceKey<Level> dimension = mc.level.dimension();
+        BlockPos finalTarget = target;
+        try {
+            server.execute(() -> pullServer(source, server, dimension, finalTarget, client));
+        } catch (RuntimeException exception) {
+            emit(source, "pull unavailable reason=schedule-failed error=" + describe(exception));
+        }
+        return 1;
+    }
+
+    private static void recordServer(
+            CommandSourceStack source,
+            MinecraftServer server,
+            ResourceKey<Level> dimension) {
+        ServerLevel level = server.getLevel(dimension);
+        SectionRuntime runtime = level == null ? null : SectionRuntime.get(level);
+        if (level == null || runtime == null) {
+            sendServerLines(source, List.of("record unavailable reason=dimension-or-runtime-missing"));
+            return;
+        }
+
+        Map<Long, LightRecord> records = new HashMap<>();
+        for (Long chunkKeyObject : runtime.getLoadedChunkKeys()) {
+            long chunkKey = chunkKeyObject;
+            ColumnStore column = runtime.getColumnStore(chunkKey);
+            if (column == null) {
+                continue;
+            }
+
+            LevelChunk chunk = column.getChunk();
+            SectionSkyLightSources sources = null;
+            if (((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources maxySources) {
+                sources = maxySources;
+            }
+
+            for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
+                long sectionKey = SectionPos.asLong(ChunkPos.getX(chunkKey), sectionY, ChunkPos.getZ(chunkKey));
+                if (!runtime.isSectionLoaded(sectionKey)) {
+                    continue;
+                }
+
+                SectionPos sectionPos = SectionPos.of(sectionKey);
+                byte[] skyData = copyLayer(layer(level, LightLayer.SKY, sectionPos));
+                byte[] blockData = copyLayer(layer(level, LightLayer.BLOCK, sectionPos));
+                int[] sourceYs = null;
+                if (sources != null) {
+                    sourceYs = new int[256];
+                    for (int localZ = 0; localZ < 16; localZ++) {
+                        for (int localX = 0; localX < 16; localX++) {
+                            sourceYs[localX + localZ * 16] = sources.getLowestSourceY(localX, localZ);
+                        }
+                    }
+                }
+
+                records.put(sectionKey, new LightRecord(skyData, blockData, sourceYs));
+            }
+        }
+
+        RECORDS.put(dimension, records);
+        sendServerLines(source, List.of(
+                "record saved dim=" + dimension.location()
+                        + " sections=" + records.size()
+                        + " loadedChunks=" + runtime.getLoadedChunkKeys().size()));
+    }
+
+    private static void pullServer(
+            CommandSourceStack source,
+            MinecraftServer server,
+            ResourceKey<Level> dimension,
+            BlockPos pos,
+            ClientProbe client) {
+        ServerProbe current = ServerProbe.capture(server, dimension, pos);
+        SectionPos sectionPos = SectionPos.of(pos);
+        LightRecord record = RECORDS.getOrDefault(dimension, Map.of()).get(sectionPos.asLong());
+        List<String> lines = new ArrayList<>();
+
+        lines.add("record pull target=(" + pos.getX() + "," + pos.getY() + "," + pos.getZ() + ")"
+                + " section=(" + sectionPos.x() + "," + sectionPos.y() + "," + sectionPos.z() + ")");
+        if (record == null) {
+            lines.add("record present=false; run /" + ROOT + " record before entering the area");
+        } else {
+            int localX = pos.getX() & 15;
+            int localY = pos.getY() & 15;
+            int localZ = pos.getZ() & 15;
+            int recordedSkyNibble = recordNibble(record.skyData(), localX, localY, localZ);
+            int recordedBlockNibble = recordNibble(record.blockData(), localX, localY, localZ);
+            int recordedSourceY = recordSourceY(record.sourceYs(), localX, localZ);
+            lines.add("record light skyNibble=" + recordedSkyNibble
+                    + " blockNibble=" + recordedBlockNibble
+                    + " sourceY=" + recordedSourceY);
+            lines.add("record-vs-current skyNibble record=" + recordedSkyNibble
+                    + " current=" + current.skyNibble
+                    + " match=" + (recordedSkyNibble == current.skyNibble)
+                    + " blockNibble record=" + recordedBlockNibble
+                    + " current=" + current.blockNibble
+                    + " match=" + (recordedBlockNibble == current.blockNibble));
+        }
+
+        lines.addAll(current.lines);
+        lines.add(compareLightLine(client, current));
+        lines.add(compareStructureLine(client, current));
+        sendServerLines(source, lines);
+    }
+
+    private static void sendServerLines(CommandSourceStack source, List<String> lines) {
+        for (String line : lines) {
+            MaxYMod.LOGGER.info("{} {}", PREFIX, line);
+        }
+
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            for (String line : lines) {
+                sendChat(source, line);
+            }
+        });
+    }
+
+    @Nullable
+    private static byte[] copyLayer(@Nullable DataLayer layer) {
+        return layer == null ? null : layer.getData().clone();
+    }
+
+    private static int recordNibble(@Nullable byte[] data, int localX, int localY, int localZ) {
+        if (data == null) {
+            return -1;
+        }
+
+        int index = (localY << 8) | (localZ << 4) | localX;
+        return data[index >> 1] >> (4 * (index & 1)) & 15;
+    }
+
+    private static int recordSourceY(@Nullable int[] sourceYs, int localX, int localZ) {
+        return sourceYs == null ? -1 : sourceYs[localX + localZ * 16];
+    }
+
+    private record LightRecord(byte[] skyData, byte[] blockData, int[] sourceYs) {
     }
 
     private static int execute(CommandSourceStack source, @Nullable BlockPos requested) {

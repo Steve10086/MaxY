@@ -25,8 +25,30 @@ class SectionHolderTest {
         assertSame(FullSectionStatus.INACCESSIBLE, holder.getFullStatus());
         assertEquals(0, holder.getReferenceCount());
         assertFalse(holder.isLoaded());
+        assertFalse(holder.isInLevelGraph());
+        assertFalse(holder.isDataLevel());
+        assertFalse(holder.hasGenerationFuture());
         assertNull(holder.getSectionIfPresent());
         assertNull(holder.getFuture(SectionStatus.FULL));
+    }
+
+    @Test
+    void levelRowPredicatesFollowTheGraphAndDataBoundaries() {
+        SectionHolder dataHolder = new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL);
+        assertTrue(dataHolder.isInLevelGraph());
+        assertTrue(dataHolder.isDataLevel());
+
+        SectionHolder shellHolder = new SectionHolder(POS, SectionLevel.FULL_SECTION_LEVEL + 1);
+        assertTrue(shellHolder.isInLevelGraph());
+        assertFalse(shellHolder.isDataLevel());
+
+        SectionHolder maxHolder = new SectionHolder(POS, SectionLevel.MAX_LEVEL);
+        assertTrue(maxHolder.isInLevelGraph());
+        assertFalse(maxHolder.isDataLevel());
+
+        SectionHolder recycledHolder = new SectionHolder(POS, SectionLevel.MAX_LEVEL + 1);
+        assertFalse(recycledHolder.isInLevelGraph());
+        assertFalse(recycledHolder.isDataLevel());
     }
 
     @Test
@@ -104,6 +126,27 @@ class SectionHolderTest {
         holder.setPersistedStatus(SectionStatus.FULL);
         assertSame(SectionStatus.FULL, holder.getPersistedStatus());
         assertThrows(NullPointerException.class, () -> holder.setPersistedStatus(null));
+    }
+
+    @Test
+    void futuresAreAllocatedLazilyOnFirstWrite() {
+        SectionHolder holder = new SectionHolder(POS);
+
+        assertNull(holder.getFuture(SectionStatus.EMPTY));
+        assertNull(holder.getFuture(SectionStatus.FULL));
+        assertFalse(holder.hasGenerationFuture());
+
+        holder.setFuture(
+                SectionStatus.FULL,
+                CompletableFuture.completedFuture(SectionResult.error("not generated")));
+
+        assertTrue(holder.hasGenerationFuture());
+        assertNull(holder.getFuture(SectionStatus.EMPTY));
+
+        holder.setFuture(SectionStatus.FULL, null);
+
+        assertFalse(holder.hasGenerationFuture());
+        assertNull(holder.getFuture(SectionStatus.FULL));
     }
 
     @Test

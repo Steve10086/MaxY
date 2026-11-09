@@ -10,6 +10,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
+import com.maxy.section.SectionTicketType;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
 import com.maxy.section.store.SectionStore;
@@ -901,7 +902,7 @@ public final class SectionReadThroughGameTests {
     }
 
     private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
-        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+        for (int attempt = 0; attempt < SectionTicketType.ACCESS.timeout() + 5 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
             runtime.tick();
         }
         runtime.tick();

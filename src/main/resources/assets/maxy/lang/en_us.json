@@ -13,6 +13,7 @@
   "maxy.configuration.debugSectionBorders": "Debug Section Borders",
   "maxy.configuration.debugSectionHud": "Debug Section HUD",
 
+  "key.maxy.freecam": "Toggle MaxY Free Camera",
   "maxy.freecam.on": "MaxY freecam: ON (player frozen, mouse look independent)",
   "maxy.freecam.off": "MaxY freecam: OFF (player restored)"
 }

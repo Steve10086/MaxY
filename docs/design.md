@@ -1,4 +1,4 @@
-# MaxY 设计文档
+﻿# MaxY 设计文档
 
 > 本文档与 `docs/readme.txt` 是项目的唯一目标权威。实现状态、测试结果、交接摘要和任务计划不得覆盖本文档；派生文档只能描述“当前实现/方案/证据”，不能把自身状态当成设计目标。设计变更必须直接修订本文档，并说明变更原因。
 
@@ -140,7 +140,7 @@ ServerLevel
 
 - 以 `SectionMap` / `SectionHolder` / `SectionDistanceManager` / `SectionLevel` / `FullSectionStatus` / `SectionStatus` 对应原版 `ChunkMap` / `ChunkHolder` / `DistanceManager` / `ChunkLevel` / `FullChunkStatus` / `ChunkStatus`。
 - `SectionMap` / `SectionHolder` / `SectionDistanceManager` 是 ticket、加载、full status、卸载的唯一权威；`activeCounts`/`activeByChunk` 只能作为派生统计或 tick 缓存，不能作为状态来源。
-- 未加载 section 没有 `SectionHolder`；需要访问时按原版 `getChunk(..., require=true)` 语义 load-on-access（`SectionRuntime.ensureSection`）。
+- 未物化 section 没有 section data；ticket source 位置由 `SectionHolder` 行承载，传播得到的位置只保留 level（见 4.4）。需要数据时按原版 `getChunk(..., require=true)` 语义 load-on-access（`SectionRuntime.ensureSection`）；存在真实玩家视图时，视图外的访问只能返回已有 holder，不得新建 holder/ticket/materialization（严格视图距离）。
 - 不新增 dormant 状态、pending section 队列或 read-through 语义；`DormantSectionHolder` 及其 BitSet/read-through 路径必须删除。
 - 复用原版 full status 驱动 tick/entity/BE/light/network 生命周期；block/fluid/BE/write/biome 访问必须经过 `ensureSection`。
 - `getSections()` 仍返回原版大小的 dense 数组，未加载位置用空 `LevelChunkSection` 占位，不因该调用物化整列。
@@ -148,7 +148,36 @@ ServerLevel
 
 方案 B（保留 column 骨架的轻量覆写）被否决的原因：它无法在已加载 column 内可靠表达部分 section absent，最终会把空气壳/read-through 变成语义状态，违背 `design.md` 1.1 和 4.1。方案 B 只保留为历史对比，不得再作为发布路径。
 
-**当前实现状态（P1/P2 门禁）**：L-A 核心已落地；`ColumnStore`/`SectionStore` 存储证据由现有存储测试覆盖。P1/P2 仍需客户端 light 的 Sodium/Iris 外部运行时验证和最终门禁证据。P3 仍冻结，P1/P2 门禁通过前不得声明设计级 section 生命周期完成。
+### 4.4 D4 section holder 表：稀疏 source-row 结构
+
+D4/P1-P2 采用稀疏 source-row 结构，避免为纯传播位置分配 holder：
+
+- `SectionDistanceManager` 用 26 邻域 BFS 计算 level；BFS 在 `FULL_SECTION_LEVEL` 停止，传播到的位置记录在紧凑 `levels` 表中，不创建 `SectionHolder`；
+- `SectionMap` 只保存 holder 表，`SectionHolder` 只由 ticket source 在可见/可加载 level 上创建；holder 行同时承载 level、status/future 和引用计数；
+- level `<= FULL_SECTION_LEVEL` 且 column 已加载的 source section 才允许物化；holder 行存在不等于 section 已物化；
+- source ticket 消失后，holder 进入 pending unload；不再需要为 level 34..44 保留空 holder 行；
+- `ensureSection` 是 load-on-access 入口；存在真实玩家视图时，视图外访问不得新建 holder/ticket/materialization。ACCESS 仍是有界租约，刷新由真实访问触发；
+- tick 每轮会 `purgeExpiredTickets` 遍历 ticket source；`dirty` 为空时不做全量 BFS，也不遍历完整 holder 表；ticket source 变化时从 source 全量重算 BFS。当前性能符合预期，遍历暂不进一步优化。
+- P3 若需要生成依赖行，可在同一 sparse 基础上扩展；P1/P2 不预设 P3 生成步骤。
+
+该结构保留了 `SectionMap`/`SectionHolder`/`SectionDistanceManager` 的权威边界，但以 source-only holder 降低空闲内存和扫描成本；D4 失败的全 holder-ring 候选已归档，不再作为发布路径。
+
+**当前实现状态（P1/P2 门禁）**：L-A 核心已落地；`ColumnStore`/`SectionStore` 存储证据由现有存储测试覆盖；D3 同步已归档。当前证据：115/115 单元测试、70/70 GameTest；客户端 autotest `PASS_WITH_WARNINGS`，严格 freecam 断言通过，`viewDistance=3` idle `p50≈2.78–2.86ms / p95≈4.15–4.82ms / p99≈4.95–5.72ms`，rested `holders=343`。P1/P2 仍需客户端 light 的 Sodium/Iris 外部运行时验证和最终门禁证据。P3 仍冻结，P1/P2 门禁通过前不得声明设计级 section 生命周期完成。
+
+### 4.5 View distance 与 simulation distance 分层
+
+真实玩家的 section 状态按三层 source 计算：
+
+- **VIEW**：`viewDistance` 决定已加载/物化的 section，holder level 为 `FULL_SECTION_LEVEL`；垂直半径沿用 view 的垂直半径；
+- **ENTITY SIMULATION**：`simulationDistance` 决定 entity ticking，水平/垂直半径均按同一个 `SD` 逻辑裁剪，holder level 为 `ENTITY_TICKING_LEVEL`；
+- **BLOCK SIMULATION**：`simulationDistance + 1` 决定 block ticking，水平/垂直半径均按同一个 `SD+1` 逻辑裁剪，holder level 为 `BLOCK_TICKING_LEVEL`；
+- simulation 半径始终与 view 半径取交集；`SD > VD` 不产生视图外加载；
+- `SD < VD` 时，SD 外但 VD 内的 section 保持 loaded/materialized，但不 entity/block ticking；
+- `SD == VD` 或 `SD > VD` 时，整个已加载 view 范围保持 entity/block ticking；
+- forced chunk、ACCESS lease、H1/H2 和 freecam strict-view 语义不变；
+- 通用 UUID view 仍可作为测试/工具视图，但真实玩家必须走上述分层路径。
+
+测试需要覆盖 `SD < VD`、`SD == VD`、`SD > VD`，以及垂直方向的 entity/block/view-only 边界。
 
 ## 5. 3D 生成
 
@@ -233,7 +262,7 @@ section 级实体生命周期严格复用原版 chunk 逻辑：
   - demo 默认露天，不额外区分维度/群系；
   - 每个 column 固定 16×16 天空光 map，记录当前最高已加载遮挡/露天边界；每个 section 的方块是否露天只由已加载 section 的遮挡决定；
   - 向上搜索同 column 的其他已加载 section；未加载 section 等价空气，不得读取 `SectionStore`/`SectionData.section` 来计算天空光；
-  - section 加载只扫描 `map[x,z] < sectionMinY` 的列；section 卸载移除贡献并向下搜索新的最高已加载 section；只有整列卸载才清空 map；
+  - 原有设计为 section 加载只扫描 `map[x,z] < sectionMinY` 的列；为了确保 section 卸载/恢复后的边界稳定，决定改为只跳过 `currentSourceY > sectionMaxY` 的列（即扫描 `currentSourceY <= sectionMaxY` 的列），仍保持未加载 section 等价空气、不得读取 `SectionStore`/`SectionData.section`；section 卸载移除贡献并向下搜索新的最高已加载 section；只有整列卸载才清空 map；
   - 如果同 column 其他已加载 section 没有阻挡，按 column 天空光处理；如果有阻挡，按被阻挡状态处理。
 - **Block light 参考原版 chunk 逻辑**：
   - section 卸载时按原版 chunk 卸载语义移除/禁用该 section 的光照数据与光源贡献；
@@ -245,7 +274,7 @@ section 级实体生命周期严格复用原版 chunk 逻辑：
   - section 生命周期桥接层在模型变化后通过原版 `LevelLightEngine.checkBlock` 处理 dirty column，由原版 `SkyLightEngine.updateSourcesInColumn` 完成 column 级传播；
   - 不手工 reset/rebuild DataLayer，不保留独立 sky scheduler；section/chunk 变化只改变模型输入；
   - 这是光照成本与高度完全解耦的显式例外，必须计入性能模型。
-- **客户端**：Sodium/Iris 兼容模式继续 air proxy；section 更新包只携带 section 方块与 block entity 数据，不携带 block/sky light；客户端 light 只通过原版 `ClientboundLightUpdatePacket` 和原版 `LevelLightEngine` 路径同步，不替换 `ViewArea`/Sodium 渲染图；光照同步不能假设客户端存在 section-absent 渲染。
+- **客户端**：Sodium/Iris 兼容模式继续 air proxy；当前 section 更新通过原版 `ClientboundLevelChunkWithLightPacket` 发送，携带完整 block/sky light（light mask 为 null），客户端不直接写 DataLayer，仍由原版 `LevelLightEngine` 数据路径消费；不替换 `ViewArea`/Sodium 渲染图；光照同步不能假设客户端存在 section-absent 渲染。该路径已作为当前 light 设计闭合；P4 standalone 自定义 section 包不得据此假定携带 light。
 
 ## 8. 存储
 
@@ -292,8 +321,8 @@ key：`SectionPos`
 
 - 保留原版 column facade；客户端 `LevelChunkSection[]` 保持 dense、非 null。
 - 未加载/未物化 section 用空 `LevelChunkSection` 占位，即 air proxy；不实现 section-absent 渲染。
-- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；section 更新包只更新 section 数据/block entities 并 dirty，不携带 block/sky light。
-- 客户端 light 只走原版 `ClientboundLightUpdatePacket` 和原版 `LevelLightEngine` 数据路径；section 模型不得直接写客户端 DataLayer；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
+- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；当前 section 更新通过原版 `ClientboundLevelChunkWithLightPacket` 发送，携带完整 block/sky light（light mask 为 null），并更新 section 数据/block entities 的 dirty 状态。
+- 客户端 light 由原版 packet 和 `LevelLightEngine` 数据路径消费；section 模型不得直接写客户端 DataLayer；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
 - 这是当前光影兼容路径；客户端高度解耦不作为该模式的强制验收。
 
 ### 9.2 Standalone section-first 模式
@@ -430,7 +459,7 @@ key：`SectionPos`
 - 3D 生成管线工作量大，尤其是 noise/surface/carver/feature 的 section 化。
 - 原版和 mod 对 `LevelChunk` 的整列假设很多，兼容 facade 需要严格测试。
 - `getSections()` 返回 dense 占位数组，与未加载 section 的真实数据不同；依赖整列真实数据的 mod 需要显式兼容适配，不能假设无成本。
-- section 生命周期模型（严格原版 vs 轻量覆写）尚未完成对比；在对比前不能声称生命周期完成。
+- section 生命周期模型已按 4.3/4.4 选定严格原版结构并采用稀疏 source-row 实现；P1/P2 仍需 Sodium/Iris 运行时和最终门禁证据，不能因此声称设计级生命周期完成。
 - Sodium/Iris 客户端渲染与 section-absent 渲染不兼容；P4 必须包含兼容模式/双模式/桥接或 fork 的成本，原估算偏低。
 - 结构跨 section、feature 跨 section 的确定性需要重点验证。
 - 光照、heightmap、实体跨 section 是 bug 高发区。
@@ -443,7 +472,7 @@ key：`SectionPos`
 - section 激活半径、模拟半径、每 tick 预算。
 - `ChunkEvent` 的 section 事件命名和 column 合成策略。
 - 自定义生成器 opt-in 接口的具体签名。
-- section 生命周期模型：严格原版结构 vs 轻量覆写框架的对比与最终选择（见 4.3）。
+- section 生命周期模型的 P3 生成依赖行如何从当前稀疏 source-row 扩展（见 4.3/4.4）。
 - Light column dirty 队列的具体预算、天空光向上搜索算法和 block light 的 section 卸载/恢复 API。
 - Sodium/Iris 兼容模式与 standalone section-first 模式的选择/双模式策略。
 - `getSections()` dense 占位下，依赖整列真实数据的 mod 的兼容适配接口。

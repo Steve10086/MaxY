@@ -217,6 +217,10 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.dirtyColumns.clear();
     }
 
+    public void markAllColumnsDirty() {
+        this.dirtyColumns.set(0, COLUMN_COUNT);
+    }
+
     public int getHighestLoadedSectionY() {
         return this.highestLoadedSectionY;
     }

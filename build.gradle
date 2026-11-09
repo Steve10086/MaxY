@@ -62,6 +62,10 @@ neoForge {
                 systemProperty 'maxy.autotest', 'true'
             }
 
+            if (project.hasProperty('maxyAutotestLightPlace')) {
+                systemProperty 'maxy.autotest.lightPlace', project.property('maxyAutotestLightPlace').toString()
+            }
+
             if (project.hasProperty('maxyAutotestLightTargets')) {
                 systemProperty 'maxy.autotest.lightTargets', project.property('maxyAutotestLightTargets').toString()
             }
@@ -76,6 +80,16 @@ neoForge {
 
             if (project.hasProperty('maxyAutotestLightOnly')) {
                 systemProperty 'maxy.autotest.lightOnly', project.property('maxyAutotestLightOnly').toString()
+            }
+
+            if (project.hasProperty('maxyMovementBenchmark')) {
+                systemProperty 'maxy.autotest.skip', 'true'
+                systemProperty 'maxy.autotest.movement', 'true'
+                systemProperty 'maxy.benchmark.instrument', 'true'
+                systemProperty 'maxy.benchmark.periodic',
+                        project.findProperty('maxyBenchmarkPeriodic')?.toString() ?: 'false'
+                systemProperty 'maxy.benchmark.csv',
+                        project.findProperty('maxyBenchmarkCsv')?.toString() ?: 'logs/maxy-h3b-ticks.csv'
             }
         }
 
@@ -159,6 +173,7 @@ dependencies {
     // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
     // http://www.gradle.org/docs/current/userguide/dependency_management.html
 
+    testImplementation 'it.unimi.dsi:fastutil:8.5.12'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
 }

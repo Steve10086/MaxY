@@ -67,6 +67,13 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
         this.maxy$schedule();
     }
 
+    @Override
+    public boolean maxy$hasPendingWork() {
+        return !this.maxy$sectionLightOperations.isEmpty()
+                || this.maxy$updateScheduled.get()
+                || ((LevelLightEngine) (Object) this).hasLightWork();
+    }
+
     @Unique
     private void maxy$schedule() {
         if (!this.maxy$updateScheduled.compareAndSet(false, true)) {

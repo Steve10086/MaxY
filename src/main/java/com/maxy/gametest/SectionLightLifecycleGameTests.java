@@ -93,16 +93,27 @@ public final class SectionLightLifecycleGameTests {
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 isDematerialized(runtime, sourcePos),
-                "Waiting for the source section to dematerialize"));
+                "A source section must dematerialize when its own view is removed, even if a neighbor view remains"));
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 blockBrightness(level, samplePos) == 0
                         && sectionLight(level, neighborPos, samplePos) == 0,
-                "Expected the dormant source section to stop lighting the active neighbor"));
+                "Expected the released source section to stop lighting the active neighbor"));
         sequence.thenExecute(() -> {
             helper.assertTrue(runtime.isActive(neighborPos), "Expected the neighbor section to stay active");
+            runtime.removeView(neighborViewId);
+        });
+        sequence.thenWaitUntil(() -> helper.assertTrue(
+                isDematerialized(runtime, sourcePos),
+                "Waiting for the source section to dematerialize after all views are removed"));
+        sequence.thenWaitUntil(() -> helper.assertTrue(
+                blockBrightness(level, samplePos) == 0
+                        && sectionLight(level, neighborPos, samplePos) == 0,
+                "Expected the unloaded source section to stop lighting the neighbor"));
+        sequence.thenExecute(() -> {
             assertSectionDisabled(helper, level, sourcePos);
             assertBoundaryDark(helper, level, neighborPos, 0);
             runtime.updateView(sourceViewId, sourcePos, 0);
+            runtime.updateView(neighborViewId, neighborPos, 0);
             runtime.tick();
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
@@ -114,6 +125,7 @@ public final class SectionLightLifecycleGameTests {
                     sectionLight(level, neighborPos, samplePos) > 0,
                     "Expected the restored source section to light the active neighbor again");
             runtime.removeView(sourceViewId);
+            runtime.removeView(neighborViewId);
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 isDematerialized(runtime, sourcePos),
@@ -192,13 +204,23 @@ public final class SectionLightLifecycleGameTests {
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 isDematerialized(runtime, sourcePos),
-                "Waiting for the lateral source section to dematerialize"));
+                "A lateral source must dematerialize when its own view is removed, even if a neighbor view remains"));
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 blockBrightness(level, samplePos) == 0
                         && sectionLight(level, neighborPos, samplePos) == 0,
-                "Expected the dormant lateral source section to stop lighting the active neighbor"));
+                "Expected the released lateral source to stop lighting the active neighbor"));
         sequence.thenExecute(() -> {
             helper.assertTrue(runtime.isActive(neighborPos), "Expected the lateral neighbor to stay active");
+            runtime.removeView(neighborViewId);
+        });
+        sequence.thenWaitUntil(() -> helper.assertTrue(
+                isDematerialized(runtime, sourcePos),
+                "Waiting for the lateral source section to dematerialize after all views are removed"));
+        sequence.thenWaitUntil(() -> helper.assertTrue(
+                blockBrightness(level, samplePos) == 0
+                        && sectionLight(level, neighborPos, samplePos) == 0,
+                "Expected the unloaded lateral source section to stop lighting the neighbor"));
+        sequence.thenExecute(() -> {
             assertSectionDisabled(helper, level, sourcePos);
             assertBoundaryDark(helper, level, neighborPos, 0);
             cleanup.run();

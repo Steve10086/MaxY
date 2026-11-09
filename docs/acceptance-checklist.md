@@ -2,9 +2,20 @@
 
 > **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文验收的是**当前覆盖层 demo**，不是 `design.md` 的完整 section 生命周期验收。
 
+## 最终状态（2026-11-08，取代下文旧 current-state 段落）
+
+> 本节优先于下文 2026-11-07 及更早的“未提交 / D4 未完成 / 66 GameTest / Sodium-Iris 未验证 / H3 当前数据”表述；旧段落保留为历史。
+
+- 架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss 执行 demote/dematerialize/recycle。view/entity/block simulation 分层为 `33/31/32`，simulation radius 与 view radius 取交集；ACCESS 是 100 tick bounded lease。
+- D4/P1-P2：功能实现完成并获准纳入主线；最终独立审计为 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`。
+- 光照：网络队列 additive；sky-light-source drain/retry 与 packet gate 已落地；`ChunkHolderMixin` 将增量 light packet 发给所有 tracking 玩家。目标 `(54,-29,46)` 的 client/server sky 均为 `0`。
+- Sodium/Iris：已通过用户游戏内初步验收；不声称 P4 standalone section-absent 渲染已完成。
+- H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms。H3b vertical 尾延迟仍是已接受残余；P3/P4 仍冻结/延后。
+
 适用版本：MaxY 0.1.0（NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21）。
 你只需要会进游戏、输入命令、走动和观察，不需要改配置文件，也不需要手动记坐标或输入 NBT。
-当前测试基线（HEAD `9f27064`）：77 个单元测试、40 个 GameTest、真实客户端 `/maxy selftest` 26 passed / 0 failed。这些结果只证明覆盖层 demo 可运行，不等同于 design 12 设计验收。
+**历史状态（2026-11-07，已被上方最终状态取代）sparse source-row addendum**：D4/P1-P2 使用稀疏 source-row holder。`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。Freecam 为纯客户端功能；严格 autotest 在偏移 -4/+4/+6/+8/+12 无服务端 holder/ticket/materialization，-3..+3 loaded/active。证据：115/115 单元测试、66/66 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0 warnings=1（既有 rendered-section 抖动警告）、`verifyProblems=0`；idle `viewDistance=3` 稳定后 p50 2.758ms / p95 4.102ms / p99 5.756ms，rested holders=343/storeSections=343；同场景 vanilla-like 对照 p50 5.4–7.3ms / p99 7.9–11.5ms。审计仍为 **PASS WITH RISKS**；D4/P1-P2 不是最终完成，剩余风险见下。
+历史状态（2026-11-07，已被上方最终状态取代）：D4/P1-P2 稀疏 source-row 实现在 `d4-unified-holder` 工作区完成，实现记录见 `docs/d4-implementation-record.md`。最终独立审计 `docs/d4-audit-report.md` 为 **PASS WITH RISKS**：functional D4/P1-P2 sparse source-row contract 通过，独立证据为 115/115 单元测试、66/66 GameTest。历史证据：审计时 113/65（修复前）、D4 前 106/63。剩余风险包括 Sodium/Iris 运行时、P3/P4、view-movement/larger-distance/write-heavy 性能、block-entity/inventory persistence、same-tick chunk churn、`Can't keep up!` 警告、`computedPositions` 簿记、`docs/design.md` 13/14 过期（D4 范围外）、残留 `processUnloads` 重入、pinned-row 扫描成本和部分覆盖缺口。D4 **不是最终完成**：性能仅有 idle `viewDistance=3` 证据，Sodium/Iris 运行时、P3、P4 仍未完成；P3 仍冻结。真实客户端 `/maxy selftest` 最近记录仍是 `9f27064` 的 26 passed / 0 failed，D4 后未重跑。
 
 ## 1. 游戏内验收（必做）
 
@@ -43,8 +54,8 @@ section 加载范围直接跟随游戏设置中的 chunk 加载范围（服务�
 MaxY selftest: X passed, 0 failed
 ```
 
-- 看到 `0 failed` 即表示这一项在当前覆盖层 demo 中通过；当前基线是 26 passed / 0 failed。
-- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明当前激活范围任何情况下都不会完整加载整个 column，但它验证的是 `SectionRuntime.activeCounts` 覆盖层，不是 `SectionMap` 权威生命周期。同一行还会显示 `active`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
+- 看到 `0 failed` 即表示这一项在当前覆盖层 demo 中通过；最近一次记录是 26 passed / 0 failed（`9f27064`），D3/D4 后未重跑。
+- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明当前激活范围任何情况下都不会完整加载整个 column，但它验证的是 `SectionRuntime.activeCounts` 派生缓存，不是直接以 `SectionMap` holder/level 作状态断言。同一行还会显示 `active`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
 
@@ -154,22 +165,22 @@ MaxY selftest: X passed, 0 failed
 
 ### 6.2 design 完整验收（未通过）
 
-- `selftest 0 failed`、GameTest 40/40、单元测试 77 个都**不等于** `design.md` 12 的完整验收。
-- design 级验收至少还需要：`SectionMap`/`SectionHolder`/`SectionDistanceManager` 权威化（design 4.3）、删除 `DormantSectionHolder`/read-through 临时层、tick/entity/BE/light 由 full status 驱动、design 7.1 光照模型、design 9 两种客户端模式、P3 section 级 3D 生成，以及 design 12 逐条证据。
-- 详见 `docs/p0-p2-completion-plan.md` 的 R1-R4 和 `docs/design.md` 4.3/7.1/9/10.2。
+- `selftest 0 failed`、GameTest 70/70、单元测试 115 个都**不等于** `design.md` 12 或 P4 完成。最终独立审计为 **PASS WITH RISKS**；D4/P1-P2 sparse source-row 合同通过并已关闭，但 design 12 的完整生命周期和 P4 仍未完成。
+- design 级验收至少还需要：tick/entity/BE/light 由 full status 驱动的完整证据、design 7.1 光照模型、design 9 两种客户端模式、P3 section 级 3D 生成、P4，以及 design 12 逐条证据。H3a/H3b view18 性能证据已补充；H3b vertical 尾延迟仍为已接受残余；Sodium/Iris 已通过游戏内初步验收。
+- 详见 `docs/d4-implementation-record.md`、`docs/d4-audit-report.md`、`docs/d4-section-holder-table.md`、`docs/design.md` 4.3/4.4/7.1/9/10.2 和 `docs/p0-p2-completion-plan.md`。
 
 ## 7. P3/P4 与设计边界说明
 
 以下不属于本次玩家覆盖层验收范围：
 
-- 地形生成仍由原版区块生成器完成，还没有 section 级独立生成（P3）。
+- 地形生成仍由原版区块生成器完成，还没有 section 级独立生成（P3）。P3 仍冻结，P1/P2 门禁通过前不开始。
 - 已实现最小的 section 方块/方块实体更新包，但还没有 `ClientSectionCache`、垂直渲染窗口、实体 section 同步和光照 section 同步；初始区块包仍是整列结构。当前客户端是 design 9.1 的 air proxy，standalone sparse 模式（9.2）未实现。
 - 休眠数据走独立 section 存档；保存/卸载路径只处理该 chunk 的 store 条目，不整列恢复。`getSections()` 按 design 10.2 固定返回原版 dense 数组，dormant 位置用空 `LevelChunkSection` 占位，不物化，也不计入 active section 范围；active 数仍受 `< sectionsCount` 硬上限保护。
-- 服务端实际激活状态仍是 `SectionRuntime.activeCounts`/`activeByChunk`；`SectionMap` 不是权威，`DormantSectionHolder` BitSet + read-through 是临时兼容层。
+- 当前 D4/P1-P2 使用稀疏 source-row holder：`SectionMap` 是唯一 holder 表，`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收。`SectionRuntime.activeCounts`/`activeByChunk` 是增量派生缓存。访问未物化 section 走 `SectionMap.ensureSection`/load-on-access。最终独立审计为 PASS WITH RISKS；D4 已关闭，P3/P4 仍未完成。
 - 计划刻、流体刻、光照仍主要依赖区块级容器/管理器，只按 section 做入口门控；design 7.1 的 column 天空光 + chunk-like block light 未完整实现。
-- 直接读取 `getSections()` 数组的调用方会在 dormant 位置看到空占位；过渡期需要已保存数据时可使用 `getBlockState`/`getFluidState` read-through，目标路径是 `SectionMap` load-on-access。
-- 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护。
-- 自由相机只移动相机，不改变服务端加载范围；要看区块装卸请移动玩家。
+- 直接读取 `getSections()` 数组的调用方会在 dormant 位置看到空占位；需要已保存数据时走 `SectionMap` load-on-access，不保留 read-through 语义。
+- 强制加载区块只按该列地表附近的垂直窗口激活 section，不再覆盖整列；单列 active 数仍受 `< sectionsCount` 硬上限保护；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。
+- 自由相机是纯客户端功能，只移动相机，不创建服务端 holder/ticket/materialization，也不改变服务端加载范围；要看区块装卸请移动玩家。
 - `/save-all` 是原版权限等级 4 命令，验收流程不使用；持久化和手动保存分别使用 `/maxy persisttest` 与 `/maxy save`（权限 2）。
 
-以上边界即使出现现象，也不影响当前覆盖层 demo 验收；design 12 完整验收仍需 R1-R4、P3/P4 和逐条映射。
+以上边界即使出现现象，也不影响当前覆盖层 demo 验收；design 12 完整验收仍需后续 lifecycle 工作、P3/P4 和逐条映射。H3 性能与 Sodium/Iris 初步验收证据已补齐，但 H3b vertical 尾延迟仍作为残余跟踪。

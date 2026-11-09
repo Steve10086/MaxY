@@ -12,7 +12,7 @@ public final class SectionHolder {
     private final long pos;
     private volatile int ticketLevel;
     private volatile int queueLevel;
-    private final AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> futures;
+    private volatile AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> futures;
     private final AtomicReference<SectionStatus> persistedStatus;
     private final AtomicInteger referenceCount;
 
@@ -24,7 +24,6 @@ public final class SectionHolder {
         this.pos = pos;
         this.ticketLevel = ticketLevel;
         this.queueLevel = ticketLevel;
-        this.futures = new AtomicReferenceArray<>(STATUS_COUNT);
         this.persistedStatus = new AtomicReference<>(SectionStatus.EMPTY);
         this.referenceCount = new AtomicInteger();
     }
@@ -66,16 +65,56 @@ public final class SectionHolder {
     }
 
     public CompletableFuture<SectionResult<SectionAccess>> getFuture(SectionStatus status) {
-        return this.futures.get(Objects.requireNonNull(status, "status").getIndex());
+        int index = Objects.requireNonNull(status, "status").getIndex();
+        AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> array = this.futures;
+        return array == null ? null : array.get(index);
     }
 
     public void setFuture(SectionStatus status, CompletableFuture<SectionResult<SectionAccess>> future) {
-        this.futures.set(Objects.requireNonNull(status, "status").getIndex(), future);
+        int index = Objects.requireNonNull(status, "status").getIndex();
+        this.futuresOrCreate().set(index, future);
+    }
+
+    private AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> futuresOrCreate() {
+        AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> array = this.futures;
+        if (array != null) {
+            return array;
+        }
+
+        synchronized (this) {
+            array = this.futures;
+            if (array == null) {
+                array = new AtomicReferenceArray<>(STATUS_COUNT);
+                this.futures = array;
+            }
+
+            return array;
+        }
+    }
+
+    public boolean hasGenerationFuture() {
+        AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> array = this.futures;
+        if (array == null) {
+            return false;
+        }
+
+        for (int index = 0; index < STATUS_COUNT; index++) {
+            if (array.get(index) != null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public SectionAccess getSectionIfPresent() {
+        AtomicReferenceArray<CompletableFuture<SectionResult<SectionAccess>>> array = this.futures;
+        if (array == null) {
+            return null;
+        }
+
         for (int index = STATUS_COUNT - 1; index >= 0; index--) {
-            CompletableFuture<SectionResult<SectionAccess>> future = this.futures.get(index);
+            CompletableFuture<SectionResult<SectionAccess>> future = array.get(index);
             if (future != null && future.isDone() && !future.isCompletedExceptionally()) {
                 SectionResult<SectionAccess> result = future.getNow(null);
                 if (result != null && result.isSuccess()) {
@@ -103,6 +142,14 @@ public final class SectionHolder {
 
     public int getReferenceCount() {
         return this.referenceCount.get();
+    }
+
+    public boolean isInLevelGraph() {
+        return this.ticketLevel <= SectionLevel.MAX_LEVEL;
+    }
+
+    public boolean isDataLevel() {
+        return this.ticketLevel <= SectionLevel.FULL_SECTION_LEVEL;
     }
 
     public boolean isLoaded() {

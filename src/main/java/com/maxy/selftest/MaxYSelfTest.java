@@ -655,8 +655,8 @@ public final class MaxYSelfTest {
             }
             this.loadProofViewIds.clear();
 
-            this.runtime.materializeSection(this.platformSectionPos);
-            this.runtime.materializeSection(this.dormantSectionPos);
+            materializeSection(this.platformSectionPos);
+            materializeSection(this.dormantSectionPos);
             if (this.chunk != null) {
                 removeTestZombies();
                 clearTestBlocks();
@@ -792,6 +792,7 @@ public final class MaxYSelfTest {
 
     private void materializeSection(long sectionPos) {
         if (blocksEnabled() || entitiesEnabled()) {
+            this.runtime.touchSectionAccess(sectionPos);
             this.runtime.materializeSection(sectionPos);
         }
     }

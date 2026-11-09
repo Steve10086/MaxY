@@ -2,6 +2,7 @@ package com.maxy.section.store;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -9,6 +10,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import org.slf4j.Logger;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import com.maxy.section.SectionPosKey;
 import com.mojang.logging.LogUtils;
@@ -34,6 +38,8 @@ public final class SectionStorage {
     private final ResourceKey<Level> dimension;
     private final Registry<Biome> biomes;
     private final HolderLookup.Provider registries;
+    private final Long2ObjectOpenHashMap<Path> chunkDirectories = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> knownSectionYs = new Long2ObjectOpenHashMap<>();
 
     public SectionStorage(
             Path worldRoot,
@@ -80,13 +86,15 @@ public final class SectionStorage {
     }
 
     public Path fileFor(long sectionPos) {
-        return this.dimensionRoot
-                .resolve(Integer.toString(SectionPosKey.x(sectionPos)))
-                .resolve(Integer.toString(SectionPosKey.z(sectionPos)))
+        return this.chunkDirectory(sectionPos)
                 .resolve(Integer.toString(SectionPosKey.y(sectionPos)) + FILE_EXTENSION);
     }
 
     public Optional<SectionData> load(long sectionPos) {
+        if (!this.sectionYs(sectionPos).contains(SectionPosKey.y(sectionPos))) {
+            return Optional.empty();
+        }
+
         Path file = this.fileFor(sectionPos);
         if (!Files.isRegularFile(file)) {
             return Optional.empty();
@@ -121,6 +129,10 @@ public final class SectionStorage {
             temp = Files.createTempFile(parent, file.getFileName().toString(), ".tmp");
             NbtIo.writeCompressed(tag, temp);
             moveIntoPlace(temp, file);
+            LongOpenHashSet sectionYs = this.knownSectionYs.get(SectionPosKey.chunkKey(sectionPos));
+            if (sectionYs != null) {
+                sectionYs.add(SectionPosKey.y(sectionPos));
+            }
             return true;
         } catch (Exception exception) {
             LOGGER.error("Failed to save MaxY section {} to {}", formatPos(sectionPos), file, exception);
@@ -133,6 +145,10 @@ public final class SectionStorage {
         Path file = this.fileFor(sectionPos);
         try {
             Files.deleteIfExists(file);
+            LongOpenHashSet sectionYs = this.knownSectionYs.get(SectionPosKey.chunkKey(sectionPos));
+            if (sectionYs != null) {
+                sectionYs.remove(SectionPosKey.y(sectionPos));
+            }
             return true;
         } catch (IOException exception) {
             LOGGER.error("Failed to delete MaxY section {} at {}", formatPos(sectionPos), file, exception);
@@ -142,6 +158,56 @@ public final class SectionStorage {
 
     public boolean flush() {
         return true;
+    }
+
+    private Path chunkDirectory(long sectionPos) {
+        long chunkKey = SectionPosKey.chunkKey(sectionPos);
+        Path directory = this.chunkDirectories.get(chunkKey);
+        if (directory != null) {
+            return directory;
+        }
+
+        directory = this.dimensionRoot
+                .resolve(Integer.toString(SectionPosKey.x(sectionPos)))
+                .resolve(Integer.toString(SectionPosKey.z(sectionPos)));
+        this.chunkDirectories.put(chunkKey, directory);
+        return directory;
+    }
+
+    private LongOpenHashSet sectionYs(long sectionPos) {
+        long chunkKey = SectionPosKey.chunkKey(sectionPos);
+        LongOpenHashSet sectionYs = this.knownSectionYs.get(chunkKey);
+        if (sectionYs != null) {
+            return sectionYs;
+        }
+
+        sectionYs = new LongOpenHashSet();
+        Path directory = this.chunkDirectory(sectionPos);
+        if (Files.isDirectory(directory)) {
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*" + FILE_EXTENSION)) {
+                for (Path path : stream) {
+                    if (!Files.isRegularFile(path)) {
+                        continue;
+                    }
+
+                    String name = path.getFileName().toString();
+                    if (!name.endsWith(FILE_EXTENSION)) {
+                        continue;
+                    }
+
+                    try {
+                        sectionYs.add(Integer.parseInt(
+                                name.substring(0, name.length() - FILE_EXTENSION.length())));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            } catch (IOException exception) {
+                LOGGER.debug("Failed to list MaxY section directory {}", directory, exception);
+            }
+        }
+
+        this.knownSectionYs.put(chunkKey, sectionYs);
+        return sectionYs;
     }
 
     private Path resolveDimensionRoot() {

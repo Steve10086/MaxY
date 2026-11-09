@@ -1,8 +1,11 @@
-# MaxY Ensemble 测试计划（P0-P2 覆盖层 + R1-R4）
+# MaxY Ensemble 测试计划（P0-P2 覆盖层 + D4/R1-R4）
 
 > **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文只定义测试入口和门禁，不构成设计目标或设计验收。
 
-适用基线：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21；当前提交 `9f27064`。当前为“原版 column 骨架 + section 覆盖层”，`docs/design.md` 4.3 的生命周期模型尚未决定。测试状态以脚本生成的 `run/logs/ensemble-test-report.txt` 为准，不维护单独 status 文档。
+**最终状态（2026-11-08，取代下文旧 current-state 段落）**：D4/P1-P2 已关闭并按当前范围纳入主线；最终独立审计 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。当前架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss demote/dematerialize/recycle；view/entity/block simulation 为 `33/31/32`，simulation radius 与 view radius 取交集；ACCESS 为 100 tick bounded lease。门禁证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`；`ChunkHolderMixin` 将增量 light packet 发给所有 tracking 玩家，目标 `(54,-29,46)` client/server sky 均为 `0`。Sodium/Iris 已通过用户游戏内初步验收，不声称 P4 standalone 已完成。H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms；H3b vertical 尾延迟为已接受残余，P3/P4 仍冻结/延后。下文 2026-11-07 及更早段落保留为历史。
+
+适用基线：NeoForge 21.1.265 / Minecraft 1.21.1 / Java 21；当前分支 `d4-unified-holder`，从 `1aea640 Archive: D3 masked chunk sync` 开始。D4/P1-P2 稀疏 source-row 实现已在工作区完成（未提交，见 `docs/d4-implementation-record.md`）；最终独立审计 `docs/d4-audit-report.md` 为 **PASS WITH RISKS**：functional D4/P1-P2 sparse source-row contract 通过，独立证据 115/115 单元测试、66/66 GameTest。历史证据：审计时 113/65（修复前）、D4 前 106/63。
+**2026-11-07 sparse source-row addendum（取代本文件旧 unified/full-ring 与“性能未测量”表述）**：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。Freecam 为纯客户端功能；严格 autotest 在偏移 -4/+4/+6/+8/+12 无服务端 holder/ticket/materialization，-3..+3 loaded/active。客户端 autotest 为 `PASS_WITH_WARNINGS` failures=0 warnings=1（既有 rendered-section 抖动警告）、`verifyProblems=0`；idle `viewDistance=3` 稳定后 p50 2.758ms / p95 4.102ms / p99 5.756ms，rested holders=343/storeSections=343；同场景 vanilla-like 对照 p50 5.4–7.3ms / p99 7.9–11.5ms。剩余风险：Sodium/Iris 运行时、P3/P4、view-movement/larger-distance/write-heavy 性能、block-entity/inventory persistence、same-tick chunk churn、`Can't keep up!` 警告、`computedPositions` 簿记、`docs/design.md` 13/14 过期（D4 范围外）、残留 `processUnloads` 重入、pinned-row 扫描成本和覆盖缺口。D4 不是最终完成；P3 仍冻结。测试状态以脚本生成的 `run/logs/ensemble-test-report.txt` 和当前代码/日志为准，不维护单独 status 文档。
 
 ## 1. 重要：不要使用 `/save-all`
 
@@ -37,16 +40,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 
 | 层 | 命令/入口 | 覆盖 | 通过标准 |
 |---|---|---|---|
-| L0 单元 | `gradlew compileJava`、`test`、`build` | 契约、holder/map/distance/tracking/store/serializer/ColumnStore | 编译成功；JUnit 0 failure/error；jar 产出 |
-| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/上限、物化/休眠、方块/BE/实体/tick/light 存档 round-trip、`getSections()` dense 数组不物化、ColumnStore、命令注册 | `All N required tests passed`；N 由脚本动态读取源码 `@GameTest` 数量，当前为 40，不得写死为固定值 |
+| L0 单元 | `gradlew compileJava`、`test`、`build` | 契约、holder/map/distance/tracking/store/serializer/ColumnStore | 编译成功；JUnit 0 failure/error；jar 产出；当前源码 115 个单元测试（2026-11-07 记录 115/115） |
+| L1 GameTest | `gradlew runGameTestServer` | 维度、section 激活/上限、物化/休眠、方块/BE/实体/tick/light 存档 round-trip、`getSections()` dense 数组不物化、ColumnStore、命令注册、D4 holder/level 门禁 | `All N required tests passed`；N 由脚本动态读取源码 `@GameTest` 数量，当前源码为 70（2026-11-08 记录 70/70；66/65 为历史），不得写死为固定值 |
 | L2 服务端 | 脚本启动 `gradlew runServer` 并轮询日志 | 专用服务端加载 `maxy:maxy_tall`，高度 1024 | 日志出现 `MaxY dimension maxy:maxy_tall minBuildHeight=-64 height=1024`；无启动异常；进程清理 |
-| L3 客户端 | 用户手动 `runClient` 后 `/maxy selftest` | 真实客户端、section 网络更新、休眠/恢复、load proof；当前 air proxy 模式 | 最后一行 `MaxY selftest: N passed, 0 failed`（当前基线 26/0）；`maxPerColumn < sectionsCount`；无 `DUMMY` |
+| L3 客户端 | 用户手动 `runClient` 后 `/maxy selftest` | 真实客户端、section 网络更新、休眠/恢复、load proof；当前 air proxy 模式 | 最后一行 `MaxY selftest: N passed, 0 failed`（最近记录 26/0，`9f27064`；D3/D4 后未重跑）；`maxPerColumn < sectionsCount`；无 `DUMMY` |
 | L4 重启 | 用户手动 `/maxy persisttest setup` → 重启世界 → `check` | section 存档、箱子内容、命名僵尸跨重启 | `Maxy persisttest: PASS` |
 | L5 负载 | `/maxy benchmark`、`/maxy sections status`、`/maxy loadtest [count]` | 单列激活上限、guard、tick/随机刻计数、实体负载移出/移回对比 | `maxPerColumn < sectionsCount`；`guardHits` 可大于 0；loadtest 最后输出 `MaxY loadtest: PASS` |
+| D4 | 新增/更新 JUnit + GameTest | 稀疏 source-row holder：只有 source 位置建行、传播位置仅存紧凑 `levels`、BFS 在 `FULL_SECTION_LEVEL` 停止、level 34..44 无 holder 行、33 物化/34 dematerialize、source loss demote/dematerialize/recycle、MAX_LEVEL 回收、ACCESS 100 tick、strict-view gate/tick 不全量扫描、B1 重提取回归 | 见 `docs/d4-section-holder-table.md` 4.7/5 和 `docs/d4-implementation-record.md`；最终独立审计为 PASS WITH RISKS，functional 合同通过；D4 已关闭，P3/P4 仍未完成 |
 | R1 | 新增 JUnit/GameTest | SectionMap/SectionHolder/SectionDistanceManager authority、ticket/full status、active 集合派生 | holder 状态是唯一事实来源；`activeCounts`/`activeByChunk` 不再作为状态断言 |
 | R2 | 新增 GameTest + 静态门禁 | load-on-access、`getSections()` dense 空占位不物化、删除 `DormantSectionHolder`/read-through | 生产代码零 `DormantSectionHolder`/read-through 分支；无 holder 访问会按需加载 |
 | R3 | 新增 GameTest | full status 驱动 entity/BE/tick/light、design 7.1 light、卸载/重载 | 生命周期启停由 holder full status 驱动；light 卸载/恢复符合设计 |
-| R4 | 对比矩阵 + 性能/兼容测试 | design 4.3 模型对比、design 9 两模式、design 12 逐条验收 | 对比完成并映射证据后才能声明设计级完成 |
+| R4 | 性能/兼容测试 + 设计映射 | design 4.4 D4 证据、design 9 两模式、design 12 逐条验收 | 证据齐全后才能声明 D4 或设计级完成 |
 
 L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 PASS。上述所有 PASS 只代表对应层，不自动代表 `design.md` 12 设计验收。
 
@@ -68,7 +72,7 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 .\gradlew.bat runGameTestServer --console=plain
 ```
 
-通过标准：出现 `All N required tests passed :)`；N 由脚本动态读取 `src/main/java/com/maxy/gametest` 中 `@GameTest(` 的数量并比较，当前为 40；不允许 `Required tests failed` 或异常堆栈。
+通过标准：出现 `All N required tests passed :)`；N 由脚本动态读取 `src/main/java/com/maxy/gametest` 中 `@GameTest(` 的数量并比较，当前源码为 70（2026-11-08 记录 70/70；66/65 为历史）；不允许 `Required tests failed` 或异常堆栈。D4/P1-P2 稀疏 source-row 实现已纳入 GameTest 并关闭；最终独立审计为 PASS WITH RISKS；H3a/H3b view18 性能证据已补充，H3b vertical 尾延迟为已接受残余。
 
 当前覆盖包括：
 
@@ -99,7 +103,7 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 
 通过标准：
 
-- 最后一行 `MaxY selftest: N passed, 0 failed`；当前基线为 26/0。
+- 最后一行 `MaxY selftest: N passed, 0 failed`；最近记录为 26/0（`9f27064`），D3/D4 后未重跑。
 - `load proof: ... maxPerColumn=X/Y ...` 中 `X < Y`。
 - 日志无 `DUMMY block entity` 警告。
 - 测试结束玩家回到原位。
@@ -169,14 +173,15 @@ MaxY loadtest: PASS
 
 PASS 标准：active 实体数等于 `count` 且 section 激活；moved-out 实体数为 0 且 section 未激活；restored 实体数等于 `count` 且 section 重新激活。任一步异常会记录 FAIL 并仍进入 CLEANUP，不会无限重试。
 
-## 10. R1-R4 测试层与“禁止旧结构”门禁
+## 10. D4、R1-R4 测试层与“禁止旧结构”门禁
 
-R1-R4 尚未完成，以下层先作为目标门禁；当前代码仍包含临时结构，因此不能在 R2 完成前把门禁当作已通过：
+D4/P1-P2 已关闭并按当前范围纳入主线；最终独立审计为 PASS WITH RISKS，functional sparse source-row holder/level/materialization 合同通过。H3a/H3b view18 性能证据已补充，Sodium/Iris 已通过游戏内初步验收；P3/P4 及部分后续 lifecycle/design 验收仍未完成。D4 的 holder/level 结构以 `docs/design.md` 4.4 和 `docs/d4-section-holder-table.md` 为准；旧 R1-R4 中“严格原版 vs 轻量覆写模型对比”的表述已过时，R1/R2 的 holder/level 部分由 D4 取代。D4 门禁已有实现和测试记录，但 PASS WITH RISKS 仍保留非阻塞残余：
 
+- **D4 sparse source-row holder**：`SectionMap` 是唯一 holder 表，只有 source 位置创建 holder 行；传播位置只存于 `SectionDistanceManager` 的紧凑 `levels` 表，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；level <= 33 物化，source ticket 消失后 demote/dematerialize 并回收；MAX_LEVEL 回收；ACCESS 100 tick 有界 lease；存在真实玩家在线时 strict-view gate 生效（允许 vanilla forced chunk）；tick 不全量扫描。
 - **R1 SectionMap authority**：JUnit/GameTest 断言 holder/ticket/full status 是唯一事实来源；`activeCounts`/`activeByChunk` 只能作为统计快照，不能作为状态判断。
 - **R2 no-read-through/no-BitSet**：GameTest 覆盖 `SectionMap.ensureSection` load-on-access、`getSections()` dense 空占位不物化；静态检查生产代码不得出现 `DormantSectionHolder`、read-through 专用分支、`activeCounts`/`activeByChunk` 状态判断。
 - **R3 full status lifecycle**：GameTest 覆盖 entity/BE/tick/light 随 holder full status 启停，以及 design 7.1 的 light 卸载/恢复。
-- **R4 design acceptance**：design 4.3 对比矩阵、design 9 两种客户端模式、design 12 逐条映射；没有这些证据不得声明设计级完成。
+- **R4 design acceptance**：design 4.4 D4 证据、design 9 两种客户端模式、design 12 逐条映射；D4 已关闭，但没有这些证据不得声明 design 12/P4 完成。
 
 门禁规则：
 

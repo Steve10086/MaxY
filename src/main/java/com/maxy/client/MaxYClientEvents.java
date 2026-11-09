@@ -2,8 +2,6 @@ package com.maxy.client;
 
 import java.util.List;
 
-import org.lwjgl.glfw.GLFW;
-
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 
@@ -15,7 +13,6 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
-import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
@@ -29,6 +26,9 @@ public final class MaxYClientEvents {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null && FreeCamera.isActive()) {
             FreeCamera.reset();
+        }
+        while (MaxYKeyMappings.FREECAM.consumeClick()) {
+            FreeCamera.toggle(mc);
         }
         FreeCamera.tick(mc);
     }
@@ -48,13 +48,6 @@ public final class MaxYClientEvents {
         input.right = false;
         input.jumping = false;
         input.shiftKeyDown = false;
-    }
-
-    @SubscribeEvent
-    public static void onInputKey(InputEvent.Key event) {
-        if (event.getKey() == GLFW.GLFW_KEY_F6 && event.getAction() == GLFW.GLFW_PRESS) {
-            FreeCamera.toggle(Minecraft.getInstance());
-        }
     }
 
     @SubscribeEvent

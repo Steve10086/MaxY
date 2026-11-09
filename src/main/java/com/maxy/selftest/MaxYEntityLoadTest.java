@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
+import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.store.SectionData;
 
@@ -567,7 +568,7 @@ public final class MaxYEntityLoadTest {
         SCHEDULED_STEPS.clear();
         stopSampling();
         try {
-            this.runtime.materializeSection(this.sectionPos);
+            this.runtime.ensureSection(this.sectionPos, FullSectionStatus.FULL);
             discardTestEntities();
             restorePlatform();
         } catch (Throwable throwable) {

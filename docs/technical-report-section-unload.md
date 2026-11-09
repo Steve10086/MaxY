@@ -2,20 +2,26 @@
 
 > **非规范/派生状态，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文只记录问题、临时方案和风险，不构成设计目标、最终架构或设计验收。
 
-日期：2026-11-01（2026-11-02 更新到 `9f27064`）
+**最终状态（2026-11-08，取代下文旧 current-state 段落）**：D4/P1-P2 功能实现完成并获准纳入主线；最终独立审计 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。当前架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss demote/dematerialize/recycle；view/entity/block simulation 为 `33/31/32`；ACCESS 为 100 tick bounded lease。证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`；`ChunkHolderMixin` 将增量 light packet 发给所有 tracking 玩家，目标 `(54,-29,46)` client/server sky 均为 `0`。Sodium/Iris 已通过用户游戏内初步验收，不声称 P4 standalone 已完成。H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms；H3b vertical 尾延迟为已接受残余，P3/P4 仍冻结/延后。下文旧段落保留为历史。
 
-涉及提交：`9f27064` 及之前 P0-P2 覆盖层实现
+日期：2026-11-01（2026-11-02 更新到 `9f27064`；2026-11-06 补当前分支/D4 状态）
 
-结论先行：**当前服务端是“原版 column 骨架 + section 覆盖层”。dormant block/BE read-through、写入激活、`SectionStore` per-section 存档和缺失文件负缓存已可运行；跨 section 的甘蔗/红石/流体/heightmap/BE 测试已覆盖。但 `DormantSectionHolder` BitSet + read-through 是临时兼容层，目标是删除；`SectionMap`/`SectionHolder`/`SectionDistanceManager` 未权威化，服务端完整 section 生命周期未完成。`getSections()` 按 `design.md` 10.2 返回原版 dense 数组、dormant 位置用空 `LevelChunkSection` 占位；客户端 air proxy 对应 `design.md` 9.1。剩余风险集中在跨 dormant 的 neighbor/shape update 时序、light 异步可见性、heightmap 的 column 级语义，以及 R1-R4 重构。**
+涉及提交：`9f27064` 及之前 P0-P2 覆盖层实现；当前 D3 归档基线为 `1aea640`
 
-## 0. 状态更新（2026-11-02，覆盖层收尾，非设计完成）
+**2026-11-07 sparse source-row addendum（取代旧 unified/full-ring 与“性能未测量”表述）**：当前分支 `d4-unified-holder` 从 `1aea640 Archive: D3 masked chunk sync` 开始；失败的 D4 holder-ring 候选已独立归档于 `ac3ed20`（分支 `archive/d4-failed-candidate`）。D4/P1-P2 稀疏 source-row 实现已在工作区完成（未提交，见 `docs/d4-implementation-record.md`）；最终独立审计 `docs/d4-audit-report.md` 为 **PASS WITH RISKS**：functional D4/P1-P2 sparse source-row 合同通过，独立证据 115/115 单元测试、66/66 GameTest。`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。Freecam 为纯客户端功能；严格 autotest 在偏移 -4/+4/+6/+8/+12 无服务端 holder/ticket/materialization，-3..+3 loaded/active；客户端 autotest `PASS_WITH_WARNINGS` failures=0 warnings=1、`verifyProblems=0`；idle `viewDistance=3` 稳定后 p50 2.758ms / p95 4.102ms / p99 5.756ms，rested holders=343/storeSections=343。历史证据：审计时 113/65（修复前）、D4 前 106/63。剩余风险包括 Sodium/Iris 运行时、P3/P4、view-movement/larger-distance/write-heavy 性能、block-entity/inventory persistence、same-tick chunk churn、`Can't keep up!` 警告、`computedPositions` 簿记、`design.md` 13/14 过期（D4 范围外）、残留 `processUnloads` 重入、pinned-row 扫描成本和覆盖缺口。D4 不是最终完成；P3 仍冻结，Sodium/Iris 运行时和 P4 未完成。本报告的 read-through/BitSet 描述是 D3 时期的历史实现分析，不是当前 D4 工作区的目标结构。
 
-服务端 read-through、写入激活、方块实体一致性和缺失文件负缓存已落地；客户端仍保持 air proxy，不改变渲染路径。这里描述的是当前覆盖层，不是 `design.md` 4.3 的最终 section 生命周期：
+结论先行（报告时历史结论，D3 时期）：**报告时的服务端是“原版 column 骨架 + section 覆盖层”。dormant block/BE read-through、写入激活、`SectionStore` per-section 存档和缺失文件负缓存已可运行；跨 section 的甘蔗/红石/流体/heightmap/BE 测试已覆盖。但 `DormantSectionHolder` BitSet + read-through 是临时兼容层，目标是删除；`SectionMap`/`SectionHolder`/`SectionDistanceManager` 当时未权威化，服务端完整 section 生命周期未完成。`getSections()` 按 `design.md` 10.2 返回原版 dense 数组、dormant 位置用空 `LevelChunkSection` 占位；客户端 air proxy 对应 `design.md` 9.1。剩余风险集中在跨 dormant 的 neighbor/shape update 时序、light 异步可见性、heightmap 的 column 级语义，以及后续 D4/R1-R4 工作。**
 
-- 当前实际激活状态由 `SectionRuntime.activeCounts`/`activeByChunk` 维护；`SectionMap`/`SectionHolder`/`SectionDistanceManager` 只是骨架，不是权威。
-- `dormant` 是 MaxY 派生术语，不是原版状态；当前由 `DormantSectionHolder` 的 BitSet + read-through 表达。它是**临时兼容层**，不是最终架构，目标由 R2 删除；目标语义是“没有 `SectionHolder` = 未加载”，通过 `SectionMap` load-on-access。
-- `SectionStatus`/`FullSectionStatus` 只作为当前覆盖层的契约表达，尚未驱动 tick/entity/BE/light 的完整生命周期。
-- `LevelChunkMixin` 通过 `DormantSectionHolder` 维护每个 section 数组下标的 dormant 标记。
+## 0. 状态更新（2026-11-02，历史；D4 前覆盖层）
+
+以下描述的是 D3 时期的历史实现，不是当前 D4 工作区状态：
+
+- 服务端 read-through、写入激活、方块实体一致性和缺失文件负缓存当时已落地；客户端保持 air proxy，不改变渲染路径。这里描述的是 D3 归档基线的历史覆盖层，不是 `design.md` 4.3/4.4 的 D4 目标。
+
+- 报告时实际激活状态由 `SectionRuntime.activeCounts`/`activeByChunk` 维护；当时 `SectionMap`/`SectionHolder`/`SectionDistanceManager` 只是骨架，不是权威。
+- `dormant` 是 MaxY 派生术语，不是原版状态；报告时由 `DormantSectionHolder` 的 BitSet + read-through 表达。它是**临时兼容层**，不是最终架构，目标由 D4/R2 删除；目标语义见 `design.md` 4.3/4.4，通过 `SectionMap` load-on-access。
+- `SectionStatus`/`FullSectionStatus` 报告时只作为覆盖层契约表达，尚未驱动 tick/entity/BE/light 的完整生命周期。
+- 报告时 `LevelChunkMixin` 通过 `DormantSectionHolder` 维护每个 section 数组下标的 dormant 标记。
 - `LevelChunkBlockAccessMixin` 对 `getBlockState(BlockPos)`、`getFluidState(BlockPos/int)`、`getBlockEntity(BlockPos, EntityCreationType)` 做 HEAD 拦截；`ChunkAccessMixin` 对 `getNoiseBiome(int,int,int)` 做 HEAD 拦截（该方法声明在 `ChunkAccess`，`LevelChunk` 只继承）。
 - 仅 `ServerLevel` 生效：dormant section 命中 `SectionStore`，未命中时 `store.load(sectionPos)` 从 section 文件读取；文件缺失/损坏时回退空气/空流体/null，由原版返回空气。
 - `LevelChunk.setBlockState` 在写入前物化 dormant section；物化失败时保留原版空气壳写入并输出 debug 日志。
@@ -23,10 +29,10 @@
 - `SectionStore` 对缺失 section 文件做负缓存：内存未命中且已标记 missing 时直接返回 null，不再同步 stat/读盘；`put`/`getOrCreate`/`save` 成功时移除标记，`delete` 成功后加入标记，`clear` 清空标记。
 - `materializeSection` 安装真实 section 后清除标记；`dematerializeSection` 替换空壳后设置标记。`getSections()` 直接返回原版 dense 数组，dormant 位置是空 `LevelChunkSection` 占位，不触发物化。
 - 客户端仍收到空 section 更新包、使用空 `LevelChunkSection` 占位，Sodium/Iris 兼容路径未改动。
-- 新增 5 个跨 section GameTest（BE 物化、甘蔗计划刻、红石/流体读取、heightmap 一致性、负缓存）；旧整列兼容接口已从代码删除，当前 `runGameTestServer` 40/40 通过，单元测试 77 个。
-- 设计对照：生命周期模型见 `design.md` 4.3（严格原版 vs 轻量覆写，未决定）；light 见 7.1；客户端两模式见 9；`getSections()` 见 10.2。
+- 新增 5 个跨 section GameTest（BE 物化、甘蔗计划刻、红石/流体读取、heightmap 一致性、负缓存）；旧整列兼容接口已从代码删除。报告时 `runGameTestServer` 40/40、单元测试 77 个；D3 归档基线历史计数为 63 个 GameTest（2026-11-04 记录 63/63）和 106 个单元测试（2026-11-06 结果）；D4 关闭记录为 115/115 单元测试、70/70 GameTest（66/65 为历史）。
+- 设计对照：`design.md` 4.3 已选定严格原版结构（方案 A），不再等待“严格原版 vs 轻量覆写”对比；D4 稀疏 source-row 结构见 4.4 和 `docs/d4-section-holder-table.md`，当前已实现，最终独立审计为 PASS WITH RISKS。light 见 7.1；客户端两模式见 9；`getSections()` 见 10.2。
 
-仍未覆盖：`SectionMap` 权威化、`DormantSectionHolder`/read-through 删除、holder full status 驱动 tick/entity/BE/light；跨 dormant 边界的 neighbor/shape update 没有延迟或跳过；light 恢复仍是异步排队，物化后同 tick 内 layer 可能暂不可见；heightmap 在测试中与 read-through 顶部一致，但仍是 column 级数据，没有 section 级重建。`getSections()` 返回的 dense 数组中，dormant 位置只有空占位；过渡期调用方需要走 read-through 才能看到已保存数据，目标路径是 `SectionMap` load-on-access。
+当前待完成 / PASS WITH RISKS 后续项：H3b vertical 尾延迟（`viewDistance=18` vertical p95 88.083 / p99 146.002ms；idle `viewDistance=3` 历史对照 p50 2.758ms / p95 4.102ms / p99 5.756ms）、`Can't keep up!` 警告、`computedPositions` 簿记、block-entity/inventory persistence、same-tick chunk churn、残留 `processUnloads` 重入、pinned-row 扫描成本和覆盖缺口；holder full status 驱动 tick/entity/BE/light 的完整验证；跨 section 边界的 neighbor/shape update 时序；light 恢复异步排队导致物化后同 tick 内 layer 可能暂不可见；heightmap 仍是 column 级数据，没有 section 级重建。`getSections()` 返回的 dense 数组中，未物化位置只有空占位；调用方需要走 `SectionMap` load-on-access 获取数据。D4/P1-P2 sparse 合同通过并已关闭；P3/P4 仍未完成。Sodium/Iris 已通过游戏内初步验收，不声称 P4 standalone 已完成。
 
 ## 1. 现象（read-through 落地前的问题记录）
 
@@ -106,7 +112,7 @@ read-through 落地前，`LevelChunk.getBlockState(BlockPos)` / `getFluidState(i
 - 因此任何仍 active 的邻居方块读取休眠 section 都会得到空气；
 - 甘蔗 `canSurvive`、沙子 `canSurvive`、红石连接、流体更新、结构/方块实体逻辑都会看到错误状态。
 
-当前 `LevelChunkBlockAccessMixin`/`ChunkAccessMixin` 已用 `DormantSectionHolder` + `SectionStore` read-through 临时拦截部分读取，避免直接看到空气壳；该路径是临时兼容层，不是目标 load-on-access。
+报告时 `LevelChunkBlockAccessMixin`/`ChunkAccessMixin` 曾用 `DormantSectionHolder` + `SectionStore` read-through 临时拦截部分读取，避免直接看到空气壳；该路径是历史临时兼容层，不是当前 D4 目标 load-on-access。
 
 ### 3.3 tick/更新门控不完整
 
@@ -167,7 +173,7 @@ read-through 落地前，`LevelChunk.getBlockState(BlockPos)` / `getFluidState(i
 
 ## 5. 可选修复方案
 
-以下方案是问题分析期提出的候选；当前实现采用的是“方案 B 的过渡形态”，但 `design.md` 4.3 尚未决定最终模型。read-through/BitSet 只能作为临时兼容层，不能作为最终架构。
+以下方案是问题分析期提出的历史候选；报告时 D3 归档基线仍是“方案 B 的过渡形态”，但 `design.md` 4.3 已选定严格原版结构（方案 A），方案 B 已被否决，D4 稀疏 source-row 结构见 4.4。read-through/BitSet 只能作为临时兼容层，不能作为最终架构；D4 已实现，最终独立审计为 PASS WITH RISKS。
 
 ### 方案 A：立即安全回退（历史选项）
 
@@ -205,10 +211,10 @@ read-through 落地前，`LevelChunk.getBlockState(BlockPos)` / `getFluidState(i
 
 ## 6. 建议的修复顺序
 
-1. **模型决定**：按 `design.md` 4.3 对比严格原版 vs 轻量覆写；未决定前不声明 section 生命周期完成。
-2. **R1/R2**：`SectionMap`/`SectionHolder`/`SectionDistanceManager` 权威化；删除 `DormantSectionHolder`/BitSet/read-through，改为 load-on-access。保留 `getSections()` dense 空占位（design 10.2）。
+1. **模型决定**：`design.md` 4.3 已选定严格原版结构（方案 A），4.4 已规定 D4 稀疏 source-row 结构；D4 已实现，最终独立审计为 PASS WITH RISKS。旧“严格原版 vs 轻量覆写对比”不再作为当前门禁。
+2. **D4/R1/R2**：按 design 4.4 实现稀疏 source-row（`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行、level <= 33 的 source section 才物化；source ticket 消失后 demote/dematerialize/recycle；ACCESS 100 tick）；`SectionMap`/`SectionHolder`/`SectionDistanceManager` 权威化；删除 `DormantSectionHolder`/BitSet/read-through，改为 load-on-access。保留 `getSections()` dense 空占位（design 10.2）。
 3. **R3**：tick/entity/BE/light 由 holder full status 驱动；补齐 design 7.1 光照模型。
-4. **R4**：按 design 9 评估客户端两模式，按 design 12 做设计级验收。
+4. **R4**：按 design 9 评估客户端两模式，按 design 12 和 D4 证据做设计级验收。
 5. **测试**：
    - 跨 section 甘蔗/沙子/红石/流体/方块实体依赖；
    - section 休眠/恢复前后 `getBlockState`/`getFluidState`/`getHeight` 一致；
@@ -269,6 +275,6 @@ read-through 落地前，`LevelChunk.getBlockState(BlockPos)` / `getFluidState(i
 ## 8. 结论
 
 - 当前问题不是单个方块 bug，而是 **section 卸载语义不完整**：把 section 换成空气只实现了“数据腾空”，没有实现原版 chunk 卸载所依赖的整列原子生命周期、block 访问语义和客户端渲染语义。
-- `DormantSectionHolder` BitSet + read-through 是当前可运行的临时兼容层，不是最终架构；`SectionMap` 权威化和 holder full status 驱动仍未完成。
+- 本报告记录时 `DormantSectionHolder` BitSet + read-through 是可运行的临时兼容层，不是最终架构；D4/P1-P2 已关闭并按当前范围纳入主线，稀疏 source-row holder 以 `SectionMap` 为唯一 holder 表，最终独立审计为 PASS WITH RISKS。性能已由 H3a/H3b view18 场景覆盖；H3b vertical 尾延迟和 P3/P4 等仍作为已记录残余。
 - 原版 chunk 系统的关键是 **column 原子 + chunk 级 tick/渲染/存储**；它没有“已加载 chunk 内空气 section = 未加载”的概念。
-- 在实现 section-aware block 读取、更新门控和客户端渲染之前，不应默认启用方块 section 物化；最终模型以 `design.md` 4.3 的对比结论为准。
+- 在实现 section-aware block 读取、更新门控和客户端渲染之前，不应默认启用方块 section 物化；最终模型以 `design.md` 4.3/4.4 和 `docs/d4-section-holder-table.md` 为准。D4 已关闭，最终独立审计为 PASS WITH RISKS；H3 性能残余和 P3/P4 仍未完成，Sodium/Iris 已通过游戏内初步验收。

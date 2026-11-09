@@ -56,6 +56,10 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
         if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk chunk) {
             SectionRuntime runtime = SectionRuntime.get(level);
             if (runtime != null) {
@@ -66,6 +70,10 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onChunkUnload(ChunkEvent.Unload event) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
         if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk chunk) {
             SectionRuntime runtime = SectionRuntime.get(level);
             if (runtime != null) {
@@ -117,9 +125,11 @@ public final class SectionEvents {
         }
 
         long sectionPos = event.getPackedNewPos();
-        runtime.queueVisibility(
-                sectionPos,
-                runtime.isActive(sectionPos) ? Visibility.TICKING : Visibility.HIDDEN);
+        boolean active = runtime.isActive(sectionPos);
+        runtime.queueVisibility(sectionPos, active ? Visibility.TICKING : Visibility.HIDDEN);
+        if (!active) {
+            runtime.scheduleEntityExtraction(sectionPos);
+        }
     }
 
     @SubscribeEvent

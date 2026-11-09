@@ -21,11 +21,12 @@ public abstract class ChunkMapMixin {
 
     @WrapMethod(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z")
     private boolean maxy$saveWithSectionFlush(ChunkAccess chunk, Operation<Boolean> original) {
-        this.maxy$saveSectionsBeforeChunkSave(chunk);
-        return original.call(chunk);
+        boolean saved = original.call(chunk);
+        this.maxy$saveDirtySections(chunk);
+        return saved;
     }
 
-    private void maxy$saveSectionsBeforeChunkSave(ChunkAccess chunk) {
+    private void maxy$saveDirtySections(ChunkAccess chunk) {
         if (!(chunk instanceof LevelChunk)) {
             return;
         }
@@ -35,6 +36,6 @@ public abstract class ChunkMapMixin {
             return;
         }
 
-        runtime.saveSectionsForChunk(chunk);
+        runtime.saveDirtySectionsForChunk(chunk);
     }
 }

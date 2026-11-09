@@ -8,7 +8,7 @@
 
 适用范围：`docs/design.md` 9.1 Sodium/Iris 兼容模式与 9.2 standalone section-first 模式。
 
-**当前实现状态**：服务端仍是“原版 column 骨架 + section 覆盖层”，`SectionMap` 未权威化，`DormantSectionHolder`/read-through 是临时兼容层；客户端当前采用 air proxy，接近方案 A，但不是完整 section-first 服务端。本文的方案 A 是**目标兼容路径**，不能读成已实现。
+**最终状态（2026-11-08，取代下文旧 current-state 段落）**：D4/P1-P2 功能实现完成并获准纳入主线，最终独立审计为 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。当前架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss demote/dematerialize/recycle；view/entity/block simulation 为 `33/31/32`；ACCESS 为 100 tick bounded lease。证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`。**Sodium/Iris 已通过用户游戏内初步验收**；方案 A（air proxy）是当前兼容路径，不声称 P4 standalone section-absent 渲染完成。H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms；H3b vertical 尾延迟为已接受残余，P3/P4 仍冻结/延后。下文 2026-11-02 至 2026-11-07 的兼容性分析保留为历史。
 
 ## 1. 结论
 
@@ -91,7 +91,7 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
 
 ## 6. 建议
 
-1. 以方案 A 作为 **design 9.1 目标兼容路径**：服务端 section-first，客户端 column facade + 空 section 占位。当前服务端仍是覆盖层，必须先完成 R1-R4 才能达到该前提。
+1. 以方案 A 作为 **design 9.1 目标兼容路径**：服务端 section-first，客户端 column facade + 空 section 占位。D4/P1-P2 已关闭，Sodium/Iris 已通过用户游戏内初步验收；本次验收覆盖 air proxy + shader 初步运行，不声称 P4 standalone section-absent 渲染完成。P3 仍冻结。
 2. 方案 B 只作为实验开关，锁定 Sodium 0.8.13，不作为默认。
 3. “客户端不分配总高度数组”只属于 design 9.2 standalone 模式，不是 Sodium/Iris 兼容模式的强制验收；如果要在兼容模式下实现，必须接受：
    - 放弃 Iris/Sodium 自定义渲染，或
@@ -103,7 +103,7 @@ Iris 1.21.1 依赖 Sodium，并用内部 Mixin 接入：
    - Sodium Extra 选项。
    - F3 `RenderSection` 数量、内存、区块卸载/重载。
    - 方案 B 额外测试 shadow 闪烁、半透明排序、邻接面漏光。
-5. 当前只实现 air proxy；不要用当前 selftest/GameTest 结果声明 Sodium/Iris 兼容验收完成。
+5. 当前只实现 air proxy；游戏内初步验收已通过，但完整 P4/Sodium/Iris 兼容矩阵和 standalone section-absent 渲染仍未完成。
 
 ## 7. 参考
 

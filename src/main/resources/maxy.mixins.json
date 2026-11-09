@@ -13,10 +13,17 @@
     "ChunkAccessAccessor",
     "ChunkAccessMixin",
     "ChunkMapMixin",
+    "ChunkHolderMixin",
     "LightEngineAccessor",
     "LayerLightSectionStorageMixin",
     "ThreadedLevelLightEngineMixin",
-    "ClientboundLevelChunkPacketDataMixin"
+    "ClientboundLevelChunkPacketDataMixin",
+    "bench.SectionDistanceManagerBenchmarkMixin",
+    "bench.SectionRuntimeBenchmarkMixin",
+    "bench.SectionNetworkBenchmarkMixin",
+    "bench.SectionStoreBenchmarkMixin",
+    "bench.SectionEntityBridgeBenchmarkMixin",
+    "bench.VanillaSectionLightAdapterBenchmarkMixin"
   ],
   "client": [
     "client.CameraMixin",

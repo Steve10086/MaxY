@@ -1,5 +1,6 @@
 package com.maxy.mixin;
 
+import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
@@ -28,6 +29,10 @@ public abstract class ChunkAccessMixin {
             at = @At("HEAD"))
     private void maxy$ensureNoiseBiomeSection(
             int x, int y, int z, CallbackInfoReturnable<Holder<Biome>> cir) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return;
+        }
+
         if (!((Object) this instanceof LevelChunk chunk)) {
             return;
         }
@@ -54,6 +59,7 @@ public abstract class ChunkAccessMixin {
                 QuartPos.toSection(clampedY),
                 chunk.getPos().z);
         if (runtime.isSectionLoaded(sectionPos)) {
+            runtime.touchSectionAccess(sectionPos);
             return;
         }
 

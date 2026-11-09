@@ -2,7 +2,10 @@
 
 > **非规范/一次性记录，目标以 `docs/design.md` 与 `docs/readme.txt` 为准。** 本文是历史需求/决策记录，不再作为目标或当前状态依据；其中部分条目已被 `9f27064` 的设计修订覆盖。
 
-本文件只记录“用户确认的需求/范围变更/偏离”，不是设计目标本身。当前权威设计已由 PM 在 `9f27064` 修订：新增 4.3 section 生命周期模型（严格原版 vs 轻量覆写，待对比）、7.1 light 模型、9 客户端 Sodium/Iris 两模式、10.2 `getSections()` dense 占位、12/13/14 修正。
+**最终状态（2026-11-08，取代下文旧 current-state 段落）**：D4/P1-P2 功能实现完成并获准纳入主线；最终独立审计 **PASS WITH RISKS**，剩余风险不阻塞 D4 关闭。当前架构：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表，BFS 止于 `FULL_SECTION_LEVEL`，level 34..44 无 holder 行；source loss demote/dematerialize/recycle；view/entity/block simulation 为 `33/31/32`；ACCESS 为 100 tick bounded lease。证据：115/115 单元测试、70/70 GameTest、客户端 autotest `PASS_WITH_WARNINGS` failures=0、`verifyProblems=0`、`restoreDrift=0`；`ChunkHolderMixin` 将增量 light packet 发给所有 tracking 玩家，目标 `(54,-29,46)` client/server sky 均为 `0`。Sodium/Iris 已通过用户游戏内初步验收，不声称 P4 standalone 已完成。H3 最新：view18 static p50 9.320 / p95 15.567 / p99 21.590ms；horizontal p50 22.878 / p95 53.720 / p99 64.379ms；vertical p50 36.225 / p95 88.083 / p99 146.002ms；H3b vertical 尾延迟为已接受残余，P3/P4 仍冻结/延后。下文 D1-D7 决策记录保留为历史。
+
+本文件只记录“用户确认的需求/范围变更/偏离”，不是设计目标本身。`9f27064` 曾修订 `design.md` 4.3/7.1/9/10.2/12/13/14。后续状态（2026-11-07）：`design.md` 4.3 已选定严格原版结构（方案 A），4.4 规定 D4 稀疏 source-row 结构；D3 已归档于 `1aea640`，失败的 D4 holder-ring 候选已归档于 `ac3ed20`（分支 `archive/d4-failed-candidate`），当前分支 `d4-unified-holder` 从 `1aea640` 开始。D4/P1-P2 稀疏 source-row 实现已在工作区完成（未提交，见 `docs/d4-implementation-record.md`）；最终独立审计 `docs/d4-audit-report.md` 为 **PASS WITH RISKS**：functional D4/P1-P2 sparse source-row 合同通过，独立证据 115/115 单元测试、66/66 GameTest。历史证据：审计时 113/65（修复前）、D4 前 106/63。
+**2026-11-07 sparse source-row addendum（取代旧 unified/full-ring 与“性能未测量”表述）**：`SectionMap` 是唯一 holder 表；`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；level 34..44 不创建 holder 行；source ticket 消失后 demote/dematerialize 并回收；存在真实玩家在线时 strict-view gate 生效，允许 vanilla forced chunk。Freecam 为纯客户端功能；严格 autotest 在偏移 -4/+4/+6/+8/+12 无服务端 holder/ticket/materialization，-3..+3 loaded/active；客户端 autotest `PASS_WITH_WARNINGS` failures=0 warnings=1、`verifyProblems=0`；idle `viewDistance=3` 稳定后 p50 2.758ms / p95 4.102ms / p99 5.756ms，rested holders=343/storeSections=343。剩余风险包括 Sodium/Iris 运行时、P3/P4、view-movement/larger-distance/write-heavy 性能、block-entity/inventory persistence、same-tick chunk churn、`Can't keep up!` 警告、`computedPositions` 簿记、`design.md` 13/14 过期（D4 范围外）、残留 `processUnloads` 重入、pinned-row 扫描成本和覆盖缺口。D4 不是最终完成；P3 仍冻结。本文 D1-D7 是需求决策编号，不是 D3/D4 工作流编号；其中“模型待对比/待决定”的表述为历史，以 `design.md` 4.3/4.4 为准。
 
 ## 0. 文档权威顺序（当前）
 
@@ -20,8 +23,8 @@
 - 内容：section 必须使用与 `ChunkMap`/`ChunkHolder`/`DistanceManager`/`ChunkLevel`/`FullChunkStatus` 对应的完整结构；`SectionMap`/`SectionHolder`/`SectionDistanceManager` 必须是生命周期权威。
 - 禁止：把 `dormant` 做成 BitSet + read-through 的混合产物；把 `activeCounts`/`activeByChunk` 当实际状态；用伪 future/伪 `SectionStatus` 冒充生命周期。
 - 目标状态：没有 `SectionHolder` = 未加载；需要访问时通过 `SectionMap.ensureSection(pos, FULL)` load-on-access；neighbor/shape update 复用原版 `NeighborUpdater`，不自造 pending 队列。
-- 当前状态：未完成；当前 read-through/BitSet 是临时兼容层，必须由 R1/R2 删除。
-- 历史注记：最终采用严格原版结构还是轻量覆写，以 `design.md` 4.3 的对比结论为准；本条记录的是当时确认的严格原版方向。
+- 当前状态：D4/P1-P2 稀疏 source-row holder 已完成并关闭；`SectionMap` 是唯一 holder 表，`SectionDistanceManager` 保留紧凑 `levels` 表保存传播 level，BFS 在 `FULL_SECTION_LEVEL` 停止；`activeCounts`/`activeByChunk` 为派生缓存。当前未发现 `DormantSectionHolder`/read-through 符号；最终独立审计为 PASS WITH RISKS，H3a/H3b view18 性能证据已补齐，P3/P4 仍未完成。
+- 历史注记：`design.md` 4.3 后续已选定严格原版结构（方案 A），4.4 规定 D4 稀疏 source-row 结构；本条记录的是当时确认的严格原版方向。
 
 ### D2：客户端继续 air proxy（2026-11-02）
 
@@ -52,20 +55,21 @@
 - 来源：当前范围决定。
 - 内容：当前只做服务端 section 生命周期/存储/加载/tick/light/实体/BE，不实现 P3 的 section 级 3D 生成。
 - 偏离：`design.md` 1.3 决定 2 要求 demo 正式版包含完整 section 生成；当前里程碑不是完整 demo 验收。
-- 历史注记：demo 目标仍是完整 section 生成；当前只是里程碑范围延后，不能把“当前不含 P3”写成设计目标。
+- 历史注记：demo 目标仍是完整 section 生成；当前只是里程碑范围延后，不能把“当前不含 P3”写成设计目标。`design.md` 4.4 当前状态补充：P3 仍冻结，P1/P2 门禁通过前不开始。
 - 影响：`SectionStatus` 在当前覆盖层只允许 EMPTY/FULL；中间生成阶段留到 P3；不得伪造生成阶段。
 
 ### D6：`dormant` 是派生术语，不是原版状态（2026-11-02）
 
 - 来源：用户质询。
 - 内容：原版没有 section 级 dormant；目标状态是“无 SectionHolder / INACCESSIBLE”，由 ticket/full status 派生；BitSet/read-through 只能作为临时缓存，不能作为语义状态。
-- 影响：R1/R2 删除 `DormantSectionHolder`/BitSet/read-through；文档不得把 dormant 写成原版生命周期状态。
+- 影响：D4/R2 删除 `DormantSectionHolder`/BitSet/read-through；文档不得把 dormant 写成原版生命周期状态。D4 已实现，当前工作区未发现 `DormantSectionHolder`/read-through 符号；最终独立审计为 PASS WITH RISKS。
 
 ### D7：Iris/Sodium 兼容目标（2026-11-02）
 
 - 来源：用户关注光影。
 - 内容：目标栈 NeoForge 21.1.265 + Sodium 0.8.13 + Iris 1.8.14-beta.1；客户端保持 air proxy；不做自定义 section 渲染。
 - 影响：不实现 section-absent 客户端渲染；该决定对应 `design.md` 9.1；如果未来要求 standalone 稀疏渲染，按 9.2 双模式处理。
+- 当前状态（2026-11-08）：Sodium/Iris 已通过用户游戏内初步验收；这是兼容路径的运行时验证，不声称 P4 standalone section-absent 渲染完成。
 
 ## 2. 对派生文档的约束
 

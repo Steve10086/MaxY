@@ -9,10 +9,14 @@ public final class SectionTicketType<T> {
             new SectionTicketType<>("PLAYER", Comparator.<UUID>naturalOrder(), 0L);
     public static final SectionTicketType<UUID> FORCED =
             new SectionTicketType<>("FORCED", Comparator.<UUID>naturalOrder(), 0L);
+    public static final SectionTicketType<UUID> SIMULATION =
+            new SectionTicketType<>("SIMULATION", Comparator.<UUID>naturalOrder(), 0L);
+    public static final SectionTicketType<UUID> BLOCK_SIMULATION =
+            new SectionTicketType<>("BLOCK_SIMULATION", Comparator.<UUID>naturalOrder(), 0L);
     public static final SectionTicketType<Long> ACTIVE =
             new SectionTicketType<>("ACTIVE", Comparator.<Long>naturalOrder(), 0L);
     public static final SectionTicketType<Long> ACCESS =
-            new SectionTicketType<>("ACCESS", Comparator.<Long>naturalOrder(), 2L);
+            new SectionTicketType<>("ACCESS", Comparator.<Long>naturalOrder(), 100L);
     public static final SectionTicketType<Long> UNKNOWN =
             new SectionTicketType<>("UNKNOWN", Comparator.<Long>naturalOrder(), 1L);
 

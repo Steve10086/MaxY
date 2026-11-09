@@ -4,142 +4,129 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
 class SectionMapEnsureSectionTest {
     @Test
-    void createsHolderInTheUpdatingMapAtTheRequestedStatus() {
+    void createsTheLevelRowAtTheRequestedStatus() {
         SectionMap map = new SectionMap();
         long pos = key(4, -1, -7);
 
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.FULL);
+        SectionHolder holder = map.getOrCreate(pos, SectionLevel.byStatus(FullSectionStatus.FULL));
 
         assertEquals(pos, holder.getPos());
         assertEquals(SectionLevel.byStatus(FullSectionStatus.FULL), holder.getTicketLevel());
         assertSame(FullSectionStatus.FULL, holder.getFullStatus());
-        assertSame(holder, map.getUpdatingSection(pos));
-        assertNull(map.getVisibleSection(pos));
+        assertSame(holder, map.getSection(pos));
         assertEquals(1, map.size());
-        assertEquals(0, map.visibleSize());
     }
 
     @Test
-    void repeatedEnsureIsIdempotent() {
+    void repeatedLevelRowRequestsAreIdempotent() {
         SectionMap map = new SectionMap();
         long pos = key(0, 0, 0);
 
-        SectionHolder first = map.ensureSection(pos, FullSectionStatus.BLOCK_TICKING);
-        map.promote();
-        assertFalse(map.isModified());
+        SectionHolder first = map.getOrCreate(
+                pos,
+                SectionLevel.byStatus(FullSectionStatus.BLOCK_TICKING));
+        map.clearChanged();
 
-        SectionHolder second = map.ensureSection(pos, FullSectionStatus.BLOCK_TICKING);
+        SectionHolder second = map.getOrCreate(
+                pos,
+                SectionLevel.byStatus(FullSectionStatus.FULL));
 
         assertSame(first, second);
         assertEquals(SectionLevel.byStatus(FullSectionStatus.BLOCK_TICKING), second.getTicketLevel());
         assertEquals(1, map.size());
-        assertSame(second, map.getUpdatingSection(pos));
-        assertFalse(map.isModified());
         assertFalse(map.hasWork());
     }
 
     @Test
-    void existingHolderIsNotDowngraded() {
-        SectionMap map = new SectionMap();
-        long pos = key(2, 3, -4);
-
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.ENTITY_TICKING);
-
-        assertSame(holder, map.ensureSection(pos, FullSectionStatus.BLOCK_TICKING));
-        assertSame(holder, map.ensureSection(pos, FullSectionStatus.FULL));
-        assertEquals(SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING), holder.getTicketLevel());
-        assertSame(FullSectionStatus.ENTITY_TICKING, holder.getFullStatus());
-    }
-
-    @Test
-    void higherStatusRequestPromotesTheExistingHolder() {
+    void levelChangesUseTheSameHolderRow() {
         SectionMap map = new SectionMap();
         long pos = key(-6, 1, 5);
-
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.FULL);
+        SectionHolder holder = map.getOrCreate(pos, SectionLevel.FULL_SECTION_LEVEL);
         assertEquals(SectionLevel.FULL_SECTION_LEVEL, holder.getTicketLevel());
 
-        assertSame(holder, map.ensureSection(pos, FullSectionStatus.BLOCK_TICKING));
+        assertTrue(map.setLevel(pos, SectionLevel.BLOCK_TICKING_LEVEL));
+        assertSame(holder, map.getSection(pos));
         assertEquals(SectionLevel.BLOCK_TICKING_LEVEL, holder.getTicketLevel());
         assertSame(FullSectionStatus.BLOCK_TICKING, holder.getFullStatus());
 
-        assertSame(holder, map.ensureSection(pos, FullSectionStatus.ENTITY_TICKING));
+        assertTrue(map.setLevel(pos, SectionLevel.ENTITY_TICKING_LEVEL));
+        assertSame(holder, map.getSection(pos));
         assertEquals(SectionLevel.ENTITY_TICKING_LEVEL, holder.getTicketLevel());
         assertSame(FullSectionStatus.ENTITY_TICKING, holder.getFullStatus());
+        assertEquals(1, map.size());
     }
 
     @Test
-    void ensureOnlyEntersTheUpdatingMapUntilPromotion() {
+    void rowsAboveFullRemainInTheLevelGraphButAreNotDataRows() {
         SectionMap map = new SectionMap();
         long pos = key(1, -2, 3);
 
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.FULL);
-        assertSame(holder, map.getUpdatingSection(pos));
-        assertNull(map.getVisibleSection(pos));
+        SectionHolder holder = map.getOrCreate(pos, SectionLevel.FULL_SECTION_LEVEL + 1);
+        assertTrue(holder.isInLevelGraph());
+        assertFalse(holder.isDataLevel());
+        assertSame(FullSectionStatus.INACCESSIBLE, holder.getFullStatus());
+        assertSame(holder, map.getSection(pos));
 
-        assertTrue(map.promote());
-        assertSame(holder, map.getUpdatingSection(pos));
-        assertSame(holder, map.getVisibleSection(pos));
+        assertTrue(map.setLevel(pos, SectionLevel.FULL_SECTION_LEVEL));
+        assertTrue(holder.isDataLevel());
+        assertSame(FullSectionStatus.FULL, holder.getFullStatus());
+        assertSame(holder, map.getSection(pos));
     }
 
     @Test
-    void ensureRestoresAVisibleHolderIntoTheUpdatingMap() {
-        SectionMap map = new SectionMap();
-        long pos = key(-8, 0, 9);
-
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.FULL);
-        map.promote();
-        map.removeUpdatingSection(pos);
-
-        assertNull(map.getUpdatingSection(pos));
-        assertSame(holder, map.getVisibleSection(pos));
-
-        SectionHolder restored = map.ensureSection(pos, FullSectionStatus.BLOCK_TICKING);
-
-        assertSame(holder, restored);
-        assertSame(holder, map.getUpdatingSection(pos));
-        assertSame(holder, map.getVisibleSection(pos));
-        assertEquals(SectionLevel.BLOCK_TICKING_LEVEL, holder.getTicketLevel());
-    }
-
-    @Test
-    void ensureCancelsAPendingUnload() {
+    void rowsAboveMaxAreOnlyRecycledThroughPendingUnload() {
         SectionMap map = new SectionMap();
         long pos = key(5, 0, -5);
+        SectionHolder holder = map.getOrCreate(pos, SectionLevel.MAX_LEVEL);
+        assertTrue(map.setLevel(pos, SectionLevel.MAX_LEVEL + 1));
+        map.markPendingUnload(pos);
 
-        SectionHolder holder = map.ensureSection(pos, FullSectionStatus.FULL);
-        map.scheduleUnload(pos, holder);
-
-        assertNull(map.getUpdatingSection(pos));
-        assertEquals(1, map.pendingUnloadCount());
-
-        SectionHolder restored = map.ensureSection(pos, FullSectionStatus.FULL);
-
-        assertSame(holder, restored);
-        assertSame(holder, map.getUpdatingSection(pos));
-        assertEquals(0, map.pendingUnloadCount());
+        List<SectionHolder> unloaded = new ArrayList<>();
+        assertEquals(1, map.processUnloads(1, unloaded::add));
+        assertEquals(List.of(holder), unloaded);
+        assertNull(map.getSection(pos));
+        assertEquals(SectionLevel.MAX_LEVEL + 1, map.getLevel(pos));
     }
 
     @Test
-    void rejectsInaccessibleWithoutCreatingAHolder() {
+    void pendingRowIsWokenByARealLevelRowAgain() {
+        SectionMap map = new SectionMap();
+        long pos = key(-8, 0, 9);
+        SectionHolder holder = map.getOrCreate(pos, SectionLevel.MAX_LEVEL + 1);
+        map.markPendingUnload(pos);
+
+        assertTrue(map.setLevel(pos, SectionLevel.FULL_SECTION_LEVEL));
+        assertSame(holder, map.getSection(pos));
+        assertFalse(map.isPendingUnload(pos));
+
+        List<SectionHolder> unloaded = new ArrayList<>();
+        assertEquals(0, map.processUnloads(1, unloaded::add));
+        assertTrue(unloaded.isEmpty());
+        assertEquals(1, map.size());
+    }
+
+    @Test
+    void removingTheRowRemovesItsLevelAndPendingState() {
         SectionMap map = new SectionMap();
         long pos = key(3, 3, 3);
+        map.getOrCreate(pos, SectionLevel.MAX_LEVEL + 1);
+        map.markPendingUnload(pos);
 
-        assertThrows(IllegalArgumentException.class, () -> map.ensureSection(pos, FullSectionStatus.INACCESSIBLE));
-
-        assertNull(map.getUpdatingSection(pos));
-        assertNull(map.getVisibleSection(pos));
+        assertTrue(map.remove(pos));
+        assertNull(map.getSection(pos));
+        assertFalse(map.isPendingUnload(pos));
+        assertEquals(SectionLevel.MAX_LEVEL + 1, map.getLevel(pos));
         assertEquals(0, map.size());
-        assertEquals(0, map.visibleSize());
         assertEquals(0, map.pendingUnloadCount());
-        assertFalse(map.isModified());
     }
 
     private static long key(int x, int y, int z) {

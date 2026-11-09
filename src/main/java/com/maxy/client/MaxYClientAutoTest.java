@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.maxy.MaxYMod;
+import com.maxy.debug.SectionNetworkProbe;
 import com.maxy.section.SectionHolder;
 import com.maxy.section.SectionRuntime;
 
@@ -25,7 +26,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
@@ -36,8 +39,10 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 
 @EventBusSubscriber(modid = MaxYMod.MODID, value = Dist.CLIENT)
 public final class MaxYClientAutoTest {
-    private static final boolean ENABLED = Boolean.getBoolean("maxy.autotest");
+    private static final boolean ENABLED = Boolean.getBoolean("maxy.autotest")
+            && !Boolean.getBoolean("maxy.autotest.skip");
     private static final boolean LIGHT_ONLY = Boolean.getBoolean("maxy.autotest.lightOnly");
+    private static final String LIGHT_PLACE = System.getProperty("maxy.autotest.lightPlace", "");
     private static final int WORLD_STABLE_TICKS = 40;
     private static final int LIGHT_ONLY_SETTLE_TICKS = 100;
     private static final int LIGHT_ONLY_REPORT_TICKS = 40;
@@ -52,6 +57,7 @@ public final class MaxYClientAutoTest {
     private static final int CONTINUOUS_SERVER_SAMPLE_INTERVAL = 5;
     private static final int CONTINUOUS_LOG_INTERVAL = 5;
     private static final int RESTORE_TICKS = 20;
+    private static final int IDLE_TICKS = 300;
     private static final int FINALIZATION_FALLBACK_TICKS = 200;
     private static final int BOUNDARY_FAILURE_TRANSITIONS = 2;
     private static final int[] VERTICAL_SECTION_OFFSETS = {-4, -3, -2, -1, 0, 1, 2, 3, 4, 6, 8, 12};
@@ -77,6 +83,7 @@ public final class MaxYClientAutoTest {
     private static boolean verifyWarningLogged;
     private static boolean teleportDispatched;
     private static boolean lightChecksDispatched;
+    private static boolean lightPlaceDispatched;
 
     private static Vec3 baselinePlayerPos = Vec3.ZERO;
     private static SectionPos baselinePlayerSection = SectionPos.of(0, 0, 0);
@@ -198,8 +205,70 @@ public final class MaxYClientAutoTest {
                 section(baselinePlayerSection),
                 section(baselineCameraSection),
                 baselineLoadedChunks);
+        SectionNetworkProbe.reset();
+        SectionNetworkProbe.enabled = true;
+        if (!LIGHT_PLACE.isBlank()) {
+            ClientCommandHandler.runCommand("maxyclientlight record");
+        }
+        scheduleLightPlacement(mc);
         stage = Stage.LIGHT_ONLY;
         stageTicks = 0;
+    }
+
+    private static void scheduleLightPlacement(Minecraft mc) {
+        if (lightPlaceDispatched || LIGHT_PLACE.isBlank()) {
+            return;
+        }
+
+        lightPlaceDispatched = true;
+        String[] parts = LIGHT_PLACE.split(",");
+        if (parts.length != 3) {
+            addWarning("invalid light placement '" + LIGHT_PLACE + "' (expected x,y,z)");
+            return;
+        }
+
+        int x;
+        int y;
+        int z;
+        try {
+            x = Integer.parseInt(parts[0].trim());
+            y = Integer.parseInt(parts[1].trim());
+            z = Integer.parseInt(parts[2].trim());
+        } catch (NumberFormatException exception) {
+            addWarning("invalid light placement '" + LIGHT_PLACE + "': " + exception.getMessage());
+            return;
+        }
+
+        MinecraftServer server = mc.getSingleplayerServer();
+        if (server == null) {
+            addWarning("light placement requested without an integrated server");
+            return;
+        }
+
+        ResourceKey<Level> dimension = mc.level.dimension();
+        server.execute(() -> {
+            ServerLevel level = server.getLevel(dimension);
+            if (level == null) {
+                addWarning("light placement dimension is not available: " + dimension.location());
+                return;
+            }
+
+            ChunkPos chunkPos = new ChunkPos(SectionPos.blockToSectionCoord(x), SectionPos.blockToSectionCoord(z));
+            int roofY = y + 2;
+            for (int localX = 0; localX < 16; localX++) {
+                for (int localZ = 0; localZ < 16; localZ++) {
+                    level.setBlock(
+                            new BlockPos(chunkPos.getMinBlockX() + localX, roofY, chunkPos.getMinBlockZ() + localZ),
+                            Blocks.STONE.defaultBlockState(),
+                            3);
+                }
+            }
+            MaxYMod.LOGGER.info(
+                    "[MaxYAutoTest] LIGHT_PLACE chunk={} roofY={} sample={}",
+                    chunkPos,
+                    roofY,
+                    vec(new Vec3(x, y, z)));
+        });
     }
 
     private static void startRun(Minecraft mc) {
@@ -345,8 +414,17 @@ public final class MaxYClientAutoTest {
                             + formatDecimal(maxCameraError));
                 }
 
-                MaxYMod.LOGGER.info("[MaxYAutoTest] STATE state=DONE runTick={} restoreDrift={}",
-                        runTicks, formatDecimal(restoreDrift));
+                MaxYMod.LOGGER.info("[MaxYAutoTest] STATE state=IDLE runTick={} restoreDrift={} idleTicks={}",
+                        runTicks, formatDecimal(restoreDrift), IDLE_TICKS);
+                stage = Stage.IDLE;
+                stageTicks = 0;
+            }
+            case IDLE -> {
+                if (stageTicks < IDLE_TICKS) {
+                    return;
+                }
+
+                MaxYMod.LOGGER.info("[MaxYAutoTest] STATE state=DONE runTick={}", runTicks);
                 stage = Stage.DONE;
                 finish(mc);
             }
@@ -519,6 +597,10 @@ public final class MaxYClientAutoTest {
                 if (!handled) {
                     addWarning("light target command was not handled: " + command);
                 }
+                if (!LIGHT_PLACE.isBlank()) {
+                    ClientCommandHandler.runCommand(
+                            "maxyclientlight pull " + pos.getX() + " " + pos.getY() + " " + pos.getZ());
+                }
             } catch (NumberFormatException exception) {
                 addFailure("invalid light target '" + value + "': " + exception.getMessage());
             } catch (RuntimeException exception) {
@@ -663,6 +745,8 @@ public final class MaxYClientAutoTest {
     private static void scheduleStaticServerSample(Minecraft mc, StaticProbe probe, int sampleIndex) {
         MinecraftServer server = mc.getSingleplayerServer();
         if (server == null) {
+            addFailure("no integrated server for freecam assertion at offsetSections=+"
+                    + probe.target.offsetSections());
             MaxYMod.LOGGER.info(
                     "[MaxYAutoTest] EDGE_SERVER offsetSections=+{} sample={} available=false reason=no-integrated-server",
                     probe.target.offsetSections(),
@@ -831,6 +915,38 @@ public final class MaxYClientAutoTest {
                     + " holderFlips=" + holderFlips
                     + " ticketFlips=" + ticketFlips
                     + " serverStateFlips=" + serverStateFlips);
+        }
+
+        int viewDistance = Minecraft.getInstance().options.getEffectiveRenderDistance();
+        int targetOffsetFromPlayer = probe.target.sectionY() - playerSectionY;
+        if (FreeCamera.isActive()
+                && Math.abs(targetOffsetFromPlayer) > viewDistance) {
+            if (serverSamples.isEmpty()) {
+                addFailure("freecam assertion had no server samples at offsetSections="
+                        + probe.target.offsetSections());
+                return;
+            }
+
+            for (ServerScanSample sample : serverSamples) {
+                if (!sample.loaded()
+                        && !sample.active()
+                        && !sample.holderPresent()
+                        && sample.tickets() == 0) {
+                    continue;
+                }
+
+                addFailure("freecam allocated server section state outside player view distance:"
+                        + " offsetSections=" + probe.target.offsetSections()
+                        + " viewDistance=" + viewDistance
+                        + " sample=" + sample.sampleIndex()
+                        + " section=" + sectionLong(sample.cameraSection())
+                        + " loaded=" + sample.loaded()
+                        + " active=" + sample.active()
+                        + " holder=" + sample.holderPresent()
+                        + " holderStatus=" + sample.holderStatus()
+                        + " tickets=" + sample.tickets());
+                return;
+            }
         }
     }
 
@@ -1705,6 +1821,14 @@ public final class MaxYClientAutoTest {
             int holderTicket = holder == null ? -1 : holder.getTicketLevel();
             int holderReferences = holder == null ? -1 : holder.getReferenceCount();
 
+            if ("BASELINE".equals(state) && (!cameraSectionLoaded || !cameraSectionActive)) {
+                addFailure("baseline player section is not loaded/active at " + section(cameraSection)
+                        + ": loaded=" + cameraSectionLoaded
+                        + " active=" + cameraSectionActive
+                        + " holder=" + (holder != null)
+                        + " tickets=" + cameraTickets);
+            }
+
             ServerPlayer player = server.getPlayerList().getPlayer(playerId);
             Vec3 playerPos = player == null ? null : player.position();
             double serverPlayerDrift = -1.0D;
@@ -1741,7 +1865,8 @@ public final class MaxYClientAutoTest {
                             + "storeSections={} storeChunks={} players={} forcedViews={} tickets={} "
                             + "playerSection={} cameraSection={} cameraSectionLoaded={} cameraSectionActive={} "
                             + "cameraSectionHolder={} cameraHolderStatus={} cameraHolderTicket={} cameraHolderRefs={} "
-                            + "cameraTickets={} serverPlayerPos={} serverPlayerDrift={} verifyProblems={} firstProblem={}",
+                            + "cameraTickets={} serverPlayerPos={} serverPlayerDrift={} sectionTickMs={} "
+                            + "verifyProblems={} firstProblem={}",
                     state,
                     runTick,
                     levelTick,
@@ -1768,6 +1893,7 @@ public final class MaxYClientAutoTest {
                     cameraTickets,
                     vec(playerPos),
                     formatDecimal(serverPlayerDrift),
+                    formatDecimal(stats.lastTickNanos() / 1_000_000.0D),
                     lastVerifyProblems,
                     firstVerifyProblem.isEmpty() ? "none" : firstVerifyProblem);
         } catch (RuntimeException exception) {
@@ -1991,6 +2117,7 @@ public final class MaxYClientAutoTest {
         CONTINUOUS,
         CONTINUOUS_SETTLE,
         RESTORE,
+        IDLE,
         LIGHT_ONLY,
         DONE
     }

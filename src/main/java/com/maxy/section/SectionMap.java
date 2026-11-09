@@ -1,113 +1,73 @@
 package com.maxy.section;
 
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+
 public final class SectionMap {
-    private final LinkedHashMap<Long, SectionHolder> updatingSections = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, SectionHolder> visibleSections = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, SectionHolder> pendingUnloads = new LinkedHashMap<>();
-    private final Set<Long> toDrop = new LinkedHashSet<>();
-    private boolean modified;
-
-    public SectionHolder getUpdatingSection(long pos) {
-        return this.updatingSections.get(pos);
-    }
-
-    public SectionHolder getVisibleSection(long pos) {
-        return this.visibleSections.get(pos);
-    }
+    private final Long2ObjectOpenHashMap<SectionHolder> holders = new Long2ObjectOpenHashMap<>();
+    private final LongLinkedOpenHashSet pendingUnloads = new LongLinkedOpenHashSet();
+    private final LongLinkedOpenHashSet changed = new LongLinkedOpenHashSet();
 
     public SectionHolder getSection(long pos) {
-        SectionHolder holder = this.updatingSections.get(pos);
-        if (holder == null) {
-            holder = this.visibleSections.get(pos);
-        }
-        if (holder == null) {
-            holder = this.pendingUnloads.get(pos);
-        }
-
-        return holder;
+        return this.holders.get(pos);
     }
 
-    public SectionHolder ensureSection(long pos, FullSectionStatus status) {
-        Objects.requireNonNull(status, "status");
-        if (status == FullSectionStatus.INACCESSIBLE) {
-            throw new IllegalArgumentException("ensureSection only supports loadable statuses");
-        }
-
-        int ticketLevel = SectionLevel.byStatus(status);
-        SectionHolder holder = this.updatingSections.get(pos);
+    public SectionHolder getOrCreate(long pos, int level) {
+        SectionHolder holder = this.holders.get(pos);
         if (holder != null) {
-            if (ticketLevel < holder.getTicketLevel()) {
-                holder.setTicketLevel(ticketLevel);
-                this.modified = true;
-            }
-
             return holder;
         }
 
-        holder = this.visibleSections.get(pos);
-        if (holder == null) {
-            holder = this.pendingUnloads.get(pos);
-        }
-        if (holder == null) {
-            holder = new SectionHolder(pos, ticketLevel);
-        } else if (ticketLevel < holder.getTicketLevel()) {
-            holder.setTicketLevel(ticketLevel);
-        }
-
-        this.putUpdatingSection(pos, holder);
+        holder = new SectionHolder(pos, level);
+        this.holders.put(pos, holder);
+        this.changed.add(pos);
         return holder;
     }
 
-    public SectionHolder putUpdatingSection(long pos, SectionHolder holder) {
-        Objects.requireNonNull(holder, "holder");
-        SectionHolder previous = this.updatingSections.put(pos, holder);
+    public int getLevel(long pos) {
+        SectionHolder holder = this.holders.get(pos);
+        return holder == null ? SectionLevel.MAX_LEVEL + 1 : holder.getTicketLevel();
+    }
+
+    public boolean setLevel(long pos, int level) {
+        SectionHolder holder = this.holders.get(pos);
+        if (holder == null) {
+            return false;
+        }
+
+        int previous = holder.getTicketLevel();
+        if (previous == level) {
+            return false;
+        }
+
+        holder.setTicketLevel(level);
         this.pendingUnloads.remove(pos);
-        this.toDrop.remove(pos);
-        this.modified = true;
-        return previous;
+        this.changed.add(pos);
+        return true;
     }
 
-    public SectionHolder removeUpdatingSection(long pos) {
-        SectionHolder removed = this.updatingSections.remove(pos);
-        if (removed != null) {
-            this.modified = true;
+    public boolean remove(long pos) {
+        SectionHolder removed = this.holders.remove(pos);
+        this.pendingUnloads.remove(pos);
+        this.changed.remove(pos);
+        return removed != null;
+    }
+
+    public void markPendingUnload(long pos) {
+        if (this.holders.containsKey(pos)) {
+            this.pendingUnloads.add(pos);
         }
-
-        return removed;
     }
 
-    public boolean promote() {
-        boolean changed = !this.visibleSections.equals(this.updatingSections);
-        if (changed) {
-            this.visibleSections.clear();
-            this.visibleSections.putAll(this.updatingSections);
-        }
-
-        this.modified = false;
-        return changed;
-    }
-
-    public void scheduleUnload(long pos, SectionHolder holder) {
-        Objects.requireNonNull(holder, "holder");
-        if (this.updatingSections.get(pos) == holder) {
-            this.updatingSections.remove(pos);
-        }
-
-        this.pendingUnloads.put(pos, holder);
-        this.modified = true;
-    }
-
-    public void markToDrop(long pos) {
-        this.toDrop.add(pos);
+    public boolean isPendingUnload(long pos) {
+        return this.pendingUnloads.contains(pos);
     }
 
     public int processUnloads(int budget, Consumer<SectionHolder> unloadAction) {
@@ -117,70 +77,47 @@ public final class SectionMap {
         }
 
         int processed = 0;
-        Iterator<Map.Entry<Long, SectionHolder>> iterator = this.pendingUnloads.entrySet().iterator();
+        LongIterator iterator = this.pendingUnloads.iterator();
         while (iterator.hasNext() && processed < budget) {
-            Map.Entry<Long, SectionHolder> entry = iterator.next();
+            long pos = iterator.nextLong();
+            SectionHolder holder = this.holders.get(pos);
+            if (holder == null) {
+                iterator.remove();
+                continue;
+            }
+
+            if (holder.getTicketLevel() <= SectionLevel.FULL_SECTION_LEVEL
+                    || holder.getReferenceCount() > 0
+                    || holder.hasGenerationFuture()) {
+                continue;
+            }
+
             iterator.remove();
-
-            long pos = entry.getKey();
-            SectionHolder holder = entry.getValue();
-            this.toDrop.remove(pos);
-            if (this.updatingSections.get(pos) == holder) {
-                this.updatingSections.remove(pos);
-            }
-            if (this.visibleSections.get(pos) == holder) {
-                this.visibleSections.remove(pos);
-            }
-
+            this.holders.remove(pos);
+            this.changed.remove(pos);
             unloadAction.accept(holder);
             processed++;
-        }
-
-        Iterator<Long> dropIterator = this.toDrop.iterator();
-        while (dropIterator.hasNext()) {
-            long pos = dropIterator.next();
-            dropIterator.remove();
-
-            SectionHolder holder = this.pendingUnloads.remove(pos);
-            SectionHolder updating = this.updatingSections.remove(pos);
-            SectionHolder visible = this.visibleSections.remove(pos);
-            if (holder == null) {
-                holder = updating;
-            }
-            if (holder == null) {
-                holder = visible;
-            }
-
-            if (holder != null) {
-                unloadAction.accept(holder);
-                processed++;
-            }
         }
 
         return processed;
     }
 
-    public List<SectionHolder> getVisibleSections() {
-        return List.copyOf(this.visibleSections.values());
+    public Set<Long> getChanged() {
+        return this.changed;
     }
 
-    public List<SectionHolder> getUpdatingSections() {
-        return List.copyOf(this.updatingSections.values());
+    public Set<Long> drainChanged() {
+        Set<Long> drained = new LongLinkedOpenHashSet(this.changed);
+        this.changed.clear();
+        return drained;
     }
 
-    public List<SectionHolder> getPendingUnloadSections() {
-        return List.copyOf(this.pendingUnloads.values());
+    public void clearChanged() {
+        this.changed.clear();
     }
 
     public List<SectionHolder> getAllSections() {
-        LinkedHashMap<Long, SectionHolder> all = new LinkedHashMap<>(this.pendingUnloads);
-        all.putAll(this.updatingSections);
-        all.putAll(this.visibleSections);
-        return List.copyOf(all.values());
-    }
-
-    public Set<Long> getToDrop() {
-        return Set.copyOf(this.toDrop);
+        return List.copyOf(new ArrayList<>(this.holders.values()));
     }
 
     public int pendingUnloadCount() {
@@ -188,25 +125,10 @@ public final class SectionMap {
     }
 
     public int size() {
-        return this.updatingSections.size();
-    }
-
-    public int visibleSize() {
-        return this.visibleSections.size();
+        return this.holders.size();
     }
 
     public boolean hasWork() {
-        return this.modified
-                || !this.pendingUnloads.isEmpty()
-                || !this.toDrop.isEmpty()
-                || !this.visibleSections.equals(this.updatingSections);
-    }
-
-    public void markModified() {
-        this.modified = true;
-    }
-
-    public boolean isModified() {
-        return this.modified;
+        return !this.pendingUnloads.isEmpty() || !this.changed.isEmpty();
     }
 }

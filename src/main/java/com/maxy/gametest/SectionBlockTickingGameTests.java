@@ -67,14 +67,21 @@ public final class SectionBlockTickingGameTests {
             LevelChunkSection[] sections = runtime.getSectionsForRandomTick(chunk);
             helper.assertTrue(
                     sections.length == 1,
-                    "Expected random ticks to use only the active section, got " + sections.length);
+                    "Expected random ticks to include exactly the active source section, got " + sections.length);
+            assertBlockTickingSections(helper, runtime, chunk, sections);
+            boolean targetTicked = false;
+            for (int tickIndex = 0; tickIndex < sections.length; tickIndex++) {
+                if (sections[tickIndex] == chunk.getSection(index)) {
+                    targetTicked = true;
+                }
+                helper.assertTrue(
+                        runtime.getRandomTickSectionY(tickIndex) >= level.getMinSection()
+                                && runtime.getRandomTickSectionY(tickIndex) < level.getMaxSection(),
+                        "Random tick section Y must stay inside the level height");
+            }
             helper.assertTrue(
-                    sections[0] == chunk.getSection(index),
-                    "Expected random ticks to use the active chunk section");
-            helper.assertTrue(
-                    runtime.getRandomTickSectionY(0) == sectionY,
-                    "Expected random tick section Y to be " + sectionY
-                            + ", got " + runtime.getRandomTickSectionY(0));
+                    targetTicked,
+                    "Expected random ticks to include the active chunk section at Y " + sectionY);
         } finally {
             runtime.removeView(viewId);
             awaitNoTickets(runtime, sectionPos);
@@ -178,6 +185,28 @@ public final class SectionBlockTickingGameTests {
         helper.succeed();
     }
 
+    private static void assertBlockTickingSections(
+            GameTestHelper helper,
+            SectionRuntime runtime,
+            LevelChunk chunk,
+            LevelChunkSection[] sections) {
+        for (int index = 0; index < sections.length; index++) {
+            int sectionY = runtime.getRandomTickSectionY(index);
+            long sectionPos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
+            SectionHolder holder = runtime.getSectionHolder(sectionPos);
+            helper.assertTrue(
+                    holder != null && holder.isFullStatusAtLeast(FullSectionStatus.BLOCK_TICKING),
+                    "Random tick section " + sectionY + " must come from a block-ticking holder row");
+            helper.assertTrue(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Random tick section " + sectionY + " must be materialized, not an empty shell");
+            int sectionIndex = chunk.getSectionIndexFromSectionY(sectionY);
+            helper.assertTrue(
+                    sectionIndex >= 0 && sections[index] == chunk.getSection(sectionIndex),
+                    "Random ticks must use the live LevelChunkSection at " + sectionY);
+        }
+    }
+
     private static SectionDistanceManager distanceManager(SectionRuntime runtime) {
         try {
             Field field = SectionRuntime.class.getDeclaredField("distanceManager");
@@ -189,7 +218,7 @@ public final class SectionBlockTickingGameTests {
     }
 
     private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
-        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+        for (int attempt = 0; attempt < SectionTicketType.ACCESS.timeout() + 5 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
             runtime.tick();
         }
         runtime.tick();

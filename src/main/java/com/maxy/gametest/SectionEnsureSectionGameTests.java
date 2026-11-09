@@ -8,7 +8,9 @@ import com.maxy.MaxYMod;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionAccess;
 import com.maxy.section.SectionHolder;
+import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.SectionTicketType;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
 
@@ -23,6 +25,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -325,8 +328,11 @@ public final class SectionEnsureSectionGameTests {
                     "ensureSection must not read storage without a loaded column");
             helper.assertTrue(
                     runtime.snapshot().holders() == holdersBefore + 1,
-                    "Expected ensureSection to add exactly one holder, got "
+                    "Expected ensureSection to add exactly one source holder, got "
                             + (runtime.snapshot().holders() - holdersBefore));
+            helper.assertTrue(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Expected exactly one holder row for the ensured section " + sectionPos);
         } finally {
             runtime.tick();
             runtime.tick();
@@ -420,7 +426,7 @@ public final class SectionEnsureSectionGameTests {
                     runtime.isSectionLoaded(sectionPos),
                     "Expected the section to stay loaded while the ACCESS ticket is valid");
 
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < SectionTicketType.ACCESS.timeout() + 5; i++) {
                 runtime.tick();
             }
 
@@ -496,7 +502,7 @@ public final class SectionEnsureSectionGameTests {
                     level.getBlockState(stonePos).is(Blocks.STONE),
                     "Expected the active section data to survive removeView");
 
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < SectionTicketType.ACCESS.timeout() + 5; i++) {
                 runtime.tick();
             }
 
@@ -525,6 +531,210 @@ public final class SectionEnsureSectionGameTests {
             }
             level.setBlock(stonePos, Blocks.AIR.defaultBlockState(), 3);
             runtime.getStore().delete(sectionPos);
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void sourceOnlyRowsDoNotPropagateAboveFull(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int chunkX = SectionPos.blockToSectionCoord(origin.getX()) + 3800;
+        int chunkZ = SectionPos.blockToSectionCoord(origin.getZ()) + 3800;
+        int sectionY = Math.max(level.getMinSection(), Math.min(level.getMaxSection() - 1, 0));
+        long basePos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+        long level34Pos = SectionPos.asLong(chunkX + 1, sectionY, chunkZ);
+        long level44Pos = SectionPos.asLong(chunkX + SectionLevel.MAX_LEVEL - SectionLevel.FULL_SECTION_LEVEL,
+                sectionY, chunkZ);
+        long outsidePos = SectionPos.asLong(
+                chunkX + SectionLevel.MAX_LEVEL - SectionLevel.FULL_SECTION_LEVEL + 1,
+                sectionY,
+                chunkZ);
+
+        try {
+            SectionHolder base = runtime.ensureSection(basePos, FullSectionStatus.FULL);
+
+            helper.assertTrue(base.getTicketLevel() == SectionLevel.FULL_SECTION_LEVEL,
+                    "Expected the ensured section at level 33, got " + base.getTicketLevel());
+            helper.assertFalse(
+                    runtime.hasSectionHolder(level34Pos),
+                    "Propagated positions above FULL must not create holder rows");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(level44Pos),
+                    "Sparse propagation must not create a level " + SectionLevel.MAX_LEVEL + " holder row");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(level34Pos),
+                    "Propagated positions above FULL must not materialize section data");
+            helper.assertTrue(
+                    runtime.getStore().get(level34Pos) == null,
+                    "Propagated positions above FULL must not create SectionStore data");
+            helper.assertFalse(
+                    runtime.hasSectionHolder(outsidePos),
+                    "Positions above MAX_LEVEL must not have holder rows");
+        } finally {
+            for (int i = 0; i < SectionTicketType.ACCESS.timeout() + 5; i++) {
+                runtime.tick();
+            }
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 300)
+    public static void dataDematerializesWhenSourceRowIsReleased(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!readThroughEnabled()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 3900);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 10;
+        int index = chunk.getSectionIndexFromSectionY(sectionY);
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        long distantCenter = SectionPos.asLong(chunkPos.x + 2, sectionY, chunkPos.z);
+        UUID dataViewId = UUID.randomUUID();
+        UUID distantViewId = UUID.randomUUID();
+
+        try {
+            runtime.updateView(dataViewId, sectionPos, 0);
+            runtime.tick();
+            helper.assertTrue(runtime.isSectionLoaded(sectionPos), "Expected the section data to materialize at level 31");
+
+            runtime.updateView(distantViewId, distantCenter, 0);
+            runtime.tick();
+            runtime.removeView(dataViewId);
+            for (int i = 0; i < 8 && runtime.hasSectionHolder(sectionPos); i++) {
+                runtime.tick();
+            }
+
+            helper.assertFalse(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Source-only holder rows must be recycled after their last ticket is released");
+            helper.assertFalse(
+                    runtime.isSectionLoaded(sectionPos),
+                    "Section data must dematerialize when the source row is released");
+            helper.assertTrue(
+                    chunk.getSection(index).hasOnlyAir(),
+                    "Dematerialized section data must become an empty shell");
+            helper.assertTrue(
+                    runtime.getTicketCount(sectionPos) == 0,
+                    "Expected the released source section to have no remaining tickets");
+        } finally {
+            runtime.removeView(dataViewId);
+            runtime.removeView(distantViewId);
+            runtime.tick();
+            runtime.getStore().delete(sectionPos);
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 500)
+    public static void reextractionKeepsDataLevelSectionsMaterialized(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!readThroughEnabled()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 4000);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int targetSectionY = chunk.getMaxSection() - 12;
+        int viewSectionY = targetSectionY + 1;
+        int index = chunk.getSectionIndexFromSectionY(targetSectionY);
+        long targetPos = SectionPos.asLong(chunkPos.x, targetSectionY, chunkPos.z);
+        long viewPos = SectionPos.asLong(chunkPos.x, viewSectionY, chunkPos.z);
+        BlockPos stonePos = new BlockPos(
+                chunkPos.getMinBlockX() + 8,
+                SectionPos.sectionToBlockCoord(targetSectionY) + 8,
+                chunkPos.getMinBlockZ() + 8);
+        UUID viewId = UUID.randomUUID();
+
+        try {
+            level.setBlock(stonePos, Blocks.STONE.defaultBlockState(), 3);
+            runtime.updateView(viewId, viewPos, 0);
+            runtime.tick();
+
+            SectionHolder holder = runtime.getSectionHolder(targetPos);
+            helper.assertTrue(
+                    holder != null
+                            && holder.getTicketLevel() > SectionLevel.ENTITY_TICKING_LEVEL
+                            && holder.getTicketLevel() <= SectionLevel.FULL_SECTION_LEVEL,
+                    "Expected a data-level but non-entity-ticking target row, got "
+                            + (holder == null ? "absent" : holder.getTicketLevel()));
+            helper.assertTrue(
+                    runtime.isSectionLoaded(targetPos),
+                    "Expected the data-level target section to be materialized before reextraction");
+
+            runtime.onChunkUnload(chunk);
+            chunk.addPackedPostProcess((short) 0, index);
+            runtime.onChunkLoad(chunk);
+
+            helper.assertTrue(
+                    runtime.isSectionLoaded(targetPos),
+                    "onChunkLoad must restore the data-level target before reextraction");
+            runtime.tick();
+
+            helper.assertTrue(
+                    runtime.isSectionLoaded(targetPos),
+                    "Reextraction must not dematerialize a holder row at or below FULL");
+            helper.assertTrue(
+                    chunk.getSection(index).getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "The reextracted data-level section must keep its real blocks");
+            helper.assertTrue(runtime.isBlockTicking(targetPos), "Expected the target row to stay block-ticking");
+
+            LevelChunkSection[] tickSections = runtime.getSectionsForRandomTick(chunk);
+            LevelChunkSection targetSection = chunk.getSection(index);
+            boolean found = false;
+            for (int tickIndex = 0; tickIndex < tickSections.length; tickIndex++) {
+                if (runtime.getRandomTickSectionY(tickIndex) == targetSectionY) {
+                    found = true;
+                    helper.assertTrue(
+                            tickSections[tickIndex] == targetSection,
+                            "Random ticks must use the materialized target section instance");
+                    helper.assertTrue(
+                            !tickSections[tickIndex].hasOnlyAir()
+                                    && tickSections[tickIndex].getBlockState(8, 8, 8).is(Blocks.STONE),
+                            "Random ticks must see the materialized target blocks");
+                }
+            }
+            helper.assertTrue(found, "Expected random ticks to include the reextracted data-level target");
+        } finally {
+            runtime.removeView(viewId);
+            runtime.tick();
+            chunk.getPostProcessing()[index] = null;
+            level.setBlock(stonePos, Blocks.AIR.defaultBlockState(), 3);
+            runtime.getStore().delete(targetPos);
             releaseTestChunk(level, chunkPos);
         }
 

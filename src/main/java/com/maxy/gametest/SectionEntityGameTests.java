@@ -12,6 +12,8 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.PersistentEntitySectionManagerAccess;
 import com.maxy.mixin.ServerLevelAccessor;
+import com.maxy.section.FullSectionStatus;
+import com.maxy.section.SectionHolder;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
@@ -149,7 +151,7 @@ public final class SectionEntityGameTests {
                         "Expected exactly one zombie named " + CROSS_SECTION_NAME + ", got "
                                 + countNamedZombies(level, CROSS_SECTION_NAME));
 
-                runtime.materializeSection(inactivePos);
+                materializeDataLevelSection(runtime, inactivePos);
                 helper.assertTrue(
                         countNamedZombies(level, CROSS_SECTION_NAME) == 1,
                         "Repeated materialization must not duplicate the zombie, got "
@@ -480,7 +482,7 @@ public final class SectionEntityGameTests {
                         level.getEntity(zombieId) == null,
                         "Loading the section file must not add the zombie to the level");
 
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 helper.assertTrue(
                         manager.isLoaded(zombieId),
                         "Expected materialization from disk to register the zombie");
@@ -505,7 +507,7 @@ public final class SectionEntityGameTests {
                         countNamedZombies(level, PERSISTENCE_NAME) == 1,
                         "Expected exactly one restored zombie, got " + countNamedZombies(level, PERSISTENCE_NAME));
 
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 helper.assertTrue(
                         countNamedZombies(level, PERSISTENCE_NAME) == 1,
                         "Repeated materialization from disk must not duplicate the zombie, got "
@@ -515,7 +517,7 @@ public final class SectionEntityGameTests {
                 store.delete(sectionPos);
                 helper.assertFalse(Files.exists(file), "Expected cleanup to remove the section file");
 
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 helper.assertFalse(
                         manager.isLoaded(zombieId),
                         "Materializing a missing section file must not restore an entity");
@@ -525,7 +527,7 @@ public final class SectionEntityGameTests {
                 }
 
                 store.remove(sectionPos);
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 helper.assertFalse(
                         manager.isLoaded(zombieId),
                         "Materializing a corrupt section file must not restore an entity");
@@ -621,7 +623,7 @@ public final class SectionEntityGameTests {
                 helper.assertTrue(
                         runtime.getColumnStore(chunkKey) != null,
                         "Expected onChunkLoad to re-register the loaded column");
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 helper.assertTrue(
                         manager.isLoaded(zombieId),
                         "Expected materialization after re-loading the chunk to register the zombie");
@@ -740,6 +742,18 @@ public final class SectionEntityGameTests {
 
             helper.succeed();
         });
+    }
+
+    private static void materializeDataLevelSection(SectionRuntime runtime, long sectionPos) {
+        SectionHolder holder = runtime.getSectionHolder(sectionPos);
+        if (holder == null || !holder.isDataLevel()) {
+            holder = runtime.ensureSection(sectionPos, FullSectionStatus.FULL);
+        }
+        runtime.touchSectionAccess(sectionPos);
+        if (holder == null || !holder.isDataLevel()) {
+            throw new IllegalStateException("No data-level holder row for section " + SectionPos.of(sectionPos));
+        }
+        runtime.materializeSection(sectionPos);
     }
 
     private static boolean entityLifecycleEnabled() {

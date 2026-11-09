@@ -175,13 +175,15 @@ public final class SectionSkyLightGameTests {
                     skySource(chunk).getLowestSourceY(cave.localX, cave.localZ) == cave.roofY + 1,
                     "Expected the loaded roof to be the column source, got "
                             + skySource(chunk).getLowestSourceY(cave.localX, cave.localZ));
+            runtime.removeView(caveViewId);
             runtime.removeView(roofViewId);
             runtime.tick();
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
-                !runtime.isSectionLoaded(roofSectionPos),
-                "Waiting for the roof section to unload"));
+                !runtime.isSectionLoaded(roofSectionPos) && !runtime.isSectionLoaded(caveSectionPos),
+                "Waiting for the cave column to unload"));
         sequence.thenExecute(() -> {
+            runtime.updateView(caveViewId, caveSectionPos, 0);
             runtime.updateView(roofViewId, roofSectionPos, 0);
             runtime.tick();
         });
@@ -255,19 +257,13 @@ public final class SectionSkyLightGameTests {
                 skyBrightness(level, cave.samplePos) == 0,
                 "Expected the enclosed cave to start dark, got " + skyBrightness(level, cave.samplePos)));
         sequence.thenExecute(() -> {
+            runtime.removeView(caveViewId);
             runtime.removeView(roofViewId);
             runtime.tick();
         });
         sequence.thenWaitUntil(() -> helper.assertTrue(
-                !runtime.isSectionLoaded(roofSectionPos),
-                "Waiting for the roof section to unload before the chunk reload"));
-        sequence.thenExecute(() -> {
-            runtime.removeView(caveViewId);
-            runtime.tick();
-        });
-        sequence.thenWaitUntil(() -> helper.assertTrue(
-                !runtime.isSectionLoaded(caveSectionPos),
-                "Waiting for the cave section to unload before the chunk reload"));
+                !runtime.isSectionLoaded(roofSectionPos) && !runtime.isSectionLoaded(caveSectionPos),
+                "Waiting for the cave column to unload before the chunk reload"));
         sequence.thenExecute(() -> {
             runtime.onChunkUnload(chunk);
             runtime.onChunkLoad(chunk);
@@ -410,10 +406,11 @@ public final class SectionSkyLightGameTests {
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 !runtime.isSectionLoaded(roofSectionPos),
                 "Waiting for the roof section to unload"));
+        int expectedHighestLoaded = Math.min(chunk.getMaxSection() - 1, lowSectionY);
         sequence.thenWaitUntil(() -> helper.assertTrue(
-                skySource(chunk).getHighestLoadedSectionY() == lowSectionY,
-                "Expected the highest loaded section to fall back to the low section, got "
-                        + skySource(chunk).getHighestLoadedSectionY()));
+                skySource(chunk).getHighestLoadedSectionY() == expectedHighestLoaded,
+                "Expected the highest loaded section to fall back to the remaining loaded low section at "
+                        + expectedHighestLoaded + ", got " + skySource(chunk).getHighestLoadedSectionY()));
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 skySource(chunk).getLowestSourceY(8, 8) < roofPos.getY()
                         && skySource(chunk).getLowestSourceY(4, 4) < roofPos.getY(),

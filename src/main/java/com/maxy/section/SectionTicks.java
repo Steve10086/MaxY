@@ -65,6 +65,10 @@ public final class SectionTicks {
             long sectionPos,
             SectionData data,
             LongSupplier subTickOrder) {
+        if (!data.hasBlockTicks() && !data.hasFluidTicks()) {
+            return;
+        }
+
         long gameTime = level.getGameTime();
 
         LevelChunkTicks<Block> blockTicks = blockTicks(chunk);

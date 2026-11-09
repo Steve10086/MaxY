@@ -8,8 +8,11 @@ import java.util.UUID;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ServerLevelAccessor;
+import com.maxy.section.FullSectionStatus;
+import com.maxy.section.SectionHolder;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
+import com.maxy.section.SectionTicketType;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
 import com.maxy.section.store.SectionStore;
@@ -126,13 +129,9 @@ public final class SectionPersistenceGameTests {
                     "Expected the active section to keep the placed stone");
 
             runtime.removeView(viewId);
-            runtime.tick();
+            awaitNoTickets(runtime, sectionPos);
 
             PersistentEntitySectionManager<Entity> manager = ((ServerLevelAccessor) level).maxy$getEntityManager();
-            for (int tick = 0; tick < 64 && manager.isLoaded(zombieId); tick++) {
-                runtime.tick();
-            }
-
             helper.assertFalse(
                     manager.isLoaded(zombieId),
                     "Expected the zombie to be extracted from the inactive section");
@@ -169,7 +168,7 @@ public final class SectionPersistenceGameTests {
                     runtime.getStore().get(sectionPos) == null,
                     "Expected the in-memory section entry to be dropped before loading from disk");
 
-            runtime.materializeSection(sectionPos);
+            materializeDataLevelSection(runtime, sectionPos);
 
             helper.assertTrue(
                     level.getBlockState(stonePos).is(Blocks.STONE),
@@ -496,8 +495,15 @@ public final class SectionPersistenceGameTests {
             helper.assertTrue(persisted.hasBlockTicks(), "Expected the section file to persist the block tick");
             helper.assertTrue(persisted.hasFluidTicks(), "Expected the section file to persist the fluid tick");
 
+            for (int attempt = 0; attempt < 512 && runtime.hasSectionHolder(sectionPos); attempt++) {
+                runtime.tick();
+            }
+            helper.assertFalse(
+                    runtime.hasSectionHolder(sectionPos),
+                    "Expected the out-of-graph holder row to be recycled before direct materialization");
+
             runtime.getStore().remove(sectionPos);
-            runtime.materializeSection(sectionPos);
+            materializeDataLevelSection(runtime, sectionPos);
 
             helper.assertTrue(
                     blockTicks.hasScheduledTick(lampPos, Blocks.REDSTONE_LAMP),
@@ -610,7 +616,7 @@ public final class SectionPersistenceGameTests {
 
                 runtime.getStore().remove(sectionPos);
                 runtime.updateView(viewId, sectionPos, 0);
-                runtime.materializeSection(sectionPos);
+                materializeDataLevelSection(runtime, sectionPos);
                 runtime.tick();
 
                 awaitRestoredBlockLight(helper, sectionPos, glowPos, 120, () -> {
@@ -758,8 +764,20 @@ public final class SectionPersistenceGameTests {
         }
     }
 
+    private static void materializeDataLevelSection(SectionRuntime runtime, long sectionPos) {
+        SectionHolder holder = runtime.getSectionHolder(sectionPos);
+        if (holder == null || !holder.isDataLevel()) {
+            holder = runtime.ensureSection(sectionPos, FullSectionStatus.FULL);
+        }
+        runtime.touchSectionAccess(sectionPos);
+        if (holder == null || !holder.isDataLevel()) {
+            throw new IllegalStateException("No data-level holder row for section " + SectionPos.of(sectionPos));
+        }
+        runtime.materializeSection(sectionPos);
+    }
+
     private static void awaitNoTickets(SectionRuntime runtime, long sectionPos) {
-        for (int attempt = 0; attempt < 8 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
+        for (int attempt = 0; attempt < SectionTicketType.ACCESS.timeout() + 5 && runtime.getTicketCount(sectionPos) > 0; attempt++) {
             runtime.tick();
         }
         runtime.tick();

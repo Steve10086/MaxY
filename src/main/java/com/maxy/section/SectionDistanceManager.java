@@ -1,27 +1,62 @@
 package com.maxy.section;
 
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
-import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.TreeSet;
 
-public final class SectionDistanceManager {
-    private final Map<Long, TreeSet<SectionTicket<?>>> tickets = new HashMap<>();
-    private final Map<Long, Integer> levels = new HashMap<>();
-    private final Set<Long> dirty = new HashSet<>();
-    private long currentTick;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
-    public <T> void addTicket(SectionTicketType<T> type, long pos, int level, T key) {
-        this.addTicket(type, pos, level, key, false);
+public final class SectionDistanceManager {
+    private static final int[] NEIGHBOR_DX = new int[26];
+    private static final int[] NEIGHBOR_DY = new int[26];
+    private static final int[] NEIGHBOR_DZ = new int[26];
+
+    static {
+        int index = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+
+                    NEIGHBOR_DX[index] = dx;
+                    NEIGHBOR_DY[index] = dy;
+                    NEIGHBOR_DZ[index] = dz;
+                    index++;
+                }
+            }
+        }
     }
 
-    public <T> void addTicket(SectionTicketType<T> type, long pos, int level, T key, boolean forceTicks) {
+    private final Map<Long, TreeSet<SectionTicket<?>>> tickets = new HashMap<>();
+    private final Long2IntOpenHashMap sourceLevels = new Long2IntOpenHashMap();
+    private final Long2IntOpenHashMap levels = new Long2IntOpenHashMap();
+    private final Long2IntOpenHashMap computed = new Long2IntOpenHashMap();
+    private final LongArrayList[] bfsQueues = new LongArrayList[SectionLevel.MAX_LEVEL + 1];
+    private final SectionMap holders;
+    private final Set<Long> dirty = new HashSet<>();
+    private final LongOpenHashSet computedPositions = new LongOpenHashSet();
+    private boolean shrinkPossible;
+    private long currentTick;
+
+    public SectionDistanceManager(SectionMap holders) {
+        this.holders = Objects.requireNonNull(holders, "holders");
+    }
+
+    public <T> boolean addTicket(SectionTicketType<T> type, long pos, int level, T key) {
+        return this.addTicket(type, pos, level, key, false);
+    }
+
+    public <T> boolean addTicket(SectionTicketType<T> type, long pos, int level, T key, boolean forceTicks) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(key, "key");
         int clamped = clampLevel(level);
@@ -30,12 +65,14 @@ public final class SectionDistanceManager {
         SectionTicket<?> existing = sectionTickets.ceiling(candidate);
         if (existing != null && existing.compareTo(candidate) == 0) {
             existing.refreshCreatedTick(this.currentTick);
-            return;
+            return false;
         }
 
         candidate.refreshCreatedTick(this.currentTick);
         sectionTickets.add(candidate);
+        this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         this.dirty.add(pos);
+        return true;
     }
 
     public <T> void removeTicket(SectionTicketType<T> type, long pos, int level, T key) {
@@ -57,8 +94,12 @@ public final class SectionDistanceManager {
 
         if (sectionTickets.isEmpty()) {
             this.tickets.remove(pos);
+            this.sourceLevels.remove(pos);
+        } else {
+            this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         }
         this.dirty.add(pos);
+        this.shrinkPossible = true;
     }
 
     public void addTicket(long pos, int level) {
@@ -80,13 +121,19 @@ public final class SectionDistanceManager {
 
         if (sectionTickets.isEmpty()) {
             this.tickets.remove(pos);
+            this.sourceLevels.remove(pos);
+        } else {
+            this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         }
         this.dirty.add(pos);
+        this.shrinkPossible = true;
     }
 
     public void removeAllTickets(long pos) {
         if (this.tickets.remove(pos) != null) {
+            this.sourceLevels.remove(pos);
             this.dirty.add(pos);
+            this.shrinkPossible = true;
         }
     }
 
@@ -107,8 +154,7 @@ public final class SectionDistanceManager {
     }
 
     public int getTicketLevelAt(long pos) {
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        return sectionTickets == null ? SectionLevel.MAX_LEVEL : effectiveLevel(sectionTickets);
+        return this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL);
     }
 
     public int getTicketCount(long pos) {
@@ -117,8 +163,7 @@ public final class SectionDistanceManager {
     }
 
     public int getLevel(long pos) {
-        Integer level = this.levels.get(pos);
-        return level == null ? SectionLevel.MAX_LEVEL : level;
+        return this.levels.getOrDefault(pos, SectionLevel.MAX_LEVEL + 1);
     }
 
     public void purgeExpiredTickets(long currentTick) {
@@ -131,9 +176,14 @@ public final class SectionDistanceManager {
                 continue;
             }
 
-            this.dirty.add(entry.getKey());
+            long pos = entry.getKey();
+            this.dirty.add(pos);
+            this.shrinkPossible = true;
             if (sectionTickets.isEmpty()) {
+                this.sourceLevels.remove(pos);
                 iterator.remove();
+            } else {
+                this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
             }
         }
     }
@@ -144,72 +194,117 @@ public final class SectionDistanceManager {
         }
 
         this.dirty.clear();
-        Map<Long, Integer> computed = new HashMap<>();
-        PriorityQueue<QueueEntry> queue = new PriorityQueue<>(Comparator.comparingInt(QueueEntry::level));
-
-        for (Map.Entry<Long, TreeSet<SectionTicket<?>>> source : this.tickets.entrySet()) {
-            int level = effectiveLevel(source.getValue());
-            computed.put(source.getKey(), level);
-            queue.add(new QueueEntry(source.getKey(), level));
+        this.computed.clear();
+        for (LongArrayList queue : this.bfsQueues) {
+            if (queue != null) {
+                queue.clear();
+            }
         }
 
-        while (!queue.isEmpty()) {
-            QueueEntry entry = queue.poll();
-            Integer best = computed.get(entry.pos());
-            if (best == null || best < entry.level()) {
+        for (Map.Entry<Long, TreeSet<SectionTicket<?>>> source : this.tickets.entrySet()) {
+            long pos = source.getKey();
+            int level = this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL);
+            this.computed.put(pos, level);
+            if (level <= SectionLevel.FULL_SECTION_LEVEL) {
+                if (this.bfsQueues[level] == null) {
+                    this.bfsQueues[level] = new LongArrayList();
+                }
+                this.bfsQueues[level].add(pos);
+            }
+        }
+
+        for (int level = 0; level <= SectionLevel.FULL_SECTION_LEVEL; level++) {
+            LongArrayList queue = this.bfsQueues[level];
+            if (queue == null) {
                 continue;
             }
 
-            int neighborLevel = entry.level() + 1;
-            if (neighborLevel > SectionLevel.MAX_LEVEL) {
+            int neighborLevel = level + 1;
+            if (neighborLevel > SectionLevel.FULL_SECTION_LEVEL) {
                 continue;
             }
 
-            int x = SectionPosKey.x(entry.pos());
-            int y = SectionPosKey.y(entry.pos());
-            int z = SectionPosKey.z(entry.pos());
+            for (int index = 0; index < queue.size(); index++) {
+                long pos = queue.getLong(index);
+                if (this.computed.get(pos) != level) {
+                    continue;
+                }
 
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dz = -1; dz <= 1; dz++) {
-                        if (dx == 0 && dy == 0 && dz == 0) {
-                            continue;
-                        }
+                int x = SectionPosKey.x(pos);
+                int y = SectionPosKey.y(pos);
+                int z = SectionPosKey.z(pos);
 
-                        long neighbor = SectionPosKey.asLong(x + dx, y + dy, z + dz);
-                        Integer known = computed.get(neighbor);
-                        if (known == null || neighborLevel < known) {
-                            computed.put(neighbor, neighborLevel);
-                            queue.add(new QueueEntry(neighbor, neighborLevel));
+                for (int neighborIndex = 0; neighborIndex < NEIGHBOR_DX.length; neighborIndex++) {
+                    long neighbor = SectionPosKey.asLong(
+                            x + NEIGHBOR_DX[neighborIndex],
+                            y + NEIGHBOR_DY[neighborIndex],
+                            z + NEIGHBOR_DZ[neighborIndex]);
+                    int known = this.computed.getOrDefault(neighbor, Integer.MAX_VALUE);
+                    if (neighborLevel < known) {
+                        this.computed.put(neighbor, neighborLevel);
+                        if (this.bfsQueues[neighborLevel] == null) {
+                            this.bfsQueues[neighborLevel] = new LongArrayList();
                         }
+                        this.bfsQueues[neighborLevel].add(neighbor);
                     }
                 }
             }
         }
 
-        Set<Long> changed = new HashSet<>();
-        for (Map.Entry<Long, Integer> entry : computed.entrySet()) {
-            Integer old = this.levels.get(entry.getKey());
-            if (old == null || !old.equals(entry.getValue())) {
-                changed.add(entry.getKey());
-            }
-        }
+        LongOpenHashSet changed = new LongOpenHashSet();
+        for (LongIterator iterator = this.computed.keySet().iterator(); iterator.hasNext();) {
+            long pos = iterator.nextLong();
+            int level = this.computed.get(pos);
+            this.levels.put(pos, level);
 
-        for (Long pos : this.levels.keySet()) {
-            if (!computed.containsKey(pos)) {
+            SectionHolder holder = this.holders.getSection(pos);
+            boolean sourced = this.sourceLevels.containsKey(pos);
+            if (holder == null) {
+                if (level <= SectionLevel.FULL_SECTION_LEVEL && sourced) {
+                    this.holders.getOrCreate(pos, level);
+                    changed.add(pos);
+                }
+                continue;
+            }
+
+            if (!sourced || level > SectionLevel.FULL_SECTION_LEVEL) {
+                this.holders.setLevel(pos, SectionLevel.MAX_LEVEL + 1);
+                changed.add(pos);
+                continue;
+            }
+
+            if (this.holders.setLevel(pos, level)) {
                 changed.add(pos);
             }
         }
 
-        this.levels.clear();
-        this.levels.putAll(computed);
+        if (this.shrinkPossible) {
+            for (LongIterator iterator = this.computedPositions.iterator(); iterator.hasNext();) {
+                long pos = iterator.nextLong();
+                if (this.computed.containsKey(pos)) {
+                    continue;
+                }
+
+                this.levels.remove(pos);
+                SectionHolder holder = this.holders.getSection(pos);
+                if (holder != null) {
+                    this.holders.setLevel(pos, SectionLevel.MAX_LEVEL + 1);
+                    changed.add(pos);
+                }
+            }
+            this.shrinkPossible = false;
+        }
+
+        this.computedPositions.clear();
+        this.computedPositions.addAll(this.computed.keySet());
         return changed;
     }
 
     public Map<Long, Integer> getSourceLevels() {
-        Map<Long, Integer> sources = new HashMap<>();
-        for (Map.Entry<Long, TreeSet<SectionTicket<?>>> entry : this.tickets.entrySet()) {
-            sources.put(entry.getKey(), effectiveLevel(entry.getValue()));
+        Map<Long, Integer> sources = new HashMap<>(this.sourceLevels.size());
+        for (LongIterator iterator = this.sourceLevels.keySet().iterator(); iterator.hasNext();) {
+            long pos = iterator.nextLong();
+            sources.put(pos, this.sourceLevels.get(pos));
         }
 
         return Map.copyOf(sources);
@@ -232,8 +327,5 @@ public final class SectionDistanceManager {
         }
 
         return level;
-    }
-
-    private record QueueEntry(long pos, int level) {
     }
 }

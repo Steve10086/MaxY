@@ -1,6 +1,6 @@
 package com.maxy.mixin;
 
-import com.maxy.MaxYMod;
+import com.maxy.Config;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
 
@@ -57,51 +57,76 @@ public abstract class LevelChunkBlockAccessMixin {
 
         long sectionPos = SectionPos.asLong(pos);
         if (runtime.isSectionLoaded(sectionPos)) {
+            runtime.touchSectionAccess(sectionPos);
             return;
         }
 
         if (!SectionRuntime.tryBeginBlockEntityMaterialization()) {
             cir.setReturnValue(null);
+            cir.cancel();
             return;
         }
 
         try {
-            maxy$ensureSection(runtime, sectionPos, pos);
+            if (!maxy$ensureSectionReady(chunk, pos)) {
+                cir.setReturnValue(null);
+                cir.cancel();
+            }
         } finally {
             SectionRuntime.endBlockEntityMaterialization();
-        }
-
-        if (!runtime.isSectionLoaded(sectionPos)) {
-            cir.setReturnValue(null);
         }
     }
 
     @Inject(
             method = "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
-            at = @At("HEAD"))
+            at = @At("HEAD"),
+            cancellable = true)
     private void maxy$ensureWriteSection(
             BlockPos pos,
             BlockState state,
             boolean isMoving,
             CallbackInfoReturnable<BlockState> cir) {
-        maxy$ensureSection((LevelChunk) (Object) this, pos);
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (!maxy$ensureSectionReady(chunk, pos)) {
+            cir.setReturnValue(null);
+            cir.cancel();
+            return;
+        }
+
+        SectionRuntime runtime = maxy$runtime(chunk);
+        if (runtime != null) {
+            runtime.markSectionDirty(SectionPos.asLong(pos));
+        }
     }
 
     private static void maxy$ensureSection(LevelChunk chunk, BlockPos pos) {
+        maxy$ensureSectionReady(chunk, pos);
+    }
+
+    private static boolean maxy$ensureSectionReady(LevelChunk chunk, BlockPos pos) {
         SectionRuntime runtime = maxy$runtime(chunk);
         if (runtime == null) {
-            return;
+            return true;
+        }
+
+        if (runtime.getColumnStore(chunk.getPos().toLong()) == null) {
+            return true;
         }
 
         long sectionPos = SectionPos.asLong(pos);
         if (runtime.isSectionLoaded(sectionPos)) {
-            return;
+            runtime.touchSectionAccess(sectionPos);
+            return true;
         }
 
-        maxy$ensureSection(runtime, sectionPos, pos);
+        return runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL).isReady();
     }
 
     private static SectionRuntime maxy$runtime(LevelChunk chunk) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            return null;
+        }
+
         if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
             return null;
         }
@@ -113,15 +138,4 @@ public abstract class LevelChunkBlockAccessMixin {
         return SectionRuntime.get(serverLevel);
     }
 
-    private static void maxy$ensureSection(SectionRuntime runtime, long sectionPos, BlockPos pos) {
-        try {
-            runtime.ensureSection(sectionPos, FullSectionStatus.FULL);
-        } catch (RuntimeException exception) {
-            MaxYMod.LOGGER.debug(
-                    "MaxY failed to ensure section {} while accessing {}",
-                    SectionPos.of(pos),
-                    pos,
-                    exception);
-        }
-    }
 }

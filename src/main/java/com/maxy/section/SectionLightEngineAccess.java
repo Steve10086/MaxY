@@ -9,4 +9,6 @@ public interface SectionLightEngineAccess {
     void maxy$enableSection(SectionPos pos);
 
     void maxy$checkBlock(BlockPos pos);
+
+    boolean maxy$hasPendingWork();
 }
