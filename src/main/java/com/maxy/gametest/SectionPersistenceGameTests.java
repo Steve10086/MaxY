@@ -23,6 +23,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
@@ -43,6 +44,7 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.storage.ChunkSerializer;
 import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
@@ -872,6 +874,41 @@ public final class SectionPersistenceGameTests {
             runtime.tick();
         }
         runtime.tick();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void columnSerializerWritesOnlyColumnMetadata(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 1950);
+        try {
+            LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+            BlockPos pos = new BlockPos(
+                    chunkPos.getMinBlockX() + 8,
+                    chunk.getMinBuildHeight() + 8,
+                    chunkPos.getMinBlockZ() + 8);
+            level.setBlock(pos, Blocks.STONE.defaultBlockState(), 3);
+
+            CompoundTag tag = ChunkSerializer.write(level, chunk);
+            helper.assertFalse(tag.contains("sections"), "column NBT must not contain section payloads");
+            helper.assertFalse(tag.contains("block_entities"), "column NBT must not contain block entities");
+            helper.assertFalse(tag.contains("block_ticks"), "column NBT must not contain block ticks");
+            helper.assertFalse(tag.contains("fluid_ticks"), "column NBT must not contain fluid ticks");
+            helper.assertFalse(tag.contains("PostProcessing"), "column NBT must not contain post-processing");
+            helper.assertFalse(tag.contains("isLightOn"), "column NBT must not advertise section light state");
+            helper.assertTrue(tag.contains("Heightmaps"), "column NBT must keep heightmaps");
+            helper.assertTrue(tag.contains("structures"), "column NBT must keep structure data");
+            helper.assertTrue(tag.contains("Status"), "column NBT must keep the column status");
+        } finally {
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
     }
 
     private static ChunkPos reserveTestChunk(ServerLevel level, BlockPos origin, int chunkOffset) {
