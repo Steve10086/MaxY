@@ -16,9 +16,9 @@ src/main/java/com/maxy/section/generation/VanillaSectionFeatureRegion.java|secti
 src/main/java/com/maxy/section/generation/VanillaSectionGenerationSession.java|sections-array|1
 src/main/java/com/maxy/section/generation/VanillaSectionTargetChunkAccess.java|sections-count|1
 src/main/java/com/maxy/section/SectionRuntime.java|all-block-entities|3
-src/main/java/com/maxy/section/SectionRuntime.java|min-max-loop|5
+src/main/java/com/maxy/section/SectionRuntime.java|min-max-loop|1
 src/main/java/com/maxy/section/SectionRuntime.java|propagate-light-sources|1
-src/main/java/com/maxy/section/SectionRuntime.java|sections-count|6
+src/main/java/com/maxy/section/SectionRuntime.java|sections-count|5
 src/main/java/com/maxy/section/SectionRuntime.java|snapshot-loaded-sections|3
 src/main/java/com/maxy/section/SectionSkyLightSources.java|min-max-loop|2
 src/main/java/com/maxy/section/SectionSkyLightSources.java|sections-count|6

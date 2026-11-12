@@ -1,6 +1,7 @@
 package com.maxy.section;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -9,9 +10,11 @@ import java.util.function.Consumer;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 public final class SectionMap {
     private final Long2ObjectOpenHashMap<SectionHolder> holders = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> holdersByChunk = new Long2ObjectOpenHashMap<>();
     private final LongLinkedOpenHashSet pendingUnloads = new LongLinkedOpenHashSet();
     private final LongLinkedOpenHashSet changed = new LongLinkedOpenHashSet();
 
@@ -27,8 +30,41 @@ public final class SectionMap {
 
         holder = new SectionHolder(pos, level);
         this.holders.put(pos, holder);
+        this.holdersByChunk
+                .computeIfAbsent(SectionPosKey.chunkKey(pos), ignored -> new LongOpenHashSet())
+                .add(pos);
         this.changed.add(pos);
         return holder;
+    }
+
+    /**
+     * Returns an immutable snapshot of the holders in one column.
+     *
+     * <p>This is the only column-level enumeration the runtime should use; it never walks the
+     * configured height range and never creates holders for absent sections.</p>
+     */
+    public List<SectionHolder> getByChunk(long chunkKey) {
+        LongOpenHashSet positions = this.holdersByChunk.get(chunkKey);
+        if (positions == null || positions.isEmpty()) {
+            return List.of();
+        }
+
+        List<SectionHolder> result = new ArrayList<>(positions.size());
+        LongIterator iterator = positions.iterator();
+        while (iterator.hasNext()) {
+            SectionHolder holder = this.holders.get(iterator.nextLong());
+            if (holder != null) {
+                result.add(holder);
+            }
+        }
+
+        result.sort(Comparator.comparingInt(holder -> SectionPosKey.y(holder.getPos())));
+        return List.copyOf(result);
+    }
+
+    public int chunkSize(long chunkKey) {
+        LongOpenHashSet positions = this.holdersByChunk.get(chunkKey);
+        return positions == null ? 0 : positions.size();
     }
 
     public int getLevel(long pos) {
@@ -55,6 +91,9 @@ public final class SectionMap {
 
     public boolean remove(long pos) {
         SectionHolder removed = this.holders.remove(pos);
+        if (removed != null) {
+            this.removeFromChunkIndex(pos);
+        }
         this.pendingUnloads.remove(pos);
         this.changed.remove(pos);
         return removed != null;
@@ -94,12 +133,26 @@ public final class SectionMap {
 
             iterator.remove();
             this.holders.remove(pos);
+            this.removeFromChunkIndex(pos);
             this.changed.remove(pos);
             unloadAction.accept(holder);
             processed++;
         }
 
         return processed;
+    }
+
+    private void removeFromChunkIndex(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        LongOpenHashSet positions = this.holdersByChunk.get(chunkKey);
+        if (positions == null) {
+            return;
+        }
+
+        positions.remove(pos);
+        if (positions.isEmpty()) {
+            this.holdersByChunk.remove(chunkKey);
+        }
     }
 
     public Set<Long> getChanged() {

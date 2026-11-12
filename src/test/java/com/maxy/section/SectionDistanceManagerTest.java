@@ -768,6 +768,26 @@ class SectionDistanceManagerTest {
         assertNull(map.getSection(origin));
     }
 
+    @Test
+    void removesOnlyRequestedTicketTypeFromOneColumn() {
+        SectionMap map = new SectionMap();
+        SectionDistanceManager manager = new SectionDistanceManager(map);
+        long first = key(2, 0, 3);
+        long second = key(2, 4, 3);
+        long otherColumn = key(3, 0, 3);
+        manager.addTicket(SectionTicketType.ACCESS, first, SectionLevel.FULL_SECTION_LEVEL, first);
+        manager.addTicket(SectionTicketType.ACCESS, second, SectionLevel.FULL_SECTION_LEVEL, second);
+        manager.addTicket(SectionTicketType.ACCESS, otherColumn, SectionLevel.FULL_SECTION_LEVEL, otherColumn);
+        manager.addTicket(SectionTicketType.ACTIVE, first, SectionLevel.FULL_SECTION_LEVEL, first);
+
+        manager.removeTicketsForChunk(SectionPosKey.chunkKey(first), SectionTicketType.ACCESS);
+
+        assertFalse(manager.hasTicket(first, SectionTicketType.ACCESS));
+        assertFalse(manager.hasTicket(second, SectionTicketType.ACCESS));
+        assertTrue(manager.hasTicket(first, SectionTicketType.ACTIVE));
+        assertTrue(manager.hasTicket(otherColumn, SectionTicketType.ACCESS));
+    }
+
     private static long key(int x, int y, int z) {
         return SectionPosKey.asLong(x, y, z);
     }

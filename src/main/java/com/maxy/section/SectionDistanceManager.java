@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -38,6 +39,7 @@ public final class SectionDistanceManager {
     }
 
     private final Map<Long, TreeSet<SectionTicket<?>>> tickets = new HashMap<>();
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> ticketPositionsByChunk = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap sourceLevels = new Long2IntOpenHashMap();
     private final Long2IntOpenHashMap levels = new Long2IntOpenHashMap();
     private final Long2IntOpenHashMap computed = new Long2IntOpenHashMap();
@@ -70,6 +72,7 @@ public final class SectionDistanceManager {
 
         candidate.refreshCreatedTick(this.currentTick);
         sectionTickets.add(candidate);
+        this.indexTicketPosition(pos);
         this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         this.dirty.add(pos);
         return true;
@@ -95,6 +98,7 @@ public final class SectionDistanceManager {
         if (sectionTickets.isEmpty()) {
             this.tickets.remove(pos);
             this.sourceLevels.remove(pos);
+            this.unindexTicketPosition(pos);
         } else {
             this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         }
@@ -122,6 +126,7 @@ public final class SectionDistanceManager {
         if (sectionTickets.isEmpty()) {
             this.tickets.remove(pos);
             this.sourceLevels.remove(pos);
+            this.unindexTicketPosition(pos);
         } else {
             this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
         }
@@ -132,8 +137,64 @@ public final class SectionDistanceManager {
     public void removeAllTickets(long pos) {
         if (this.tickets.remove(pos) != null) {
             this.sourceLevels.remove(pos);
+            this.unindexTicketPosition(pos);
             this.dirty.add(pos);
             this.shrinkPossible = true;
+        }
+    }
+
+    /**
+     * Removes all tickets of one type from a column using the per-chunk ticket index. This is the
+     * column-unload path; it must not walk the configured height range.
+     */
+    public void removeTicketsForChunk(long chunkKey, SectionTicketType<?> type) {
+        Objects.requireNonNull(type, "type");
+        LongOpenHashSet positions = this.ticketPositionsByChunk.get(chunkKey);
+        if (positions == null || positions.isEmpty()) {
+            return;
+        }
+
+        LongArrayList snapshot = new LongArrayList(positions);
+        for (LongIterator iterator = snapshot.iterator(); iterator.hasNext();) {
+            long pos = iterator.nextLong();
+            TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
+            if (sectionTickets == null) {
+                this.unindexTicketPosition(pos);
+                continue;
+            }
+
+            if (!sectionTickets.removeIf(ticket -> ticket.getType() == type)) {
+                continue;
+            }
+
+            if (sectionTickets.isEmpty()) {
+                this.tickets.remove(pos);
+                this.sourceLevels.remove(pos);
+                this.unindexTicketPosition(pos);
+            } else {
+                this.sourceLevels.put(pos, effectiveLevel(sectionTickets));
+            }
+            this.dirty.add(pos);
+            this.shrinkPossible = true;
+        }
+    }
+
+    private void indexTicketPosition(long pos) {
+        this.ticketPositionsByChunk
+                .computeIfAbsent(SectionPosKey.chunkKey(pos), ignored -> new LongOpenHashSet())
+                .add(pos);
+    }
+
+    private void unindexTicketPosition(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        LongOpenHashSet positions = this.ticketPositionsByChunk.get(chunkKey);
+        if (positions == null) {
+            return;
+        }
+
+        positions.remove(pos);
+        if (positions.isEmpty()) {
+            this.ticketPositionsByChunk.remove(chunkKey);
         }
     }
 
@@ -181,6 +242,7 @@ public final class SectionDistanceManager {
             this.shrinkPossible = true;
             if (sectionTickets.isEmpty()) {
                 this.sourceLevels.remove(pos);
+                this.unindexTicketPosition(pos);
                 iterator.remove();
             } else {
                 this.sourceLevels.put(pos, effectiveLevel(sectionTickets));

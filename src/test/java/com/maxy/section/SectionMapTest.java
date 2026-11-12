@@ -244,6 +244,45 @@ class SectionMapTest {
         assertNotNull(map.getSection(first));
     }
 
+    @Test
+    void byChunkIndexTracksOnlyHoldersInThatColumn() {
+        SectionMap map = new SectionMap();
+        long lower = key(2, -1, 3);
+        long upper = key(2, 5, 3);
+        long otherColumn = key(3, -1, 3);
+        SectionHolder lowerHolder = map.getOrCreate(lower, SectionLevel.FULL_SECTION_LEVEL);
+        SectionHolder upperHolder = map.getOrCreate(upper, SectionLevel.BLOCK_TICKING_LEVEL);
+        map.getOrCreate(otherColumn, SectionLevel.FULL_SECTION_LEVEL);
+
+        long chunkKey = SectionPosKey.chunkKey(lower);
+        assertEquals(2, map.chunkSize(chunkKey));
+        List<SectionHolder> holders = map.getByChunk(chunkKey);
+        assertEquals(2, holders.size());
+        assertEquals(List.of(lowerHolder, upperHolder), holders);
+        assertTrue(holders.contains(lowerHolder));
+        assertTrue(holders.contains(upperHolder));
+        assertThrows(UnsupportedOperationException.class, () -> holders.add(lowerHolder));
+
+        assertTrue(map.remove(lower));
+        assertEquals(1, map.chunkSize(chunkKey));
+        assertEquals(List.of(upperHolder), map.getByChunk(chunkKey));
+    }
+
+    @Test
+    void byChunkIndexFollowsPendingUnloadRemoval() {
+        SectionMap map = new SectionMap();
+        long pos = key(-4, 2, 7);
+        map.getOrCreate(pos, SectionLevel.MAX_LEVEL + 1);
+        map.markPendingUnload(pos);
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        assertEquals(1, map.chunkSize(chunkKey));
+
+        List<SectionHolder> unloaded = new ArrayList<>();
+        assertEquals(1, map.processUnloads(1, unloaded::add));
+        assertEquals(0, map.chunkSize(chunkKey));
+        assertTrue(map.getByChunk(chunkKey).isEmpty());
+    }
+
     private static MapUnloadResult unloadRemaining(SectionMap map, int budget) {
         List<SectionHolder> unloaded = new ArrayList<>();
         int processed = map.processUnloads(budget, unloaded::add);

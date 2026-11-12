@@ -106,6 +106,7 @@ public final class SectionRuntime {
     private final VanillaSectionGeneratedWindow generatedSections;
     private final GeneratedSectionLifecycle generatedSectionLifecycle;
     private final LongOpenHashSet generatedFeatureSections;
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> generatedFeatureSectionsByChunk;
     private final SectionGenerationPinListener generationPins;
     private final SectionGenerationScheduler generationScheduler;
     private final Long2IntOpenHashMap generationColumnPins;
@@ -181,6 +182,7 @@ public final class SectionRuntime {
         this.generatedSections = new VanillaSectionGeneratedWindow();
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
         this.generatedFeatureSections = new LongOpenHashSet();
+        this.generatedFeatureSectionsByChunk = new Long2ObjectOpenHashMap<>();
         this.generationColumnPins = new Long2IntOpenHashMap();
         this.pendingGeneratedAccess = new Long2ObjectOpenHashMap<>();
         this.completedGeneratedAccess = new ArrayDeque<>();
@@ -327,7 +329,7 @@ public final class SectionRuntime {
                 this.generatedSectionLifecycle.restart(pos);
                 this.demoteGeneratedSectionExposure(pos);
             }
-            this.generatedFeatureSections.add(pos);
+            this.markGeneratedFeatureSection(pos);
             this.applyPendingLateWrites(pos);
         }
         return published;
@@ -773,13 +775,16 @@ public final class SectionRuntime {
     }
 
     public BitSet snapshotLoadedSections(LevelChunk chunk) {
-        int sectionCount = chunk.getSectionsCount();
-        BitSet loadedSections = new BitSet(sectionCount);
-        ChunkPos chunkPos = chunk.getPos();
-        for (int index = 0; index < sectionCount; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            long pos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
-            if (this.isSectionLoaded(pos)) {
+        BitSet loadedSections = new BitSet();
+        long chunkKey = chunk.getPos().toLong();
+        for (SectionData data : this.store.getByChunk(chunkKey)) {
+            long pos = data.getPos();
+            if (!this.isSectionLoaded(pos)) {
+                continue;
+            }
+
+            int index = chunk.getSectionIndexFromSectionY(SectionPosKey.y(pos));
+            if (index >= 0) {
                 loadedSections.set(index);
             }
         }
@@ -1572,15 +1577,8 @@ public final class SectionRuntime {
         this.installSkyLightSources(chunk);
         this.queueSkyLightFlush(chunk);
 
-        int chunkX = chunk.getPos().x;
-        int chunkZ = chunk.getPos().z;
-        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
-            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-            SectionHolder holder = this.sectionMap.getSection(pos);
-            if (holder == null) {
-                continue;
-            }
-
+        for (SectionHolder holder : this.sectionMap.getByChunk(chunkKey)) {
+            long pos = holder.getPos();
             this.applyChangedLevel(pos);
             if (holder.isDataLevel()
                     && (this.level.players().isEmpty()
@@ -1642,31 +1640,30 @@ public final class SectionRuntime {
     }
 
     private void discardGeneratedFeatureSections(LevelChunk chunk) {
-        ChunkPos chunkPos = chunk.getPos();
-        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
-            this.generatedFeatureSections.remove(
-                    SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z));
+        LongOpenHashSet positions = this.generatedFeatureSectionsByChunk.remove(chunk.getPos().toLong());
+        if (positions != null) {
+            this.generatedFeatureSections.removeAll(positions);
         }
     }
 
-    private void releaseColumnLifecycle(LevelChunk chunk) {
-        int chunkX = chunk.getPos().x;
-        int chunkZ = chunk.getPos().z;
-        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
-            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-            SectionHolder holder = this.sectionMap.getSection(pos);
-            if (holder != null) {
-                holder.setFuture(SectionStatus.FULL, null);
-            }
+    private void markGeneratedFeatureSection(long pos) {
+        this.generatedFeatureSections.add(pos);
+        this.generatedFeatureSectionsByChunk
+                .computeIfAbsent(SectionPosKey.chunkKey(pos), ignored -> new LongOpenHashSet())
+                .add(pos);
+    }
 
-            if (this.distanceManager.hasTicket(pos, SectionTicketType.ACCESS)) {
-                this.distanceManager.removeTicket(
-                        SectionTicketType.ACCESS,
-                        pos,
-                        SectionLevel.byStatus(FullSectionStatus.FULL),
-                        pos);
-            }
+    private void clearGeneratedFeatureSections() {
+        this.generatedFeatureSections.clear();
+        this.generatedFeatureSectionsByChunk.clear();
+    }
+
+    private void releaseColumnLifecycle(LevelChunk chunk) {
+        long chunkKey = chunk.getPos().toLong();
+        for (SectionHolder holder : this.sectionMap.getByChunk(chunkKey)) {
+            holder.setFuture(SectionStatus.FULL, null);
         }
+        this.distanceManager.removeTicketsForChunk(chunkKey, SectionTicketType.ACCESS);
     }
 
     public void materializeSection(long pos) {
@@ -1715,7 +1712,7 @@ public final class SectionRuntime {
                 ? this.generatedSectionAtFeatures(pos)
                 : null;
         if (generated != null) {
-            this.generatedFeatureSections.add(pos);
+            this.markGeneratedFeatureSection(pos);
         }
         SectionData data = this.store.get(pos);
 
@@ -2106,33 +2103,25 @@ public final class SectionRuntime {
             return;
         }
 
-        ColumnStore column = this.columns.get(chunk.getPos().toLong());
+        long chunkKey = chunk.getPos().toLong();
+        ColumnStore column = this.columns.get(chunkKey);
         if (column == null) {
             return;
         }
 
-        for (int sectionY = chunk.getMinSection(); sectionY < chunk.getMaxSection(); sectionY++) {
-            long pos = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
+        for (SectionData data : this.store.getByChunk(chunkKey)) {
+            long pos = data.getPos();
             if (!this.isSectionMaterialized(pos, column)) {
                 continue;
             }
 
-            SectionData data = this.store.get(pos);
             if (isEntityMaterializationEnabled() && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
-                if (data == null) {
-                    data = this.store.getOrCreate(pos, SectionStatus.FULL);
-                }
-
                 SectionEntityBridge.extractSectionEntities(this.level, pos, data);
             }
 
-            LevelChunkSection section = column.getSection(sectionY);
+            LevelChunkSection section = column.getSection(SectionPosKey.y(pos));
             if (section == null) {
                 continue;
-            }
-
-            if (data == null) {
-                data = this.store.getOrCreate(pos, SectionStatus.FULL);
             }
 
             this.captureSectionState(pos, chunk, section, data);
@@ -2569,7 +2558,7 @@ public final class SectionRuntime {
         }
         this.generatedSections.clear();
         this.generatedSectionLifecycle.clear();
-        this.generatedFeatureSections.clear();
+        this.clearGeneratedFeatureSections();
         this.store.clear();
         this.sectionMap = new SectionMap();
         this.distanceManager = new SectionDistanceManager(this.sectionMap);
@@ -2597,7 +2586,7 @@ public final class SectionRuntime {
                 ? this.generatedSectionAtFeatures(pos)
                 : null;
         if (generated != null) {
-            this.generatedFeatureSections.add(pos);
+            this.markGeneratedFeatureSection(pos);
             this.materializeSection(pos);
             SectionData generatedData = this.store.get(pos);
             if (!this.generatedSectionLifecycle.isFull(pos)
