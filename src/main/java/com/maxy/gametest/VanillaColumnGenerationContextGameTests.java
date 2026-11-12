@@ -1,0 +1,114 @@
+package com.maxy.gametest;
+
+import com.maxy.Config;
+import com.maxy.MaxYMod;
+import com.maxy.section.SectionRuntime;
+import com.maxy.section.generation.VanillaColumnGenerationContext;
+import com.maxy.section.generation.VanillaColumnStageSnapshot;
+import com.maxy.section.generation.VanillaNoiseSectionSampler;
+import com.maxy.section.generation.VanillaSectionGenerationAdapter;
+import com.maxy.section.store.ColumnStore;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.util.Unit;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+@GameTestHolder(MaxYMod.MODID)
+@PrefixGameTestTemplate(false)
+public final class VanillaColumnGenerationContextGameTests {
+    private VanillaColumnGenerationContextGameTests() {
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void columnContextCachesOnlyTwoDimensionalData(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 4700);
+        try {
+            ColumnStore column = runtime.getColumnStore(chunkPos.toLong());
+            if (column == null) {
+                helper.fail("Expected a loaded ColumnStore for " + chunkPos);
+                return;
+            }
+
+            VanillaColumnGenerationContext context = runtime.getGenerationColumn(chunkPos.toLong());
+            helper.assertTrue(context != null, "Expected the runtime to expose the column generation context");
+            helper.assertTrue(
+                    context.column() == column,
+                    "Expected the runtime context to wrap the same ColumnStore");
+            int height = context.surfaceHeight(4, 5);
+            helper.assertTrue(
+                    height == column.getHeight(Heightmap.Types.WORLD_SURFACE, 4, 5),
+                    "Expected the context surface height to match the column heightmap");
+            helper.assertTrue(context.surfaceBiome(4, 5) != null, "Expected a surface biome");
+            helper.assertTrue(context.surfaceBiome(4, 5) != null, "Expected the biome cache to be reusable");
+            helper.assertTrue(context.cachedEntryCount() == 2, "Expected exactly height and biome caches");
+            VanillaColumnStageSnapshot snapshot = VanillaSectionGenerationAdapter.snapshot(column);
+            helper.assertTrue(snapshot.surfaceHeight(4, 5) == height, "Expected snapshot height to match the column");
+            helper.assertTrue(snapshot.surfaceBiome(4, 5) != null, "Expected snapshot biome");
+            helper.assertTrue(snapshot.twoDimensionalValueCount() == 512, "Expected only 2D snapshot values");
+            helper.assertTrue(
+                    VanillaSectionGenerationAdapter.columnStageStatuses().size() == 3,
+                    "Expected three column generation stages");
+        } finally {
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void vanillaNoiseSamplerUsesOnlyTargetSectionWindow(GameTestHelper helper) {
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState[] column = new BlockState[16];
+        for (int index = 0; index < column.length; index++) {
+            column[index] = stone;
+        }
+
+        LevelChunkSection sampled = VanillaNoiseSectionSampler.sample(
+                helper.getLevel().registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME),
+                SectionPos.asLong(2, 3, -1),
+                (blockX, blockZ) -> new NoiseColumn(48, column));
+
+        helper.assertFalse(sampled.hasOnlyAir(), "Expected the sampled section to contain blocks");
+        helper.assertTrue(sampled.getBlockState(0, 0, 0).is(Blocks.STONE), "Expected the target section write window");
+        helper.assertTrue(sampled.getBlockState(15, 15, 15).is(Blocks.STONE), "Expected the full target section");
+        helper.succeed();
+    }
+
+    private static ChunkPos reserveTestChunk(ServerLevel level, BlockPos origin, int chunkOffset) {
+        ChunkPos chunkPos = new ChunkPos(
+                SectionPos.blockToSectionCoord(origin.getX()) + chunkOffset,
+                SectionPos.blockToSectionCoord(origin.getZ()) + chunkOffset);
+        level.getChunkSource().addRegionTicket(TicketType.START, chunkPos, 0, Unit.INSTANCE);
+        level.getChunk(chunkPos.x, chunkPos.z);
+        return chunkPos;
+    }
+
+    private static void releaseTestChunk(ServerLevel level, ChunkPos chunkPos) {
+        level.getChunkSource().removeRegionTicket(TicketType.START, chunkPos, 0, Unit.INSTANCE);
+    }
+}

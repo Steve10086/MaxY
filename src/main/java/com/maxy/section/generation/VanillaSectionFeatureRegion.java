@@ -1,0 +1,810 @@
+package com.maxy.section.generation;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import javax.annotation.Nullable;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.GenerationChunkHolder;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.util.StaticCache2D;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkPyramid;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.material.FluidState;
+
+/**
+ * Section-target {@link WorldGenRegion} for vanilla feature and structure placement.
+ *
+ * <p>The region accepts writes for the target section and routes every other write to an explicit
+ * deferred-write ledger keyed by the owning section. On commit those writes are published to
+ * {@link VanillaSectionDeferredWriteBus} for the owning section's own {@code FEATURES} stage; on
+ * rollback they are discarded and any writes already drained from the bus are republished. Writes
+ * that fall outside the configured feature write radius are rejected and counted. Cross-section
+ * feature writes are therefore never silently discarded: they are either applied to the target
+ * section or delivered to the owning section's stage.</p>
+ *
+ * <p>Reads prefer the overlay, then the in-progress target section, then a read-only final-state
+ * source for already-loaded columns. This region is strict: a read outside the target section that
+ * cannot be satisfied by actual final state throws
+ * {@link VanillaSectionFeatureDependencyException}. Base-noise columns are never consulted for
+ * feature reads, and placement snapshots are rolled back when a dependency disappears after
+ * placement starts.</p>
+ */
+public final class VanillaSectionFeatureRegion extends WorldGenRegion {
+    public static final int FEATURE_VERTICAL_WRITE_RADIUS = 1;
+    public static final int FEATURE_HORIZONTAL_WRITE_RADIUS = 1;
+
+    private final VanillaSectionGenerationSession session;
+    private final VanillaSectionColumnReader reader;
+    private final VanillaSectionFinalStateSource finalStateSource;
+    private final VanillaSectionDeferredWriteBus deferredWriteBus;
+    private final ChunkPos targetPos;
+    private final int targetSectionY;
+    private final int targetMinY;
+    private final int targetMaxY;
+    private final int featureVerticalRadius;
+    private final int featureHorizontalRadius;
+    private final Long2ObjectOpenHashMap<BlockState> overlay = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<BlockState> targetStates = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectMap<Integer> deferredBySection = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<VanillaSectionFeatureChunkView> neighbourViews =
+            new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<RoutedSection> sectionViews = new Long2ObjectOpenHashMap<>();
+    private final List<VanillaSectionDeferredWriteBus.DeferredWrite> drainedDeferredWrites =
+            new ArrayList<>();
+
+    private int targetWrites;
+    private int deferredWrites;
+    private int drainedWrites;
+    private int rejectedWrites;
+    private int duplicateWrites;
+    private int finalStateReads;
+    @Nullable
+    private PlacementSnapshot placementSnapshot;
+
+    public VanillaSectionFeatureRegion(
+            VanillaSectionGenerationSession session,
+            int featureVerticalRadius,
+            int featureHorizontalRadius) {
+        this(
+                session,
+                featureVerticalRadius,
+                featureHorizontalRadius,
+                session.finalStateSource(),
+                session.deferredWriteBus());
+    }
+
+    public VanillaSectionFeatureRegion(
+            VanillaSectionGenerationSession session,
+            int featureVerticalRadius,
+            int featureHorizontalRadius,
+            VanillaSectionFinalStateSource finalStateSource) {
+        this(
+                session,
+                featureVerticalRadius,
+                featureHorizontalRadius,
+                finalStateSource,
+                session.deferredWriteBus());
+    }
+
+    public VanillaSectionFeatureRegion(
+            VanillaSectionGenerationSession session,
+            int featureVerticalRadius,
+            int featureHorizontalRadius,
+            VanillaSectionFinalStateSource finalStateSource,
+            VanillaSectionDeferredWriteBus deferredWriteBus) {
+        super(
+                session.level(),
+                cache(session),
+                ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES),
+                session.chunk());
+        this.session = session;
+        this.reader = session.reader();
+        this.finalStateSource = Objects.requireNonNull(finalStateSource, "finalStateSource");
+        this.deferredWriteBus = Objects.requireNonNull(deferredWriteBus, "deferredWriteBus");
+        this.targetPos = session.chunk().getPos();
+        this.targetSectionY = session.sectionY();
+        this.targetMinY = SectionPos.sectionToBlockCoord(this.targetSectionY);
+        this.targetMaxY = this.targetMinY + 16;
+        this.featureVerticalRadius = featureVerticalRadius;
+        this.featureHorizontalRadius = featureHorizontalRadius;
+        session.targetChunk().setSectionViewFactory(this::sectionFor);
+    }
+
+    private static StaticCache2D<GenerationChunkHolder> cache(VanillaSectionGenerationSession session) {
+        ChunkPos pos = session.chunk().getPos();
+        return StaticCache2D.create(
+                pos.x,
+                pos.z,
+                1,
+                (x, z) -> new VanillaSectionGenerationChunkHolder(new ChunkPos(x, z), session.chunk()));
+    }
+
+    public int targetWrites() {
+        return this.targetWrites;
+    }
+
+    public int deferredWrites() {
+        return this.deferredWrites;
+    }
+
+    public int drainedWrites() {
+        return this.drainedWrites;
+    }
+
+    public int rejectedWrites() {
+        return this.rejectedWrites;
+    }
+
+    public int duplicateWrites() {
+        return this.duplicateWrites;
+    }
+
+    public int finalStateReads() {
+        return this.finalStateReads;
+    }
+
+    public Map<Long, Integer> deferredWritesBySection() {
+        return Collections.unmodifiableMap(this.deferredBySection);
+    }
+
+    /**
+     * Verifies that every final-state dependency the feature stage may need is already available.
+     *
+     * <p>All neighbour columns in the 3x3 feature radius must be final, and every target-column
+     * section outside the in-progress target section must be final. The target section itself is
+     * expected to be in progress and is never required from the final source.</p>
+     */
+    public void preflight() {
+        List<ChunkPos> missingColumns = new ArrayList<>();
+        for (int offsetX = -this.featureHorizontalRadius;
+                offsetX <= this.featureHorizontalRadius;
+                offsetX++) {
+            for (int offsetZ = -this.featureHorizontalRadius;
+                    offsetZ <= this.featureHorizontalRadius;
+                    offsetZ++) {
+                ChunkPos columnPos = new ChunkPos(
+                        this.targetPos.x + offsetX,
+                        this.targetPos.z + offsetZ);
+                if (columnPos.equals(this.targetPos)) {
+                    continue;
+                }
+                if (!this.finalStateSource.hasFinalColumn(columnPos)) {
+                    missingColumns.add(columnPos);
+                }
+            }
+        }
+
+        List<SectionPos> missingSections = new ArrayList<>();
+        int minSection = this.session.chunk().getMinSection();
+        int maxSection = this.session.chunk().getMaxSection();
+        for (int sectionY = minSection; sectionY < maxSection; sectionY++) {
+            if (sectionY == this.targetSectionY) {
+                continue;
+            }
+            SectionPos sectionPos = SectionPos.of(this.targetPos, sectionY);
+            if (!this.finalStateSource.hasFinalSection(sectionPos)) {
+                missingSections.add(sectionPos);
+            }
+        }
+
+        if (!missingColumns.isEmpty() || !missingSections.isEmpty()) {
+            throw VanillaSectionFeatureDependencyException.forDependencies(
+                    "final neighbour columns or target-column sections are unavailable",
+                    missingColumns,
+                    missingSections);
+        }
+    }
+
+    public void beginPlacement() {
+        if (this.placementSnapshot != null) {
+            throw new IllegalStateException("Feature placement snapshot is already active");
+        }
+        this.placementSnapshot = PlacementSnapshot.capture(this);
+        this.drainDeferredWrites();
+    }
+
+    public void commitPlacement() {
+        this.publishDeferredWrites();
+        this.placementSnapshot = null;
+        this.drainedDeferredWrites.clear();
+    }
+
+    public void rollbackPlacement() {
+        PlacementSnapshot snapshot = this.placementSnapshot;
+        if (snapshot == null) {
+            return;
+        }
+        snapshot.restore(this);
+        this.placementSnapshot = null;
+        this.republishDrainedWrites();
+        this.drainedDeferredWrites.clear();
+    }
+
+    private void drainDeferredWrites() {
+        List<VanillaSectionDeferredWriteBus.DeferredWrite> drained =
+                this.deferredWriteBus.drain(SectionPos.of(this.targetPos, this.targetSectionY));
+        if (drained.isEmpty()) {
+            return;
+        }
+
+        this.drainedDeferredWrites.addAll(drained);
+        for (VanillaSectionDeferredWriteBus.DeferredWrite write : drained) {
+            this.setBlock(write.pos(), write.state(), 2, 512);
+        }
+        this.drainedWrites += drained.size();
+    }
+
+    private void publishDeferredWrites() {
+        for (Long2ObjectMap.Entry<BlockState> entry : this.deferredStates.long2ObjectEntrySet()) {
+            BlockPos pos = BlockPos.of(entry.getLongKey());
+            this.deferredWriteBus.publish(SectionPos.of(pos), pos, entry.getValue());
+        }
+    }
+
+    private void republishDrainedWrites() {
+        for (VanillaSectionDeferredWriteBus.DeferredWrite write : this.drainedDeferredWrites) {
+            this.deferredWriteBus.publish(SectionPos.of(write.pos()), write.pos(), write.state());
+        }
+    }
+
+    public BoundingBox targetSectionBox() {
+        return new BoundingBox(
+                this.targetPos.getMinBlockX(),
+                this.targetMinY,
+                this.targetPos.getMinBlockZ(),
+                this.targetPos.getMaxBlockX(),
+                this.targetMaxY - 1,
+                this.targetPos.getMaxBlockZ());
+    }
+
+    @Override
+    public ChunkAccess getChunk(int chunkX, int chunkZ) {
+        return this.chunkAt(chunkX, chunkZ);
+    }
+
+    @Override
+    @Nullable
+    public ChunkAccess getChunk(int chunkX, int chunkZ, ChunkStatus chunkStatus, boolean requireChunk) {
+        if (!this.hasChunk(chunkX, chunkZ)) {
+            return null;
+        }
+        return this.chunkAt(chunkX, chunkZ);
+    }
+
+    @Override
+    public boolean hasChunk(int chunkX, int chunkZ) {
+        return Math.abs(chunkX - this.targetPos.x) <= this.featureHorizontalRadius
+                && Math.abs(chunkZ - this.targetPos.z) <= this.featureHorizontalRadius;
+    }
+
+    @Override
+    public BlockState getBlockState(BlockPos pos) {
+        return this.blockAt(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    @Override
+    public FluidState getFluidState(BlockPos pos) {
+        return this.blockAt(pos.getX(), pos.getY(), pos.getZ()).getFluidState();
+    }
+
+    @Override
+    public boolean ensureCanWrite(BlockPos pos) {
+        int chunkX = SectionPos.blockToSectionCoord(pos.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
+        int sectionY = SectionPos.blockToSectionCoord(pos.getY());
+        return Math.abs(chunkX - this.targetPos.x) <= this.featureHorizontalRadius
+                && Math.abs(chunkZ - this.targetPos.z) <= this.featureHorizontalRadius
+                && Math.abs(sectionY - this.targetSectionY) <= this.featureVerticalRadius;
+    }
+
+    @Override
+    public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
+        int chunkX = SectionPos.blockToSectionCoord(pos.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
+        int sectionY = SectionPos.blockToSectionCoord(pos.getY());
+        long posKey = pos.asLong();
+
+        if (chunkX == this.targetPos.x && chunkZ == this.targetPos.z && sectionY == this.targetSectionY) {
+            BlockState previous = this.targetStates.get(posKey);
+            if (previous == state) {
+                this.duplicateWrites++;
+                return true;
+            }
+
+            this.targetStates.put(posKey, state);
+            this.overlay.put(posKey, state);
+            this.targetWrites++;
+            BlockState replaced = this.session.targetChunk().setBlockState(pos, state, false);
+            this.applyBlockEntityAndPostProcessing(pos, replaced, state);
+            return true;
+        }
+
+        if (this.ensureCanWrite(pos)) {
+            BlockState previous = this.deferredStates.get(posKey);
+            if (previous == state) {
+                this.duplicateWrites++;
+                return true;
+            }
+
+            this.deferredStates.put(posKey, state);
+            this.overlay.put(posKey, state);
+            this.deferredWrites++;
+            long sectionKey = SectionPos.asLong(chunkX, sectionY, chunkZ);
+            Integer current = this.deferredBySection.get(sectionKey);
+            this.deferredBySection.put(
+                    Long.valueOf(sectionKey),
+                    Integer.valueOf(current == null ? 1 : current + 1));
+            return true;
+        }
+
+        this.rejectedWrites++;
+        return false;
+    }
+
+    @Override
+    public int getHeight(Heightmap.Types type, int x, int z) {
+        return this.reader.height(type, x, z);
+    }
+
+    @Override
+    public int getMinBuildHeight() {
+        return this.reader.worldMinY();
+    }
+
+    @Override
+    public int getMaxBuildHeight() {
+        return this.reader.worldMaxY();
+    }
+
+    @Override
+    public int getHeight() {
+        return this.reader.worldMaxY() - this.reader.worldMinY();
+    }
+
+    @Override
+    public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+        return this.session.biomeAtQuart(quartX, quartY, quartZ);
+    }
+
+    @Override
+    public Holder<Biome> getUncachedNoiseBiome(int quartX, int quartY, int quartZ) {
+        return this.getNoiseBiome(quartX, quartY, quartZ);
+    }
+
+    @Override
+    public BlockEntity getBlockEntity(BlockPos pos) {
+        if (this.isTargetBlock(pos)) {
+            return this.session.targetChunk().getBlockEntity(pos);
+        }
+        return null;
+    }
+
+    private LevelChunkSection sectionFor(ChunkPos chunkPos, int sectionY) {
+        long key = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        RoutedSection section = this.sectionViews.get(key);
+        if (section == null) {
+            section = new RoutedSection(this, chunkPos, sectionY);
+            this.sectionViews.put(key, section);
+        }
+        return section;
+    }
+
+    private ChunkAccess chunkAt(int chunkX, int chunkZ) {
+        if (chunkX == this.targetPos.x && chunkZ == this.targetPos.z) {
+            return this.session.targetChunk();
+        }
+
+        long key = ChunkPos.asLong(chunkX, chunkZ);
+        VanillaSectionFeatureChunkView view = this.neighbourViews.get(key);
+        if (view == null) {
+            view = new VanillaSectionFeatureChunkView(
+                    new ChunkPos(chunkX, chunkZ),
+                    this.session.biomes(),
+                    LevelHeightAccessor.create(this.targetMinY, 16),
+                    this);
+            this.neighbourViews.put(key, view);
+        }
+        return view;
+    }
+
+    private boolean isTargetBlock(BlockPos pos) {
+        return SectionPos.blockToSectionCoord(pos.getX()) == this.targetPos.x
+                && SectionPos.blockToSectionCoord(pos.getZ()) == this.targetPos.z
+                && this.reader.isTargetY(pos.getY());
+    }
+
+    private BlockState blockAt(int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState overlayState = this.overlay.get(pos.asLong());
+        if (overlayState != null) {
+            return overlayState;
+        }
+
+        int chunkX = SectionPos.blockToSectionCoord(x);
+        int chunkZ = SectionPos.blockToSectionCoord(z);
+        if (chunkX == this.targetPos.x && chunkZ == this.targetPos.z) {
+            if (this.reader.isTargetY(y)) {
+                return this.reader.getBlockState(pos);
+            }
+
+            BlockState finalState = this.finalStateSource.getBlockState(x, y, z);
+            if (finalState != null) {
+                this.finalStateReads++;
+                return finalState;
+            }
+
+            throw VanillaSectionFeatureDependencyException.forBlock(
+                    pos,
+                    "target column final state is unavailable outside the target section");
+        }
+
+        BlockState finalState = this.finalStateSource.getBlockState(x, y, z);
+        if (finalState != null) {
+            this.finalStateReads++;
+            return finalState;
+        }
+
+        throw VanillaSectionFeatureDependencyException.forBlock(
+                pos,
+                "neighbour column final state is unavailable");
+    }
+
+    private void applyBlockEntityAndPostProcessing(BlockPos pos, @Nullable BlockState replaced, BlockState state) {
+        if (state.hasBlockEntity()) {
+            BlockEntity blockEntity = ((EntityBlock) state.getBlock()).newBlockEntity(pos, state);
+            if (blockEntity != null) {
+                this.session.targetChunk().setBlockEntity(blockEntity);
+            } else {
+                this.session.targetChunk().removeBlockEntity(pos);
+            }
+        } else if (replaced != null && replaced.hasBlockEntity()) {
+            this.session.targetChunk().removeBlockEntity(pos);
+        }
+
+        if (state.hasPostProcess(this, pos)) {
+            this.session.targetChunk().markPosForPostprocessing(pos);
+        }
+    }
+
+    private static final class PlacementSnapshot {
+        private final BlockState[] targetStateSnapshot = new BlockState[16 * 16 * 16];
+        private final Long2ObjectOpenHashMap<BlockState> overlay;
+        private final Long2ObjectOpenHashMap<BlockState> targetStates;
+        private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates;
+        private final Long2ObjectMap<Integer> deferredBySection;
+        private final Map<BlockPos, BlockEntity> blockEntities;
+        private final int postProcessingCount;
+        private final int targetWriteCount;
+        private final int deferredWriteCount;
+        private final int drainedWriteCount;
+        private final int rejectedWriteCount;
+        private final int duplicateWriteCount;
+        private final int finalStateReadCount;
+        private final int facadeTargetWrites;
+        private final int facadeDiscardedWrites;
+
+        private PlacementSnapshot(
+                BlockState[] targetStates,
+                Long2ObjectOpenHashMap<BlockState> overlay,
+                Long2ObjectOpenHashMap<BlockState> targetStateMap,
+                Long2ObjectLinkedOpenHashMap<BlockState> deferredStates,
+                Long2ObjectMap<Integer> deferredBySection,
+                Map<BlockPos, BlockEntity> blockEntities,
+                int postProcessingCount,
+                int targetWriteCount,
+                int deferredWriteCount,
+                int drainedWriteCount,
+                int rejectedWriteCount,
+                int duplicateWriteCount,
+                int finalStateReadCount,
+                int facadeTargetWrites,
+                int facadeDiscardedWrites) {
+            System.arraycopy(targetStates, 0, this.targetStateSnapshot, 0, targetStates.length);
+            this.overlay = overlay;
+            this.targetStates = targetStateMap;
+            this.deferredStates = deferredStates;
+            this.deferredBySection = deferredBySection;
+            this.blockEntities = blockEntities;
+            this.postProcessingCount = postProcessingCount;
+            this.targetWriteCount = targetWriteCount;
+            this.deferredWriteCount = deferredWriteCount;
+            this.drainedWriteCount = drainedWriteCount;
+            this.rejectedWriteCount = rejectedWriteCount;
+            this.duplicateWriteCount = duplicateWriteCount;
+            this.finalStateReadCount = finalStateReadCount;
+            this.facadeTargetWrites = facadeTargetWrites;
+            this.facadeDiscardedWrites = facadeDiscardedWrites;
+        }
+
+        private static PlacementSnapshot capture(VanillaSectionFeatureRegion region) {
+            LevelChunkSection section = region.session.targetSection();
+            BlockState[] states = new BlockState[16 * 16 * 16];
+            int index = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        states[index++] = section.getBlockState(x, y, z);
+                    }
+                }
+            }
+
+            Map<BlockPos, BlockEntity> blockEntities = new HashMap<>();
+            for (BlockPos pos : region.session.chunk().getBlockEntitiesPos()) {
+                BlockEntity blockEntity = region.session.chunk().getBlockEntity(pos);
+                if (blockEntity != null) {
+                    blockEntities.put(pos, blockEntity);
+                }
+            }
+
+            return new PlacementSnapshot(
+                    states,
+                    new Long2ObjectOpenHashMap<>(region.overlay),
+                    new Long2ObjectOpenHashMap<>(region.targetStates),
+                    new Long2ObjectLinkedOpenHashMap<>(region.deferredStates),
+                    new Long2ObjectOpenHashMap<>(region.deferredBySection),
+                    blockEntities,
+                    region.session.postProcessingCount(),
+                    region.targetWrites,
+                    region.deferredWrites,
+                    region.drainedWrites,
+                    region.rejectedWrites,
+                    region.duplicateWrites,
+                    region.finalStateReads,
+                    region.session.targetChunk().targetWrites(),
+                    region.session.targetChunk().discardedWrites());
+        }
+
+        private void restore(VanillaSectionFeatureRegion region) {
+            LevelChunkSection section = region.session.targetSection();
+            int index = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        section.setBlockState(x, y, z, this.targetStateSnapshot[index++], false);
+                    }
+                }
+            }
+
+            region.overlay.clear();
+            region.overlay.putAll(this.overlay);
+            region.targetStates.clear();
+            region.targetStates.putAll(this.targetStates);
+            region.deferredStates.clear();
+            region.deferredStates.putAll(this.deferredStates);
+            region.deferredBySection.clear();
+            region.deferredBySection.putAll(this.deferredBySection);
+
+            region.session.truncatePostProcessing(this.postProcessingCount);
+            Set<BlockPos> currentBlockEntities =
+                    new HashSet<>(region.session.chunk().getBlockEntitiesPos());
+            for (BlockPos pos : currentBlockEntities) {
+                if (!this.blockEntities.containsKey(pos)) {
+                    region.session.chunk().removeBlockEntity(pos);
+                }
+            }
+            for (Map.Entry<BlockPos, BlockEntity> entry : this.blockEntities.entrySet()) {
+                region.session.chunk().setBlockEntity(entry.getValue());
+            }
+
+            region.targetWrites = this.targetWriteCount;
+            region.deferredWrites = this.deferredWriteCount;
+            region.drainedWrites = this.drainedWriteCount;
+            region.rejectedWrites = this.rejectedWriteCount;
+            region.duplicateWrites = this.duplicateWriteCount;
+            region.finalStateReads = this.finalStateReadCount;
+            region.session.targetChunk().restoreWriteCounts(
+                    this.facadeTargetWrites,
+                    this.facadeDiscardedWrites);
+        }
+    }
+
+    private static final class RoutedSection extends LevelChunkSection {
+        private final VanillaSectionFeatureRegion region;
+        private final int minX;
+        private final int minY;
+        private final int minZ;
+
+        private RoutedSection(VanillaSectionFeatureRegion region, ChunkPos chunkPos, int sectionY) {
+            super(region.session.biomes());
+            this.region = region;
+            this.minX = chunkPos.getMinBlockX();
+            this.minY = SectionPos.sectionToBlockCoord(sectionY);
+            this.minZ = chunkPos.getMinBlockZ();
+        }
+
+        @Override
+        public BlockState getBlockState(int x, int y, int z) {
+            return this.region.blockAt(this.minX + x, this.minY + y, this.minZ + z);
+        }
+
+        @Override
+        public FluidState getFluidState(int x, int y, int z) {
+            return this.getBlockState(x, y, z).getFluidState();
+        }
+
+        @Override
+        public void acquire() {
+        }
+
+        @Override
+        public void release() {
+        }
+
+        @Override
+        public BlockState setBlockState(int x, int y, int z, BlockState state) {
+            return this.setBlockState(x, y, z, state, true);
+        }
+
+        @Override
+        public BlockState setBlockState(int x, int y, int z, BlockState state, boolean useLocks) {
+            BlockState previous = this.getBlockState(x, y, z);
+            this.region.setBlock(new BlockPos(this.minX + x, this.minY + y, this.minZ + z), state, 2, 512);
+            return previous;
+        }
+
+        @Override
+        public boolean hasOnlyAir() {
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        if (!this.getBlockState(x, y, z).isAir()) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    private static final class VanillaSectionGenerationChunkHolder extends GenerationChunkHolder {
+        private final ChunkAccess chunk;
+
+        private VanillaSectionGenerationChunkHolder(ChunkPos pos, ChunkAccess chunk) {
+            super(pos);
+            this.chunk = chunk;
+        }
+
+        @Override
+        public int getTicketLevel() {
+            return 0;
+        }
+
+        @Override
+        public int getQueueLevel() {
+            return 0;
+        }
+
+        @Override
+        public ChunkAccess getChunkIfPresentUnchecked(ChunkStatus status) {
+            return this.chunk;
+        }
+    }
+
+    private static final class VanillaSectionFeatureChunkView extends ProtoChunk {
+        private final VanillaSectionFeatureRegion region;
+
+        private VanillaSectionFeatureChunkView(
+                ChunkPos pos,
+                net.minecraft.core.Registry<Biome> biomes,
+                LevelHeightAccessor heightAccessor,
+                VanillaSectionFeatureRegion region) {
+            super(pos, UpgradeData.EMPTY, heightAccessor, biomes, null);
+            this.region = region;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return this.region.blockAt(pos.getX(), pos.getY(), pos.getZ());
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return this.region.blockAt(pos.getX(), pos.getY(), pos.getZ()).getFluidState();
+        }
+
+        @Override
+        public int getHeight(Heightmap.Types type, int localX, int localZ) {
+            return this.region.reader.height(
+                    type,
+                    this.getPos().getMinBlockX() + localX,
+                    this.getPos().getMinBlockZ() + localZ);
+        }
+
+        @Override
+        public int getMinBuildHeight() {
+            return this.region.reader.worldMinY();
+        }
+
+        @Override
+        public int getMaxBuildHeight() {
+            return this.region.reader.worldMaxY();
+        }
+
+        @Override
+        public int getHeight() {
+            return this.region.reader.worldMaxY() - this.region.reader.worldMinY();
+        }
+
+        @Override
+        public int getSectionsCount() {
+            return 1;
+        }
+
+        @Override
+        public int getSectionIndex(int y) {
+            return 0;
+        }
+
+        @Override
+        public int getSectionIndexFromSectionY(int sectionY) {
+            return this.region.targetSectionY == sectionY ? 0 : -1;
+        }
+
+        @Override
+        public int getSectionYFromSectionIndex(int sectionIndex) {
+            return this.region.targetSectionY;
+        }
+
+        @Override
+        public LevelChunkSection getSection(int index) {
+            int sectionY = this.region.reader.worldMinY() / 16 + index;
+            return this.region.sectionFor(this.getPos(), sectionY);
+        }
+
+        @Override
+        public void markPosForPostprocessing(BlockPos pos) {
+        }
+
+        @Override
+        public void setBlockEntity(BlockEntity blockEntity) {
+        }
+
+        @Override
+        @Nullable
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return null;
+        }
+
+        @Override
+        public void removeBlockEntity(BlockPos pos) {
+        }
+
+        @Override
+        public void addEntity(net.minecraft.world.entity.Entity entity) {
+        }
+
+        @Override
+        public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+            return this.region.getNoiseBiome(quartX, quartY, quartZ);
+        }
+    }
+}

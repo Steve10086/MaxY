@@ -12,6 +12,7 @@ import com.maxy.mixin.ServerLevelAccessor;
 import com.maxy.network.SectionNetwork;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionHolder;
+import com.maxy.section.generation.VanillaSectionGenerationAdapter;
 import com.maxy.section.SectionLevel;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;

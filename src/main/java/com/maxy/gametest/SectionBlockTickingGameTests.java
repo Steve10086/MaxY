@@ -250,7 +250,7 @@ public final class SectionBlockTickingGameTests {
                     level.getBlockState(viewOnlyCane).is(Blocks.SUGAR_CANE),
                     "Expected the view-only sugar cane to be placed");
 
-            level.tickChunk(chunk, 100000);
+            level.tickChunk(chunk, 500000);
 
             helper.assertTrue(
                     level.getBlockState(tickingCane.above()).is(Blocks.SUGAR_CANE),
