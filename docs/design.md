@@ -179,6 +179,20 @@ D4/P1-P2 采用稀疏 source-row 结构，避免为纯传播位置分配 holder�
 
 测试需要覆盖 `SD < VD`、`SD == VD`、`SD > VD`，以及垂直方向的 entity/block/view-only 边界。
 
+### 4.6 代码级 section 访问契约（2026-11-12）
+
+性能测试不是验收依据：区段加载量是 column 的 1/16，当前最重的 tick/entity/network 已按区段走，剩余高度循环即使到 2048 也可能测不出差异。因此本节把“高度无关”固化为**代码级硬约束**，由静态扫描和 code review 执行，而不是由 benchmark 执行。
+
+适用范围：`com.maxy.section`、`com.maxy.network`、`com.maxy.event` 等生产逻辑。外部兼容适配层（vanilla/Sodium/Iris 签名要求的 dense 数组、full light packet 等）是唯一例外，必须集中在 `@VanillaCompat` 注解文件或独立包，内部逻辑不得调用。
+
+- **C1 迭代域**：任何 column 级扫描只能遍历“已加载区段集合”（loaded/materialized/active 按操作语义选择）；不得遍历 `0..sectionsCount` 或 `minSection..maxSection`。集合应通过 `LoadedSectionSet`/`SectionView` 暴露，只提供 `forEachLoaded`、`size`、`contains`，不提供整列计数/数组。
+- **C2 禁止整列实例化**：不得一次性 `new LevelChunkSection[H]`；chunk load 不得反序列化全部 section；save 不得编码全部 section。section payload 只能按 `SectionPos` 走 `SectionStore`。
+- **C3 禁止整列 section 级信息访问**：不得为了单个 section 读取整列 `getSections()`、整列 block-entity map、整列 tick 容器、整列 light section、整列 mask/snapshot；需要列级内容时只允许“一次列扫描 + 按 section 分桶”，且扫描对象必须是已加载内容。
+- **C4 兼容例外**：`getSections()` dense 占位数组、`ClientboundLevelChunkWithLightPacket` 的 full light、vanilla 线格式要求的 dense mask 只允许存在于外部适配层；适配层不得被内部逻辑复用。
+- **C5 执行**：静态契约扫描（禁止模式 + `@VanillaCompat` allowlist）+ 运行时 `LoadedSectionSet` guard；性能数据只作为 smoke/趋势，不作为通过条件。
+
+这与 10.2 的关系：10.2 的 dense `getSections()` 仍是外部兼容契约，不是内部访问许可；与 9.1 的关系：full light packet 仍是 Sodium/Iris 兼容模式的外部协议例外，不豁免内部的全列序列化。若要求连外部 dense 数组也禁止，必须显式修订 9.1/10.2，并重新评估 Sodium/Iris 兼容成本。
+
 ## 5. 3D 生成
 
 ### 5.1 阶段
