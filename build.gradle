@@ -242,3 +242,19 @@ idea {
         downloadJavadoc = true
     }
 }
+
+// H0: code-level section contract. The baseline may only shrink; @VanillaCompat adapters are
+// skipped by the scanner. This is intentionally a source scan, not a performance benchmark.
+tasks.register('checkSectionContract', Exec) {
+    group = 'verification'
+    description = 'Fails on new column-wide section access patterns outside @VanillaCompat adapters.'
+    workingDir = projectDir
+    commandLine 'powershell',
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', 'scripts/check-section-contract.ps1'
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('checkSectionContract')
+}
