@@ -11,11 +11,10 @@ src/main/java/com/maxy/section/generation/VanillaSectionFeatureRegion.java|min-m
 src/main/java/com/maxy/section/generation/VanillaSectionFeatureRegion.java|sections-count|1
 src/main/java/com/maxy/section/generation/VanillaSectionGenerationSession.java|sections-array|1
 src/main/java/com/maxy/section/generation/VanillaSectionTargetChunkAccess.java|sections-count|1
-src/main/java/com/maxy/section/SectionRuntime.java|all-block-entities|3
+src/main/java/com/maxy/section/SectionRuntime.java|all-block-entities|1
 src/main/java/com/maxy/section/SectionRuntime.java|min-max-loop|1
 src/main/java/com/maxy/section/SectionRuntime.java|propagate-light-sources|1
 src/main/java/com/maxy/section/SectionRuntime.java|sections-count|4
 src/main/java/com/maxy/section/SectionRuntime.java|snapshot-loaded-sections|2
 src/main/java/com/maxy/section/SectionSkyLightSources.java|sections-count|3
-src/main/java/com/maxy/section/SectionTicks.java|all-scheduled-ticks|2
 src/main/java/com/maxy/section/store/ColumnStore.java|sections-count|3

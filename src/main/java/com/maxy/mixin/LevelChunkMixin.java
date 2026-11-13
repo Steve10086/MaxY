@@ -122,6 +122,32 @@ public abstract class LevelChunkMixin {
         }
     }
 
+    @Inject(method = "setBlockEntity", at = @At("TAIL"))
+    private void maxy$indexBlockEntity(BlockEntity blockEntity, CallbackInfo callbackInfo) {
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        if (runtime != null) {
+            runtime.indexBlockEntity(blockEntity.getBlockPos());
+        }
+    }
+
+    @Inject(method = "removeBlockEntity", at = @At("TAIL"))
+    private void maxy$unindexBlockEntity(BlockPos pos, CallbackInfo callbackInfo) {
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        if (runtime != null) {
+            runtime.unindexBlockEntity(pos);
+        }
+    }
+
     @Inject(method = "isTicking(Lnet/minecraft/core/BlockPos;)Z", at = @At("HEAD"), cancellable = true)
     private void maxy$gateBlockEntityTicking(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {

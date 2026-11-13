@@ -1,6 +1,7 @@
 package com.maxy.mixin;
 
 import java.util.BitSet;
+import java.util.Map;
 import java.util.Set;
 
 import com.maxy.Config;
@@ -11,11 +12,13 @@ import com.maxy.section.contract.VanillaCompat;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.bytes.ByteArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
@@ -103,6 +106,23 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
         this.heightmaps.putIntArray(SectionNetwork.SECTION_INDICES_KEY, indices.toIntArray());
         this.heightmaps.putByteArray(SectionNetwork.SECTION_FLAGS_KEY, flags.toByteArray());
         this.heightmaps.putIntArray(SectionNetwork.SECTION_LENGTHS_KEY, lengths.toIntArray());
+    }
+
+    @Redirect(
+            method = "<init>(Lnet/minecraft/world/level/chunk/LevelChunk;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/LevelChunk;getBlockEntities()Ljava/util/Map;"))
+    private static Map<BlockPos, BlockEntity> maxy$loadedBlockEntities(LevelChunk chunk) {
+        if (!(chunk.getLevel() instanceof ServerLevel serverLevel)
+                || !Config.SECTION_NETWORK_SYNC_ENABLED.get()
+                || !Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            return chunk.getBlockEntities();
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        return runtime == null ? chunk.getBlockEntities() : runtime.blockEntitiesInLoadedSections(chunk);
     }
 
     private static final LevelChunkSection[] EMPTY_SECTIONS = new LevelChunkSection[0];

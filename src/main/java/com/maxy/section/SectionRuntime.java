@@ -86,6 +86,7 @@ public final class SectionRuntime {
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
     private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Set<Long>> SECTION_MATERIALIZE_GUARD = ThreadLocal.withInitial(HashSet::new);
+    private static final ThreadLocal<ColumnCaptureBatch> COLUMN_CAPTURE = new ThreadLocal<>();
 
     private final ServerLevel level;
     private final SectionLightLifecycle lightLifecycle;
@@ -103,6 +104,7 @@ public final class SectionRuntime {
     private final Map<Long, Set<UUID>> forcedViewsBySection;
     private final Long2ObjectOpenHashMap<ColumnStore> columns;
     private final Long2ObjectOpenHashMap<ColumnSectionIndex> columnSections;
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> blockEntitiesBySection;
     private final Long2ObjectOpenHashMap<VanillaColumnGenerationContext> generationColumns;
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
@@ -163,6 +165,14 @@ public final class SectionRuntime {
             boolean exposed) {
     }
 
+    private record ColumnCaptureBatch(
+            Map<Long, SectionTicks.CapturedTicks> ticks,
+            Map<Long, Map<BlockPos, CompoundTag>> blockEntities) {
+        private boolean contains(long pos) {
+            return this.ticks.containsKey(pos);
+        }
+    }
+
     private SectionRuntime(ServerLevel level) {
         this.level = level;
         this.lightLifecycle = new VanillaSectionLightAdapter(level);
@@ -180,6 +190,7 @@ public final class SectionRuntime {
         this.forcedViewsBySection = new HashMap<>();
         this.columns = new Long2ObjectOpenHashMap<>();
         this.columnSections = new Long2ObjectOpenHashMap<>();
+        this.blockEntitiesBySection = new Long2ObjectOpenHashMap<>();
         this.generationColumns = new Long2ObjectOpenHashMap<>();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
         this.generatedSections = new VanillaSectionGeneratedWindow();
@@ -1467,11 +1478,9 @@ public final class SectionRuntime {
             return true;
         }
 
-        if (this.level.getLightEngine() instanceof SectionLightEngineAccess access
-                && access.maxy$hasPendingWork()) {
-            return false;
-        }
-
+        // A global light-engine backlog must not block unrelated columns indefinitely. The
+        // per-column pending set plus the changed-section DataLayer checks are the readiness
+        // authority for network delivery.
         LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
         if (skyLight == null || changedSections.isEmpty()) {
             return true;
@@ -1648,6 +1657,7 @@ public final class SectionRuntime {
         this.deactivateColumn(chunkKey);
         this.columns.remove(chunkKey);
         this.columnSections.remove(chunkKey);
+        this.clearBlockEntityIndex(chunkKey);
         this.generationColumns.remove(chunkKey);
         this.deferredWriteBus.discardColumn(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
@@ -2059,6 +2069,11 @@ public final class SectionRuntime {
         SectionData data = this.store.get(pos);
         boolean currentHasBlocks = current != null && !current.hasOnlyAir();
         boolean wasMaterialized = data != null && data.getAccess() != null;
+        ColumnCaptureBatch captured = COLUMN_CAPTURE.get();
+        boolean batched = captured != null && captured.contains(pos);
+        SectionTicks.CapturedTicks capturedTicks = batched ? captured.ticks().get(pos) : null;
+        Map<BlockPos, CompoundTag> capturedBlockEntities =
+                batched ? captured.blockEntities().get(pos) : null;
 
         if (materializeEntities && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
             if (data == null) {
@@ -2075,15 +2090,23 @@ public final class SectionRuntime {
                     this.store.put(data);
                 }
 
-                this.captureSectionState(pos, chunk, current, data);
+                this.captureSectionState(
+                        pos,
+                        chunk,
+                        current,
+                        data,
+                        capturedTicks,
+                        capturedBlockEntities);
             } else if (wasMaterialized) {
                 clearSectionData(data);
                 data.markDirty();
                 if (data.isEmpty()) {
                     this.store.delete(pos);
                 }
-                discardPendingBlockEntities(chunk, pos);
-            } else if (data == null) {
+                if (!batched) {
+                    discardPendingBlockEntities(chunk, pos);
+                }
+            } else if (data == null && !batched) {
                 discardPendingBlockEntities(chunk, pos);
             }
         }
@@ -2130,13 +2153,32 @@ public final class SectionRuntime {
     }
 
     private void captureSectionState(long pos, LevelChunk chunk, LevelChunkSection section, SectionData data) {
+        this.captureSectionState(pos, chunk, section, data, null, null);
+    }
+
+    private void captureSectionState(
+            long pos,
+            LevelChunk chunk,
+            LevelChunkSection section,
+            SectionData data,
+            @Nullable SectionTicks.CapturedTicks capturedTicks,
+            @Nullable Map<BlockPos, CompoundTag> capturedBlockEntities) {
         data.setStatus(SectionStatus.FULL);
-        SectionTicks.capture(this.level, chunk, pos, data);
+        if (capturedTicks != null) {
+            data.setBlockTicks(capturedTicks.blockTicks());
+            data.setFluidTicks(capturedTicks.fluidTicks());
+        } else {
+            SectionTicks.capture(this.level, chunk, pos, data);
+        }
         this.captureBlockLight(pos, data);
         data.setSection(section);
         data.setAccess(null);
         data.markDirty();
-        extractBlockEntities(chunk, pos, data);
+        if (capturedBlockEntities != null) {
+            this.applyCapturedBlockEntities(data, capturedBlockEntities);
+        } else {
+            extractBlockEntities(chunk, pos, data);
+        }
     }
 
     private void captureMaterializedSectionsForUnload(LevelChunk chunk) {
@@ -2150,14 +2192,12 @@ public final class SectionRuntime {
             return;
         }
 
+        List<SectionData> materialized = new ArrayList<>();
+        LongOpenHashSet positions = new LongOpenHashSet();
         for (SectionData data : this.store.getByChunk(chunkKey)) {
             long pos = data.getPos();
             if (!this.isSectionMaterialized(pos, column)) {
                 continue;
-            }
-
-            if (isEntityMaterializationEnabled() && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
-                SectionEntityBridge.extractSectionEntities(this.level, pos, data);
             }
 
             LevelChunkSection section = column.getSection(SectionPosKey.y(pos));
@@ -2165,7 +2205,29 @@ public final class SectionRuntime {
                 continue;
             }
 
-            this.captureSectionState(pos, chunk, section, data);
+            if (isEntityMaterializationEnabled() && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
+                SectionEntityBridge.extractSectionEntities(this.level, pos, data);
+            }
+
+            materialized.add(data);
+            positions.add(pos);
+        }
+
+        ColumnCaptureBatch batch = this.captureColumnBatch(chunk, positions);
+        for (SectionData data : materialized) {
+            long pos = data.getPos();
+            LevelChunkSection section = column.getSection(SectionPosKey.y(pos));
+            if (section == null) {
+                continue;
+            }
+
+            this.captureSectionState(
+                    pos,
+                    chunk,
+                    section,
+                    data,
+                    batch == null ? null : batch.ticks().get(pos),
+                    batch == null ? null : batch.blockEntities().get(pos));
         }
     }
 
@@ -2252,18 +2314,53 @@ public final class SectionRuntime {
 
         List<Long> present = new ArrayList<>(index.presentSize());
         index.forEachPresent(present::add);
+        List<Long> materialize = new ArrayList<>();
+        LongOpenHashSet dematerialize = new LongOpenHashSet();
         for (long pos : present) {
             SectionHolder holder = this.sectionMap.getSection(pos);
             if (holder != null && holder.isDataLevel()) {
-                this.materializeSection(pos);
+                materialize.add(pos);
             } else {
+                dematerialize.add(pos);
+            }
+        }
+
+        ColumnCaptureBatch batch = this.captureColumnBatch(chunk, dematerialize);
+        ColumnCaptureBatch previous = COLUMN_CAPTURE.get();
+        if (batch != null) {
+            COLUMN_CAPTURE.set(batch);
+        }
+        try {
+            for (long pos : materialize) {
+                this.materializeSection(pos);
+            }
+            for (long pos : dematerialize) {
                 this.dematerializeSection(pos);
             }
+        } finally {
+            if (previous == null) {
+                COLUMN_CAPTURE.remove();
+            } else {
+                COLUMN_CAPTURE.set(previous);
+            }
+        }
 
+        for (long pos : present) {
             if (this.store.get(pos) == null && this.sectionMap.getSection(pos) == null) {
                 index.remove(pos);
             }
         }
+    }
+
+    @Nullable
+    private ColumnCaptureBatch captureColumnBatch(LevelChunk chunk, LongSet sectionPositions) {
+        if (sectionPositions.isEmpty()) {
+            return null;
+        }
+
+        return new ColumnCaptureBatch(
+                SectionTicks.captureColumn(this.level, chunk, sectionPositions),
+                this.captureBlockEntitiesColumn(chunk, sectionPositions));
     }
 
     public int saveSectionsForChunk(ChunkAccess chunk) {
@@ -2592,6 +2689,7 @@ public final class SectionRuntime {
         this.accessTouchedThisTick.clear();
         this.columns.clear();
         this.columnSections.clear();
+        this.blockEntitiesBySection.clear();
         this.generationColumns.clear();
         this.deferredWriteBus.clear();
         this.generationScheduler.cancelAll();
@@ -3002,11 +3100,75 @@ public final class SectionRuntime {
         return false;
     }
 
-    private void extractBlockEntities(LevelChunk chunk, long sectionPos, SectionData data) {
+    public void indexBlockEntity(BlockPos pos) {
+        long sectionPos = SectionPos.asLong(pos);
+        this.blockEntitiesBySection
+                .computeIfAbsent(sectionPos, ignored -> new LongOpenHashSet())
+                .add(pos.asLong());
+    }
+
+    public void unindexBlockEntity(BlockPos pos) {
+        long sectionPos = SectionPos.asLong(pos);
+        LongOpenHashSet positions = this.blockEntitiesBySection.get(sectionPos);
+        if (positions == null) {
+            return;
+        }
+
+        positions.remove(pos.asLong());
+        if (positions.isEmpty()) {
+            this.blockEntitiesBySection.remove(sectionPos);
+        }
+    }
+
+    private void clearBlockEntityIndex(long chunkKey) {
+        LongIterator iterator = this.blockEntitiesBySection.keySet().iterator();
+        while (iterator.hasNext()) {
+            long sectionPos = iterator.nextLong();
+            if (SectionPosKey.chunkKey(sectionPos) == chunkKey) {
+                iterator.remove();
+            }
+        }
+    }
+
+    public Map<BlockPos, BlockEntity> blockEntitiesInLoadedSections(LevelChunk chunk) {
+        ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
+        if (index == null) {
+            return Map.of();
+        }
+
+        Map<BlockPos, BlockEntity> blockEntities = new HashMap<>();
+        index.materializedSections().forEach(sectionPos -> {
+            LongOpenHashSet positions = this.blockEntitiesBySection.get(sectionPos);
+            if (positions == null) {
+                return;
+            }
+
+            for (long packedPos : positions) {
+                BlockPos blockPos = BlockPos.of(packedPos);
+                BlockEntity blockEntity = ((ChunkAccessAccessor) chunk)
+                        .maxy$getBlockEntitiesMap()
+                        .get(blockPos);
+                if (blockEntity != null && !blockEntity.isRemoved()) {
+                    blockEntities.put(blockPos, blockEntity);
+                }
+            }
+        });
+        return blockEntities;
+    }
+
+    private Map<Long, Map<BlockPos, CompoundTag>> captureBlockEntitiesColumn(
+            LevelChunk chunk,
+            LongSet sectionPositions) {
+        Map<Long, Map<BlockPos, CompoundTag>> buckets = new HashMap<>();
+        for (long sectionPos : sectionPositions) {
+            buckets.put(sectionPos, new HashMap<>());
+        }
+
         List<BlockPos> extracted = new ArrayList<>();
         for (Map.Entry<BlockPos, BlockEntity> entry : chunk.getBlockEntities().entrySet()) {
             BlockPos blockPos = entry.getKey();
-            if (SectionPos.asLong(blockPos) != sectionPos) {
+            long sectionPos = SectionPos.asLong(blockPos);
+            if (!sectionPositions.contains(sectionPos)) {
                 continue;
             }
 
@@ -3015,12 +3177,68 @@ public final class SectionRuntime {
                 continue;
             }
 
-            data.putBlockEntity(blockPos.immutable(), blockEntity.saveWithFullMetadata(this.level.registryAccess()));
+            buckets.get(sectionPos)
+                    .put(blockPos.immutable(), blockEntity.saveWithFullMetadata(this.level.registryAccess()));
             extracted.add(blockPos.immutable());
         }
 
         for (BlockPos blockPos : extracted) {
             chunk.removeBlockEntity(blockPos);
+            this.unindexBlockEntity(blockPos);
+        }
+
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
+                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<BlockPos, CompoundTag> entry = iterator.next();
+            BlockPos blockPos = entry.getKey();
+            long sectionPos = SectionPos.asLong(blockPos);
+            if (!sectionPositions.contains(sectionPos)) {
+                continue;
+            }
+
+            Map<BlockPos, CompoundTag> bucket = buckets.get(sectionPos);
+            if (bucket != null && !bucket.containsKey(blockPos)) {
+                bucket.put(blockPos.immutable(), entry.getValue().copy());
+            }
+            this.unindexBlockEntity(blockPos);
+            iterator.remove();
+        }
+
+        return buckets;
+    }
+
+    private void applyCapturedBlockEntities(
+            SectionData data,
+            Map<BlockPos, CompoundTag> capturedBlockEntities) {
+        for (Map.Entry<BlockPos, CompoundTag> entry : capturedBlockEntities.entrySet()) {
+            data.putBlockEntity(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void extractBlockEntities(LevelChunk chunk, long sectionPos, SectionData data) {
+        List<BlockPos> extracted = new ArrayList<>();
+        LongOpenHashSet indexed = this.blockEntitiesBySection.get(sectionPos);
+        if (indexed != null) {
+            for (long packedPos : indexed) {
+                BlockPos blockPos = BlockPos.of(packedPos);
+                BlockEntity blockEntity = ((ChunkAccessAccessor) chunk)
+                        .maxy$getBlockEntitiesMap()
+                        .get(blockPos);
+                if (blockEntity == null || blockEntity.isRemoved()) {
+                    continue;
+                }
+
+                data.putBlockEntity(
+                        blockPos.immutable(),
+                        blockEntity.saveWithFullMetadata(this.level.registryAccess()));
+                extracted.add(blockPos.immutable());
+            }
+        }
+
+        for (BlockPos blockPos : extracted) {
+            chunk.removeBlockEntity(blockPos);
+            this.unindexBlockEntity(blockPos);
         }
 
         Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
@@ -3035,6 +3253,7 @@ public final class SectionRuntime {
             if (!data.getBlockEntities().containsKey(blockPos)) {
                 data.putBlockEntity(blockPos.immutable(), entry.getValue());
             }
+            this.unindexBlockEntity(blockPos);
             iterator.remove();
         }
     }
@@ -3077,7 +3296,7 @@ public final class SectionRuntime {
                 continue;
             }
 
-            if (chunk.getBlockEntities().containsKey(blockPos)) {
+            if (((ChunkAccessAccessor) chunk).maxy$getBlockEntitiesMap().containsKey(blockPos)) {
                 restored.add(blockPos);
                 continue;
             }
@@ -3093,7 +3312,7 @@ public final class SectionRuntime {
             }
 
             chunk.addAndRegisterBlockEntity(blockEntity);
-            if (chunk.getBlockEntities().containsKey(blockPos)) {
+            if (((ChunkAccessAccessor) chunk).maxy$getBlockEntitiesMap().containsKey(blockPos)) {
                 restored.add(blockPos);
             } else {
                 discarded.add(blockPos);

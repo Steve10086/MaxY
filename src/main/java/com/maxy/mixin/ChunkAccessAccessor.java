@@ -4,6 +4,7 @@ import java.util.Map;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.lighting.ChunkSkyLightSources;
@@ -18,6 +19,9 @@ public interface ChunkAccessAccessor {
 
     @Accessor("pendingBlockEntities")
     Map<BlockPos, CompoundTag> maxy$getPendingBlockEntities();
+
+    @Accessor("blockEntities")
+    Map<BlockPos, BlockEntity> maxy$getBlockEntitiesMap();
 
     @Accessor("skyLightSources")
     ChunkSkyLightSources maxy$getSkyLightSources();

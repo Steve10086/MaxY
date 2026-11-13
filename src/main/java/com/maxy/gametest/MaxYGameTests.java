@@ -977,12 +977,18 @@ public final class MaxYGameTests {
         helper.assertTrue(
                 chunk.getBlockEntity(blockPos) instanceof ChestBlockEntity,
                 "Expected the chest to stay materialized while the section is active");
+        helper.assertTrue(
+                runtime.blockEntitiesInLoadedSections(chunk).containsKey(blockPos),
+                "Expected the loaded-section block-entity index to expose the active chest");
 
         runtime.removeView(playerId);
         awaitNoTickets(runtime, sectionPos);
         helper.assertFalse(
                 chunk.getBlockEntities().containsKey(blockPos),
                 "Expected the chest to be moved out of the chunk when the section becomes inactive");
+        helper.assertFalse(
+                runtime.blockEntitiesInLoadedSections(chunk).containsKey(blockPos),
+                "Expected the loaded-section block-entity index to hide the inactive chest");
         helper.assertTrue(
                 level.getBlockState(blockPos).is(Blocks.CHEST),
                 "Expected dormant read-through to expose the stored chest");
