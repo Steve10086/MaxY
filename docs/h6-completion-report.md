@@ -116,8 +116,10 @@ This is a test correction only; no runtime network gating was changed in H6.
 - `gradlew check` - BUILD SUCCESSFUL.
 - `checkSectionContract` - `new=0 stale=0 tracked=16`; baseline did not increase.
 - `gradlew runGameTestServer` - **132/132 required tests passed** in 1.415 min.
-- No 384/1024/2048 runtime wall-clock smoke was run. Per the agreed protocol, timing is not a
-  gate; the static scanner and the exact-window tests carry the scaling requirement.
+- A post-gate H3b view18 movement smoke was run twice on the real client; see
+  [h6-performance-smoke.md](h6-performance-smoke.md). It is a trend check, not a PASS gate and
+  not the 384/1024/2048 scaling smoke. The static scanner and exact-window tests remain the
+  scaling gate.
 
 ## 8. Vanilla API / mechanism changes
 
