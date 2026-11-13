@@ -1,5 +1,6 @@
 package com.maxy.gametest;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
@@ -146,9 +147,15 @@ public final class MaxYGameTests {
             helper.assertTrue(
                     runtime.snapshot().holders() > 0,
                     "Expected holders to be created for source tickets");
+            int expectedWindow = 2 * radiusY + 1;
+            SectionRuntime.LoadProof proof = runtime.getLoadProof();
             helper.assertTrue(
-                    runtime.getLoadProof().maxActiveSectionsPerColumn() < level.getSectionsCount(),
-                    "Expected no column to be fully active under a single view");
+                    proof.maxActiveSectionsPerColumn() == expectedWindow,
+                    "Expected the explicit vertical window " + expectedWindow + " to be active, got "
+                            + proof.maxActiveSectionsPerColumn());
+            helper.assertTrue(
+                    proof.columnsAtCapacity() == 0,
+                    "A " + expectedWindow + "-section window must not be reported at column capacity");
 
             Set<Long> activeSections = runtime.getActiveSections();
             helper.assertTrue(
@@ -178,6 +185,125 @@ public final class MaxYGameTests {
                     "Removing the view must remove tickets from unloaded columns too");
         } finally {
             runtime.removeView(playerId);
+            runtime.tick();
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 300)
+    public static void viewWindowEqualsExplicitRadiusNotSectionsCount(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1150);
+        int chunkX = chunkPos.x;
+        int chunkZ = chunkPos.z;
+        int centerY = 4;
+        UUID viewId = UUID.randomUUID();
+
+        try {
+            for (int radius : new int[] {2, 3}) {
+                runtime.updateView(viewId, SectionPos.asLong(chunkX, centerY, chunkZ), radius);
+                runtime.tick();
+
+                int expectedWindow = 2 * radius + 1;
+                SectionRuntime.LoadProof proof = runtime.getLoadProof();
+                helper.assertTrue(
+                        proof.maxActiveSectionsPerColumn() == expectedWindow,
+                        "Radius " + radius + " must activate exactly " + expectedWindow
+                                + " sections, got " + proof.maxActiveSectionsPerColumn());
+                helper.assertTrue(
+                        proof.columnsAtCapacity() == 0,
+                        "Radius " + radius + " must not be reported at column capacity");
+
+                int activeInColumn = 0;
+                for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+                    if (runtime.isActive(SectionPos.asLong(chunkX, sectionY, chunkZ))) {
+                        activeInColumn++;
+                    }
+                }
+                helper.assertTrue(
+                        activeInColumn == expectedWindow,
+                        "Radius " + radius + " must activate " + expectedWindow
+                                + " sections in the column, got " + activeInColumn);
+            }
+        } finally {
+            runtime.removeView(viewId);
+            runtime.tick();
+            releaseTestChunk(level, chunkPos);
+        }
+
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void multiViewColumnCapacityIsReported(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1200);
+        int chunkX = chunkPos.x;
+        int chunkZ = chunkPos.z;
+        int sectionsCount = level.getSectionsCount();
+        List<UUID> viewIds = new ArrayList<>();
+
+        try {
+            for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+                UUID viewId = UUID.randomUUID();
+                viewIds.add(viewId);
+                runtime.updateView(viewId, SectionPos.asLong(chunkX, sectionY, chunkZ), 0);
+            }
+            runtime.tick();
+
+            SectionRuntime.LoadProof full = runtime.getLoadProof();
+            helper.assertTrue(
+                    full.maxActiveSectionsPerColumn() == sectionsCount,
+                    "One radius-0 view per section must activate the full column, got "
+                            + full.maxActiveSectionsPerColumn() + "/" + sectionsCount);
+            helper.assertTrue(
+                    full.columnsAtCapacity() == 1,
+                    "The full column must be reported once at capacity, got " + full.columnsAtCapacity());
+
+            int removed = 0;
+            for (int index = 0; index < viewIds.size(); index += 2) {
+                runtime.removeView(viewIds.get(index));
+                removed++;
+            }
+            runtime.tick();
+
+            int remaining = viewIds.size() - removed;
+            SectionRuntime.LoadProof partial = runtime.getLoadProof();
+            helper.assertTrue(
+                    partial.maxActiveSectionsPerColumn() == remaining,
+                    "Removing half the views must leave " + remaining + " active sections, got "
+                            + partial.maxActiveSectionsPerColumn());
+            helper.assertTrue(
+                    partial.columnsAtCapacity() == 0,
+                    "A partial column must not be reported at capacity, got " + partial.columnsAtCapacity());
+        } finally {
+            for (UUID viewId : viewIds) {
+                runtime.removeView(viewId);
+            }
             runtime.tick();
             releaseTestChunk(level, chunkPos);
         }
@@ -247,12 +373,8 @@ public final class MaxYGameTests {
                     "Expected " + (expectedMax - expectedMin + 1) + " active sections in the forced column, got "
                             + activeInColumn);
             helper.assertTrue(
-                    activeInColumn < level.getSectionsCount(),
-                    "Forced chunk column must not be fully active, got " + activeInColumn
-                            + " of " + level.getSectionsCount());
-            helper.assertTrue(
-                    runtime.getLoadProof().maxActiveSectionsPerColumn() < level.getSectionsCount(),
-                    "Expected no column to be fully active after a forced chunk view");
+                    runtime.getLoadProof().columnsAtCapacity() == 0,
+                    "A forced view narrower than the column must not be reported at capacity");
         } finally {
             level.setChunkForced(chunkX, chunkZ, false);
             runtime.tick();
@@ -313,9 +435,6 @@ public final class MaxYGameTests {
             helper.assertTrue(
                     runtime.hasSectionHolder(sectionPos),
                     "Expected the active section to have a holder");
-            helper.assertTrue(
-                    runtime.getLoadProof().columnGuardHits() == 0,
-                    "The column guard must be gone, got " + runtime.getLoadProof().columnGuardHits());
 
             runtime.removeView(firstViewId);
             runtime.tick();
@@ -405,18 +524,13 @@ public final class MaxYGameTests {
             runtime.updateView(viewId, topCenter);
             runtime.tick();
 
-            SectionRuntime.LoadProof proof = runtime.getLoadProof();
-            helper.assertTrue(
-                    proof.maxActiveSectionsPerColumn() < sectionsCount,
-                    "Expected maxPerColumn < sectionsCount after moving the view, got "
-                            + proof.maxActiveSectionsPerColumn() + "/" + sectionsCount);
-            helper.assertTrue(
-                    proof.columnGuardHits() == 0,
-                    "Moving the view must not use the removed column guard, got "
-                            + proof.columnGuardHits());
-
             int expectedMin = Math.max(minSection, topCenterY - verticalRadius);
             int expectedMax = Math.min(maxSection - 1, topCenterY + verticalRadius);
+            int expectedWindow = expectedMax - expectedMin + 1;
+            for (int attempt = 0; attempt < 20; attempt++) {
+                runtime.tick();
+            }
+
             int activeInColumn = 0;
             for (int sectionY = minSection; sectionY < maxSection; sectionY++) {
                 long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
@@ -432,8 +546,8 @@ public final class MaxYGameTests {
                 }
             }
             helper.assertTrue(
-                    activeInColumn == expectedMax - expectedMin + 1,
-                    "Expected " + (expectedMax - expectedMin + 1) + " active sections after moving the view, got "
+                    activeInColumn == expectedWindow,
+                    "Expected " + expectedWindow + " active sections after moving the view, got "
                             + activeInColumn);
             helper.assertTrue(
                     runtime.isActive(SectionPos.asLong(chunkX, topCenterY, chunkZ)),
@@ -1513,8 +1627,8 @@ public final class MaxYGameTests {
                 summary.contains("randomTickCalls=") && summary.contains("randomTickSections="),
                 "Benchmark summary must report random tick counts: " + summary);
         helper.assertTrue(
-                summary.contains("guardHits="),
-                "Benchmark summary must report guardHits: " + summary);
+                summary.contains("columnsAtCapacity="),
+                "Benchmark summary must report column capacity state: " + summary);
         helper.succeed();
     }
 

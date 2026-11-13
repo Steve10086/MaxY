@@ -555,20 +555,18 @@ public final class MaxYSelfTest {
         SectionRuntime.LoadProof proof = this.runtime.getLoadProof();
         MaxYMod.LOGGER.info(
                 "MaxY selftest load proof: sectionsCount={} maxPerColumn={} columnsAtCapacity={} "
-                        + "guardHits={} activeColumns={}",
+                        + "activeColumns={}",
                 proof.sectionsCount(),
                 proof.maxActiveSectionsPerColumn(),
                 proof.columnsAtCapacity(),
-                proof.columnGuardHits(),
                 proof.activeColumns());
-        check(proof.maxActiveSectionsPerColumn() == proof.sectionsCount() && proof.columnGuardHits() == 0,
+        check(proof.maxActiveSectionsPerColumn() == proof.sectionsCount()
+                        && proof.columnsAtCapacity() == 1,
                 "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
-                        + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                        + " guardHits=" + proof.columnGuardHits(),
+                        + " columnsAtCapacity=" + proof.columnsAtCapacity(),
                 "load proof failed: maxPerColumn=" + proof.maxActiveSectionsPerColumn()
                         + "/" + proof.sectionsCount()
-                        + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                        + " guardHits=" + proof.columnGuardHits());
+                        + " columnsAtCapacity=" + proof.columnsAtCapacity());
 
         for (UUID viewId : this.loadProofViewIds) {
             this.runtime.removeView(viewId);
@@ -601,7 +599,6 @@ public final class MaxYSelfTest {
                 .append(" maxPerColumn=").append(proof.maxActiveSectionsPerColumn())
                 .append('/').append(proof.sectionsCount())
                 .append(" columnsAtCapacity=").append(proof.columnsAtCapacity())
-                .append(" guardHits=").append(proof.columnGuardHits())
                 .append(" lastTickNanos=").append(stats.lastTickNanos())
                 .append(" lastTickMs=").append(String.format(Locale.ROOT, "%.3f", stats.lastTickNanos() / 1_000_000.0D))
                 .append(" randomTickCalls=").append(stats.randomTickCalls())

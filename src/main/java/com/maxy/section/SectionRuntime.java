@@ -890,7 +890,7 @@ public final class SectionRuntime {
     }
 
     public static int maxVerticalRadius(int sectionsCount) {
-        return Math.max(0, (sectionsCount - 2) / 2);
+        return SectionVerticalWindow.maxVerticalRadius(sectionsCount);
     }
 
     private void updateView(UUID viewId, SectionTrackingView newView) {
@@ -2433,7 +2433,6 @@ public final class SectionRuntime {
                 sectionsCount,
                 maxActiveSectionsPerColumn,
                 columnsAtCapacity,
-                0L,
                 this.activeByChunk.size());
     }
 
@@ -3482,7 +3481,6 @@ public final class SectionRuntime {
             int sectionsCount,
             int maxActiveSectionsPerColumn,
             int columnsAtCapacity,
-            long columnGuardHits,
             int activeColumns) {
     }
 

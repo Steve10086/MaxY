@@ -221,7 +221,6 @@ public final class MaxYCommands {
         return "columns=" + stats.columns()
                 + " maxPerColumn=" + proof.maxActiveSectionsPerColumn() + "/" + proof.sectionsCount()
                 + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                + " guardHits=" + proof.columnGuardHits()
                 + " active=" + stats.activeSections()
                 + " holders=" + stats.holders()
                 + " visible=" + stats.visibleHolders()

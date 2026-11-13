@@ -793,8 +793,7 @@ public final class MaxYEntityLoadTest {
 
         return "load proof: maxPerColumn=" + proof.maxActiveSectionsPerColumn()
                 + "/" + proof.sectionsCount()
-                + " columnsAtCapacity=" + proof.columnsAtCapacity()
-                + " guardHits=" + proof.columnGuardHits();
+                + " columnsAtCapacity=" + proof.columnsAtCapacity();
     }
 
     private static String formatMs(double value) {

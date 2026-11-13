@@ -45,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ensemble-test.ps1 -S
 | L2 服务端 | 脚本启动 `gradlew runServer` 并轮询日志 | 专用服务端加载 `maxy:maxy_tall`，高度 1024 | 日志出现 `MaxY dimension maxy:maxy_tall minBuildHeight=-64 height=1024`；无启动异常；进程清理 |
 | L3 客户端 | 用户手动 `runClient` 后 `/maxy selftest` | 真实客户端、section 网络更新、休眠/恢复、load proof；当前 air proxy 模式 | 最后一行 `MaxY selftest: N passed, 0 failed`（最近记录 26/0，`9f27064`；D3/D4 后未重跑）；`maxPerColumn < sectionsCount`；无 `DUMMY` |
 | L4 重启 | 用户手动 `/maxy persisttest setup` → 重启世界 → `check` | section 存档、箱子内容、命名僵尸跨重启 | `Maxy persisttest: PASS` |
-| L5 负载 | `/maxy benchmark`、`/maxy sections status`、`/maxy loadtest [count]` | 单列激活上限、guard、tick/随机刻计数、实体负载移出/移回对比 | `maxPerColumn < sectionsCount`；`guardHits` 可大于 0；loadtest 最后输出 `MaxY loadtest: PASS` |
+| L5 负载 | `/maxy benchmark`、`/maxy sections status`、`/maxy loadtest [count]` | 单视图精确窗口、multi-view 容量事实、tick/随机刻计数、实体负载移出/移回对比 | 单视图 `maxPerColumn == 2 * radiusY + 1`；multi-view 允许 `maxPerColumn == sectionsCount` 且 `columnsAtCapacity == 1`；loadtest 最后输出 `MaxY loadtest: PASS` |
 | D4 | 新增/更新 JUnit + GameTest | 稀疏 source-row holder：只有 source 位置建行、传播位置仅存紧凑 `levels`、BFS 在 `FULL_SECTION_LEVEL` 停止、level 34..44 无 holder 行、33 物化/34 dematerialize、source loss demote/dematerialize/recycle、MAX_LEVEL 回收、ACCESS 100 tick、strict-view gate/tick 不全量扫描、B1 重提取回归 | 见 `docs/d4-section-holder-table.md` 4.7/5 和 `docs/d4-implementation-record.md`；最终独立审计为 PASS WITH RISKS，functional 合同通过；D4 已关闭，P3/P4 仍未完成 |
 | R1 | 新增 JUnit/GameTest | SectionMap/SectionHolder/SectionDistanceManager authority、ticket/full status、active 集合派生 | holder 状态是唯一事实来源；`activeCounts`/`activeByChunk` 不再作为状态断言 |
 | R2 | 新增 GameTest + 静态门禁 | load-on-access、`getSections()` dense 空占位不物化、删除 `DormantSectionHolder`/read-through | 生产代码零 `DormantSectionHolder`/read-through 分支；无 holder 访问会按需加载 |
@@ -132,16 +132,16 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 /maxy sections status
 ```
 
-`/maxy benchmark` 输出：`sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`guardHits`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`baseline1024`、`maxVerticalRadius`。
+`/maxy benchmark` 输出：`sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`baseline1024`、`maxVerticalRadius`。
 
 1024 基线预期：
 
 - `sectionsCount=64`
 - `maxVerticalRadius=31`
-- `maxPerColumn <= 63`（硬上限 `sectionsCount - 1`）
-- 单视图下约 `2 * min(viewDistance, 31) + 1`，不随总高度增长到整列
+- 单视图下 `maxPerColumn == 2 * min(viewDistance, 31) + 1`，不随总高度增长到整列
+- multi-view 下 `maxPerColumn` 可以达到 `sectionsCount`（1024 时为 64），由 `columnsAtCapacity` 反映
 
-通过标准：`maxPerColumn < sectionsCount`；`guardHits` 增加属于多视图保护行为。
+通过标准：单视图 `maxPerColumn == 2 * radiusY + 1`；multi-view 允许 `maxPerColumn == sectionsCount`，并由 `columnsAtCapacity` 反映。没有单独的 column guard 计数器。
 
 ### 9.1 实体负载直观对比 `/maxy loadtest [count]`
 
@@ -168,7 +168,7 @@ L3/L4 是用户手动步骤；脚本在报告中标记为 `MANUAL`，不伪造 P
 [MaxY loadtest] PASS moved-out: entities=0 sectionActive=false avgTickMs=0.987
 [MaxY loadtest] PASS restored: entities=500 sectionActive=true avgTickMs=3.388
 MaxY loadtest: PASS
-[MaxY loadtest] count=500 active: entities=500/500 sectionActive=true avgTickMs=3.412; moved-out: entities=0 sectionActive=false avgTickMs=0.987; restored: entities=500/500 sectionActive=true avgTickMs=3.388; load proof: maxPerColumn=21/64 columnsAtCapacity=0 guardHits=0
+[MaxY loadtest] count=500 active: entities=500/500 sectionActive=true avgTickMs=3.412; moved-out: entities=0 sectionActive=false avgTickMs=0.987; restored: entities=500/500 sectionActive=true avgTickMs=3.388; load proof: maxPerColumn=21/64 columnsAtCapacity=0
 ```
 
 PASS 标准：active 实体数等于 `count` 且 section 激活；moved-out 实体数为 0 且 section 未激活；restored 实体数等于 `count` 且 section 重新激活。任一步异常会记录 FAIL 并仍进入 CLEANUP，不会无限重试。

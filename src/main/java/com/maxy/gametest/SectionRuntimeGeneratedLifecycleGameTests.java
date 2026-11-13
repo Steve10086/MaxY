@@ -79,6 +79,12 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
             helper.assertFalse(
                     runtime.hasPendingSectionNetwork(sectionPos),
                     "Publishing FEATURES must not queue network before the lifecycle stages");
+            if (networkEnabled) {
+                helper.assertFalse(
+                        SectionNetworkProbe.captures().stream()
+                                .anyMatch(capture -> capture.chunkKey() == chunkPos.toLong()),
+                        "Network must not be sent before the generated lifecycle reaches FULL");
+            }
 
             SectionAccessResult pending = runtime.ensureSectionAccess(
                     sectionPos,
@@ -123,6 +129,19 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
                             + runtime.generatedSectionStage(sectionPos)
                             + " lightWait=" + runtime.generatedSectionLightWaitCount());
         });
+        sequence.thenExecute(() -> helper.assertTrue(
+                !networkEnabled
+                        || runtime.hasPendingSectionNetwork(sectionPos)
+                        || SectionNetworkProbe.captures().stream()
+                                .anyMatch(capture -> capture.chunkKey() == chunkPos.toLong()),
+                "FULL must either queue or send the section network update"));
+        sequence.thenWaitUntil(() -> helper.assertTrue(
+                !networkEnabled
+                        || SectionNetworkProbe.captures().stream()
+                                .anyMatch(capture -> capture.chunkKey() == chunkPos.toLong()),
+                "Waiting for the FULL generated section's network update; pending="
+                        + runtime.hasPendingSectionNetwork(sectionPos)
+                        + " pendingCount=" + runtime.pendingSectionNetworkCount()));
         sequence.thenExecute(() -> {
             try {
                 helper.assertTrue(

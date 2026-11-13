@@ -55,7 +55,7 @@ MaxY selftest: X passed, 0 failed
 ```
 
 - 看到 `0 failed` 即表示这一项在当前覆盖层 demo 中通过；最近一次记录是 26 passed / 0 failed（`9f27064`），D3/D4 后未重跑。
-- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数；`X < Y` 证明当前激活范围任何情况下都不会完整加载整个 column，但它验证的是 `SectionRuntime.activeCounts` 派生缓存，不是直接以 `SectionMap` holder/level 作状态断言。同一行还会显示 `active`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections` 和 `guardHits`。多视图或强制加载触发上限时 `guardHits` 会增加，这是保护行为，不是失败。
+- 自测会输出一条 `BENCHMARK ... maxPerColumn=X/Y ...`：`X` 是单个 column 同时激活的最大 section 数，`Y` 是该维度的 section 总数。单视图下 `X` 必须精确等于 `2 * radiusY + 1`；多视图下 `X` 可以达到 `Y`，此时 `columnsAtCapacity` 必须反映该事实。它不是计时指标，也不是 `activeCounts` 状态来源。同一行还会显示 `active`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`。
 - 如果有 `FAIL`，把聊天栏最后几行截图发给开发者即可。
 - 测试中如看到 `SKIP`，表示对应开关关闭，不是失败。
 
@@ -148,10 +148,10 @@ MaxY selftest: X passed, 0 failed
 
 ## 5. 可选检查
 
-- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`guardHits`、`maxVerticalRadius` 和 `baseline1024=yes/no`。它不修改世界，也不证明设计级生命周期完成。
+- `/maxy benchmark`：输出当前维度的 1024 基线摘要，包括 `sectionsCount`、`active`、`maxPerColumn=X/Y`、`columnsAtCapacity`、`lastTickNanos`/`lastTickMs`、`randomTickCalls`/`randomTickSections`、`holders`、`visible`、`storeSections`、`maxVerticalRadius` 和 `baseline1024=yes/no`。它不修改世界，也不证明设计级生命周期完成。
 - `/maxy save`：权限 2，保存全部区块并给出成功/失败反馈；不需要 `/save-all`。
 - `/maxy sections verify`：输出 `MaxY: OK, no section lifecycle issues found.` 即通过。它不是必做项。
-- `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`、`guardHits=N`。`maxPerColumn` 的分子必须始终小于分母；`guardHits` 大于 0 表示多视图/强制加载触发了 column 上限保护。
+- `/maxy sections status`：会显示 `maxPerColumn=X/Y`、`columnsAtCapacity=N`。单视图下 `X` 必须精确等于 `2 * radiusY + 1`；多视图下允许 `X == Y`，此时 `columnsAtCapacity` 为 1。不存在单独的 column guard 计数器。
 - `/maxy loadtest [count]`：可选直观负载对比。权限 2，默认召唤 500 只僵尸（范围 1..2000），在 `maxy:maxy_tall` 远处测试区依次显示 `active`、`moved-out`、`restored` 三组 `entities=... sectionActive=... avgTickMs=...`，最后输出 `MaxY loadtest: PASS`。`avgTickMs` 只用于对比当前机器上的 tick 耗时，不参与 PASS；测试结束会清理实体并把你送回原位。预期能看到实体数从 `count` 变为 0（移出 section）再恢复为 `count`。
 
 ## 6. 验收结论
