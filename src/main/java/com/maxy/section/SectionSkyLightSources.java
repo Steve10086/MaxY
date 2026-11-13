@@ -42,6 +42,8 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     private final BlockPos.MutableBlockPos mutablePos1 = new BlockPos.MutableBlockPos();
     private final BlockPos.MutableBlockPos mutablePos2 = new BlockPos.MutableBlockPos();
     private int highestLoadedSectionY = Integer.MIN_VALUE;
+    private int lowestLoadedSectionY = Integer.MAX_VALUE;
+    private boolean fullPropagationPending;
     private long version;
     private long scannedBlocks;
 
@@ -57,7 +59,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
 
     @Override
     public void fillFrom(ChunkAccess chunk) {
-        BitSet inferred = new BitSet(chunk.getSectionsCount());
+        BitSet inferred = new BitSet();
         for (int index = 0; index < chunk.getSectionsCount(); index++) {
             LevelChunkSection section = this.sectionAt(chunk.getSectionYFromSectionIndex(index));
             if (section != null && !section.hasOnlyAir()) {
@@ -72,31 +74,28 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         Arrays.fill(this.sourceYs, this.minY);
         this.loadedSections.clear();
         this.highestLoadedSectionY = Integer.MIN_VALUE;
+        this.lowestLoadedSectionY = Integer.MAX_VALUE;
         this.scannedBlocks = 0L;
         this.dirtyColumns.clear();
+        this.fullPropagationPending = true;
 
-        int highestLoaded = Integer.MIN_VALUE;
-        for (int index = 0; index < chunk.getSectionsCount(); index++) {
-            if (!loadedSectionSnapshot.get(index)) {
-                continue;
-            }
-
+        for (int index = loadedSectionSnapshot.nextSetBit(0);
+                index >= 0;
+                index = loadedSectionSnapshot.nextSetBit(index + 1)) {
             int sectionY = chunk.getSectionYFromSectionIndex(index);
             if (sectionY < this.minSection || sectionY >= this.maxSection) {
                 continue;
             }
 
             this.loadedSections.set(index);
-            highestLoaded = sectionY;
+            this.highestLoadedSectionY = Math.max(this.highestLoadedSectionY, sectionY);
+            this.lowestLoadedSectionY = Math.min(this.lowestLoadedSectionY, sectionY);
         }
 
-        this.highestLoadedSectionY = highestLoaded;
-        for (int sectionY = highestLoaded; sectionY >= this.minSection; sectionY--) {
-            int index = this.chunk.getSectionIndexFromSectionY(sectionY);
-            if (index < 0 || !this.loadedSections.get(index)) {
-                continue;
-            }
-
+        for (int bitIndex = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
+                bitIndex >= 0;
+                bitIndex = this.loadedSections.previousSetBit(bitIndex - 1)) {
+            int sectionY = this.chunk.getSectionYFromSectionIndex(bitIndex);
             LevelChunkSection section = this.sectionAt(sectionY);
             if (section != null && !section.hasOnlyAir()) {
                 this.applyLoadedSection(sectionY, section, false);
@@ -110,8 +109,54 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     public boolean update(BlockGetter level, int x, int y, int z) {
         int localX = x & (SECTION_SIZE - 1);
         int localZ = z & (SECTION_SIZE - 1);
-        int sourceY = this.recomputeColumn(localX, localZ, Integer.MIN_VALUE);
-        return this.setSource(index(localX, localZ), sourceY);
+        int columnIndex = index(localX, localZ);
+        int sourceY = this.sourceYs[columnIndex];
+        // A change strictly below the source cannot move it. This is the vanilla
+        // ChunkSkyLightSources early-out, now used by the loaded-section-only shadow.
+        if (y + 1 < sourceY) {
+            return false;
+        }
+
+        BlockPos abovePos = this.mutablePos1.set(x, y + 1, z);
+        BlockState aboveState = level.getBlockState(abovePos);
+        BlockPos statePos = this.mutablePos2.set(x, y, z);
+        BlockState state = level.getBlockState(statePos);
+        boolean changed = this.updateSourceEdge(columnIndex, sourceY, abovePos, aboveState, statePos, state);
+
+        if (!changed) {
+            BlockPos belowPos = this.mutablePos1.set(x, y - 1, z);
+            BlockState belowState = level.getBlockState(belowPos);
+            changed = this.updateSourceEdge(columnIndex, sourceY, statePos, state, belowPos, belowState);
+        }
+
+        if (changed) {
+            this.markColumnDirty(localX, localZ);
+        }
+        return changed;
+    }
+
+    private boolean updateSourceEdge(
+            int columnIndex,
+            int sourceY,
+            BlockPos upperPos,
+            BlockState upperState,
+            BlockPos lowerPos,
+            BlockState lowerState) {
+        int edgeY = upperPos.getY();
+        if (isEdgeOccluded(this.level, upperPos, upperState, lowerPos, lowerState)) {
+            if (edgeY > sourceY) {
+                return this.setSource(columnIndex, edgeY);
+            }
+        } else if (edgeY == sourceY) {
+            return this.setSource(
+                    columnIndex,
+                    this.recomputeColumn(
+                            upperPos.getX() & (SECTION_SIZE - 1),
+                            upperPos.getZ() & (SECTION_SIZE - 1),
+                            Integer.MIN_VALUE));
+        }
+
+        return false;
     }
 
     @Override
@@ -143,9 +188,8 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         }
 
         this.loadedSections.set(bitIndex);
-        if (sectionY > this.highestLoadedSectionY) {
-            this.highestLoadedSectionY = sectionY;
-        }
+        this.highestLoadedSectionY = Math.max(this.highestLoadedSectionY, sectionY);
+        this.lowestLoadedSectionY = Math.min(this.lowestLoadedSectionY, sectionY);
 
         LevelChunkSection section = this.sectionAt(sectionY);
         if (section != null && !section.hasOnlyAir()) {
@@ -167,6 +211,9 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.loadedSections.clear(bitIndex);
         if (sectionY == this.highestLoadedSectionY) {
             this.highestLoadedSectionY = this.findHighestLoadedSection();
+        }
+        if (sectionY == this.lowestLoadedSectionY) {
+            this.lowestLoadedSectionY = this.findLowestLoadedSection();
         }
 
         int sectionMinY = SectionPos.sectionToBlockCoord(sectionY);
@@ -199,6 +246,8 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.loadedSections.clear();
         this.dirtyColumns.clear();
         this.highestLoadedSectionY = Integer.MIN_VALUE;
+        this.lowestLoadedSectionY = Integer.MAX_VALUE;
+        this.fullPropagationPending = false;
         if (changed) {
             this.version++;
         }
@@ -285,19 +334,26 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         int worldX = this.chunk.getPos().getMinBlockX() + x;
         int worldZ = this.chunk.getPos().getMinBlockZ() + z;
         BlockState aboveState = AIR;
+        int previousSectionY = Integer.MIN_VALUE;
 
-        for (int sectionY = this.highestLoadedSectionY; sectionY >= this.minSection; sectionY--) {
-            int sectionIndex = this.chunk.getSectionIndexFromSectionY(sectionY);
-            if (sectionY == excludedSectionY
-                    || sectionIndex < 0
-                    || !this.loadedSections.get(sectionIndex)) {
+        for (int bitIndex = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
+                bitIndex >= 0;
+                bitIndex = this.loadedSections.previousSetBit(bitIndex - 1)) {
+            int sectionY = this.chunk.getSectionYFromSectionIndex(bitIndex);
+            if (previousSectionY != Integer.MIN_VALUE && previousSectionY != sectionY + 1) {
                 aboveState = AIR;
+            }
+
+            if (sectionY == excludedSectionY) {
+                aboveState = AIR;
+                previousSectionY = sectionY;
                 continue;
             }
 
             LevelChunkSection section = this.sectionAt(sectionY);
             if (section == null || section.hasOnlyAir()) {
                 aboveState = AIR;
+                previousSectionY = sectionY;
                 continue;
             }
 
@@ -314,14 +370,34 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
 
                 aboveState = state;
             }
+
+            previousSectionY = sectionY;
         }
 
         return this.minY;
     }
 
     private int findHighestLoadedSection() {
-        int index = this.loadedSections.length() - 1;
+        int index = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
         return index < 0 ? Integer.MIN_VALUE : this.chunk.getSectionYFromSectionIndex(index);
+    }
+
+    private int findLowestLoadedSection() {
+        int index = this.loadedSections.nextSetBit(0);
+        return index < 0 ? Integer.MAX_VALUE : this.chunk.getSectionYFromSectionIndex(index);
+    }
+
+    public boolean consumeFullPropagationRequest() {
+        if (!this.fullPropagationPending) {
+            return false;
+        }
+
+        this.fullPropagationPending = false;
+        return true;
+    }
+
+    public void requestFullPropagation() {
+        this.fullPropagationPending = true;
     }
 
     private LevelChunkSection sectionAt(int sectionY) {

@@ -1051,46 +1051,34 @@ public final class MaxYGameTests {
                     null);
             CompoundTag heightmaps = packet.getChunkData().getHeightmaps();
             helper.assertTrue(
-                    heightmaps.contains(SectionNetwork.SECTION_MASK_KEY, Tag.TAG_BYTE_ARRAY),
-                    "Expected the masked packet to carry a section mask");
-            byte[] mask = heightmaps.getByteArray(SectionNetwork.SECTION_MASK_KEY);
+                    heightmaps.contains(SectionNetwork.SECTION_INDICES_KEY, Tag.TAG_INT_ARRAY),
+                    "Expected the packet to carry sparse section indices");
+            int[] indices = heightmaps.getIntArray(SectionNetwork.SECTION_INDICES_KEY);
+            byte[] flags = heightmaps.getByteArray(SectionNetwork.SECTION_FLAGS_KEY);
             int[] lengths = heightmaps.getIntArray(SectionNetwork.SECTION_LENGTHS_KEY);
             BitSet loaded = runtime.snapshotLoadedSections(chunk);
-            helper.assertTrue(
-                    mask.length == chunk.getSectionsCount(),
-                    "Expected one mask byte per section, got " + mask.length);
             helper.assertTrue(loaded.cardinality() > 0, "Expected at least one loaded section");
+            helper.assertTrue(
+                    indices.length == loaded.cardinality(),
+                    "Expected one sparse entry per loaded section, got " + indices.length);
+            helper.assertTrue(flags.length == indices.length, "Expected one flag per sparse entry");
+            helper.assertTrue(lengths.length == indices.length, "Expected one length per sparse entry");
 
-            int changed = 0;
             int sectionBytes = 0;
-            for (int index = 0; index < mask.length; index++) {
-                boolean maskLoaded = (mask[index] & SectionNetwork.SECTION_MASK_LOADED) != 0;
-                boolean maskChanged = (mask[index] & SectionNetwork.SECTION_MASK_CHANGED) != 0;
+            for (int entry = 0; entry < indices.length; entry++) {
+                int index = indices[entry];
+                helper.assertTrue(index >= 0 && index < chunk.getSectionsCount(), "Invalid section index");
+                helper.assertTrue(loaded.get(index), "Sparse entry must point at a loaded section");
                 helper.assertTrue(
-                        maskLoaded == loaded.get(index),
-                        "Mask loaded state mismatch at section " + index);
-                helper.assertTrue(
-                        !maskChanged || maskLoaded,
-                        "Changed section must also be loaded at section " + index);
-                if (maskChanged) {
-                    changed++;
-                }
-            }
-
-            helper.assertTrue(
-                    changed == loaded.cardinality(),
-                    "Expected a full snapshot to mark every loaded section changed");
-            helper.assertTrue(
-                    lengths.length == changed,
-                    "Expected one length per changed section, got " + lengths.length);
-            for (int length : lengths) {
-                helper.assertTrue(length > 0, "Expected changed sections to carry serialized bytes");
-                sectionBytes += length;
+                        (flags[entry] & SectionNetwork.SECTION_MASK_LOADED) != 0,
+                        "Sparse entry must be marked loaded");
+                helper.assertTrue(lengths[entry] > 0, "Expected loaded sections to carry serialized bytes");
+                sectionBytes += lengths[entry];
             }
 
             helper.assertTrue(
                     packet.getChunkData().getReadBuffer().readableBytes() == sectionBytes,
-                    "Expected the partial section buffer to match the stored lengths");
+                    "Expected the sparse section buffer to match the stored lengths");
 
             LevelChunk merged = new LevelChunk(level, chunkPos);
             merged.replaceWithPacketData(

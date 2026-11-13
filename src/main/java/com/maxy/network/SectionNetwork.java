@@ -20,12 +20,19 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 public final class SectionNetwork {
-    public static final String SECTION_MASK_KEY = "maxy:section_mask";
+    /**
+     * Sparse section update metadata. Each entry is one section index; the payload for an entry is
+     * the serialized {@code LevelChunkSection} of {@code SECTION_LENGTHS_KEY[index]} bytes. An
+     * entry with the loaded flag clear means "this section is now empty".
+     */
+    public static final String SECTION_INDICES_KEY = "maxy:section_indices";
+    public static final String SECTION_FLAGS_KEY = "maxy:section_flags";
     public static final String SECTION_LENGTHS_KEY = "maxy:section_lengths";
     public static final byte SECTION_MASK_LOADED = 1;
     public static final byte SECTION_MASK_CHANGED = 2;
 
     private static final ThreadLocal<Set<Integer>> CHANGED_SECTIONS = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> FULL_SNAPSHOT = new ThreadLocal<>();
 
     private SectionNetwork() {
     }
@@ -50,7 +57,9 @@ public final class SectionNetwork {
 
         Set<Integer> changedSections = changedIndices(chunk, changedSectionPositions);
         Set<Integer> previous = CHANGED_SECTIONS.get();
+        Boolean previousFull = FULL_SNAPSHOT.get();
         CHANGED_SECTIONS.set(changedSections);
+        FULL_SNAPSHOT.set(changedSectionPositions == null);
         try {
             ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(
                     chunk,
@@ -69,6 +78,11 @@ public final class SectionNetwork {
             } else {
                 CHANGED_SECTIONS.set(previous);
             }
+            if (previousFull == null) {
+                FULL_SNAPSHOT.remove();
+            } else {
+                FULL_SNAPSHOT.set(previousFull);
+            }
         }
     }
 
@@ -77,8 +91,16 @@ public final class SectionNetwork {
         return CHANGED_SECTIONS.get();
     }
 
+    public static boolean isFullSnapshot() {
+        return Boolean.TRUE.equals(FULL_SNAPSHOT.get());
+    }
+
+    public static boolean hasSectionEntries(CompoundTag tag) {
+        return tag.contains(SECTION_INDICES_KEY, Tag.TAG_INT_ARRAY);
+    }
+
     public static boolean hasSectionMask(CompoundTag tag) {
-        return tag.contains(SECTION_MASK_KEY, Tag.TAG_BYTE_ARRAY);
+        return tag.contains("maxy:section_mask", Tag.TAG_BYTE_ARRAY);
     }
 
     private static Set<Integer> changedIndices(LevelChunk chunk, Set<Long> changedSectionPositions) {

@@ -6,6 +6,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.network.SectionNetwork;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.contract.VanillaCompat;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
@@ -29,6 +30,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+@VanillaCompat
 @Mixin(LevelChunk.class)
 public abstract class LevelChunkMixin {
     @Inject(method = "replaceWithPacketData", at = @At("HEAD"), cancellable = true)
@@ -37,7 +39,8 @@ public abstract class LevelChunkMixin {
             CompoundTag tag,
             Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> outputTagConsumer,
             CallbackInfo callbackInfo) {
-        if (!SectionNetwork.hasSectionMask(tag)) {
+        boolean sparse = SectionNetwork.hasSectionEntries(tag);
+        if (!sparse && !SectionNetwork.hasSectionMask(tag)) {
             return;
         }
 
@@ -45,48 +48,13 @@ public abstract class LevelChunkMixin {
         Level level = chunk.getLevel();
         Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
         LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
-        byte[] mask = tag.getByteArray(SectionNetwork.SECTION_MASK_KEY);
-        int[] lengths = tag.getIntArray(SectionNetwork.SECTION_LENGTHS_KEY);
 
         chunk.clearAllBlockEntities();
 
-        int lengthIndex = 0;
-        for (int index = 0; index < sections.length; index++) {
-            byte entry = index < mask.length ? mask[index] : 0;
-            if ((entry & SectionNetwork.SECTION_MASK_LOADED) == 0) {
-                sections[index] = new LevelChunkSection(biomes);
-                continue;
-            }
-
-            if ((entry & SectionNetwork.SECTION_MASK_CHANGED) == 0) {
-                continue;
-            }
-
-            if (lengthIndex >= lengths.length) {
-                MaxYMod.LOGGER.warn(
-                        "MaxY chunk section mask at {} has more changed sections than lengths",
-                        chunk.getPos());
-                sections[index] = new LevelChunkSection(biomes);
-                continue;
-            }
-
-            int length = lengths[lengthIndex++];
-            if (length < 0 || length > buffer.readableBytes()) {
-                MaxYMod.LOGGER.warn(
-                        "MaxY chunk section {} at {} has invalid length {} ({} readable bytes)",
-                        index,
-                        chunk.getPos(),
-                        length,
-                        buffer.readableBytes());
-                sections[index] = new LevelChunkSection(biomes);
-                continue;
-            }
-
-            LevelChunkSection section = new LevelChunkSection(biomes);
-            if (length > 0) {
-                section.read(new FriendlyByteBuf(buffer.readSlice(length)));
-            }
-            sections[index] = section;
+        if (sparse) {
+            this.maxy$readSparseSections(chunk, buffer, tag, sections, biomes);
+        } else {
+            this.maxy$readLegacyMask(buffer, tag, sections, biomes);
         }
 
         for (Heightmap.Types type : Heightmap.Types.values()) {
@@ -104,6 +72,101 @@ public abstract class LevelChunkMixin {
             }
         });
         callbackInfo.cancel();
+    }
+
+    private void maxy$readSparseSections(
+            LevelChunk chunk,
+            FriendlyByteBuf buffer,
+            CompoundTag tag,
+            LevelChunkSection[] sections,
+            Registry<Biome> biomes) {
+        int[] indices = tag.getIntArray(SectionNetwork.SECTION_INDICES_KEY);
+        byte[] flags = tag.getByteArray(SectionNetwork.SECTION_FLAGS_KEY);
+        int[] lengths = tag.getIntArray(SectionNetwork.SECTION_LENGTHS_KEY);
+        if (indices.length != flags.length || indices.length != lengths.length) {
+            MaxYMod.LOGGER.warn(
+                    "MaxY chunk section entry arrays at {} have mismatched lengths: indices={}, flags={}, lengths={}",
+                    chunk.getPos(),
+                    indices.length,
+                    flags.length,
+                    lengths.length);
+            return;
+        }
+
+        for (int entry = 0; entry < indices.length; entry++) {
+            int index = indices[entry];
+            if (index < 0 || index >= sections.length) {
+                MaxYMod.LOGGER.warn(
+                        "MaxY chunk section entry at {} references invalid index {}",
+                        chunk.getPos(),
+                        index);
+                continue;
+            }
+
+            if ((flags[entry] & SectionNetwork.SECTION_MASK_LOADED) == 0) {
+                sections[index] = new LevelChunkSection(biomes);
+                continue;
+            }
+
+            int length = lengths[entry];
+            if (length < 0 || length > buffer.readableBytes()) {
+                MaxYMod.LOGGER.warn(
+                        "MaxY chunk section {} at {} has invalid length {} ({} readable bytes)",
+                        index,
+                        chunk.getPos(),
+                        length,
+                        buffer.readableBytes());
+                sections[index] = new LevelChunkSection(biomes);
+                continue;
+            }
+
+            LevelChunkSection section = new LevelChunkSection(biomes);
+            if (length > 0) {
+                section.read(new FriendlyByteBuf(buffer.readSlice(length)));
+            }
+            sections[index] = section;
+        }
+    }
+
+    private void maxy$readLegacyMask(
+            FriendlyByteBuf buffer,
+            CompoundTag tag,
+            LevelChunkSection[] sections,
+            Registry<Biome> biomes) {
+        byte[] mask = tag.getByteArray("maxy:section_mask");
+        int[] lengths = tag.getIntArray(SectionNetwork.SECTION_LENGTHS_KEY);
+
+        int lengthIndex = 0;
+        for (int index = 0; index < sections.length; index++) {
+            byte entry = index < mask.length ? mask[index] : 0;
+            if ((entry & SectionNetwork.SECTION_MASK_LOADED) == 0) {
+                sections[index] = new LevelChunkSection(biomes);
+                continue;
+            }
+
+            if ((entry & SectionNetwork.SECTION_MASK_CHANGED) == 0) {
+                continue;
+            }
+
+            if (lengthIndex >= lengths.length) {
+                MaxYMod.LOGGER.warn("MaxY legacy chunk section mask has more changed sections than lengths");
+                sections[index] = new LevelChunkSection(biomes);
+                continue;
+            }
+
+            int length = lengths[lengthIndex++];
+            if (length < 0 || length > buffer.readableBytes()) {
+                MaxYMod.LOGGER.warn("MaxY legacy chunk section has invalid length {}", length);
+                sections[index] = new LevelChunkSection(biomes);
+                continue;
+            }
+
+            LevelChunkSection section = new LevelChunkSection(biomes);
+            if (length > 0) {
+                section.read(new FriendlyByteBuf(buffer.readSlice(length)));
+            }
+            sections[index] = section;
+        }
     }
 
     @Inject(method = "isTicking(Lnet/minecraft/core/BlockPos;)Z", at = @At("HEAD"), cancellable = true)

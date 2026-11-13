@@ -101,6 +101,7 @@ public final class SectionRuntime {
     private final Map<Long, Set<UUID>> blockSimulationViewsBySection;
     private final Map<Long, Set<UUID>> forcedViewsBySection;
     private final Long2ObjectOpenHashMap<ColumnStore> columns;
+    private final Long2ObjectOpenHashMap<ColumnSectionIndex> columnSections;
     private final Long2ObjectOpenHashMap<VanillaColumnGenerationContext> generationColumns;
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
@@ -177,6 +178,7 @@ public final class SectionRuntime {
         this.blockSimulationViewsBySection = new HashMap<>();
         this.forcedViewsBySection = new HashMap<>();
         this.columns = new Long2ObjectOpenHashMap<>();
+        this.columnSections = new Long2ObjectOpenHashMap<>();
         this.generationColumns = new Long2ObjectOpenHashMap<>();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
         this.generatedSections = new VanillaSectionGeneratedWindow();
@@ -330,6 +332,10 @@ public final class SectionRuntime {
                 this.demoteGeneratedSectionExposure(pos);
             }
             this.markGeneratedFeatureSection(pos);
+            ColumnSectionIndex index = this.columnSections.get(SectionPosKey.chunkKey(pos));
+            if (index != null) {
+                index.add(pos);
+            }
             this.applyPendingLateWrites(pos);
         }
         return published;
@@ -775,21 +781,8 @@ public final class SectionRuntime {
     }
 
     public BitSet snapshotLoadedSections(LevelChunk chunk) {
-        BitSet loadedSections = new BitSet();
-        long chunkKey = chunk.getPos().toLong();
-        for (SectionData data : this.store.getByChunk(chunkKey)) {
-            long pos = data.getPos();
-            if (!this.isSectionLoaded(pos)) {
-                continue;
-            }
-
-            int index = chunk.getSectionIndexFromSectionY(SectionPosKey.y(pos));
-            if (index >= 0) {
-                loadedSections.set(index);
-            }
-        }
-
-        return loadedSections;
+        ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
+        return index == null ? new BitSet() : index.materializedIndexes(chunk);
     }
 
     @Nullable
@@ -1074,6 +1067,11 @@ public final class SectionRuntime {
         SectionData data = this.store.get(pos);
         if (data != null) {
             data.markDirty();
+        }
+
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column != null) {
+            this.queueSectionNetwork(column.getChunk(), pos, false);
         }
     }
 
@@ -1445,7 +1443,7 @@ public final class SectionRuntime {
                     retryFull.add(chunkKey);
                     continue;
                 }
-                SectionNetwork.sendChunk(this.level, column.getChunk(), Set.of());
+                SectionNetwork.sendChunk(this.level, column.getChunk(), null);
             }
         }
 
@@ -1560,6 +1558,17 @@ public final class SectionRuntime {
         long chunkKey = chunk.getPos().toLong();
         ColumnStore column = new ColumnStore(chunk);
         this.columns.put(chunkKey, column);
+        ColumnSectionIndex sectionIndex = new ColumnSectionIndex();
+        for (SectionData data : this.store.getByChunk(chunkKey)) {
+            sectionIndex.add(data.getPos());
+        }
+        LongOpenHashSet generated = this.generatedFeatureSectionsByChunk.get(chunkKey);
+        if (generated != null) {
+            for (long pos : generated) {
+                sectionIndex.add(pos);
+            }
+        }
+        this.columnSections.put(chunkKey, sectionIndex);
         this.generationColumns.put(chunkKey, new VanillaColumnGenerationContext(column));
         if (isEntityMaterializationEnabled()) {
             SectionEntityBridge.queueChunkEntityLoad(this.level, chunkKey);
@@ -1632,6 +1641,7 @@ public final class SectionRuntime {
         this.releaseColumnLifecycle(chunk);
         this.deactivateColumn(chunkKey);
         this.columns.remove(chunkKey);
+        this.columnSections.remove(chunkKey);
         this.generationColumns.remove(chunkKey);
         this.deferredWriteBus.discardColumn(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
@@ -1651,6 +1661,10 @@ public final class SectionRuntime {
         this.generatedFeatureSectionsByChunk
                 .computeIfAbsent(SectionPosKey.chunkKey(pos), ignored -> new LongOpenHashSet())
                 .add(pos);
+        ColumnSectionIndex index = this.columnSections.get(SectionPosKey.chunkKey(pos));
+        if (index != null) {
+            index.add(pos);
+        }
     }
 
     private void clearGeneratedFeatureSections() {
@@ -1706,6 +1720,10 @@ public final class SectionRuntime {
             return;
         }
 
+        ColumnSectionIndex columnIndex = this.columnSections.get(SectionPosKey.chunkKey(pos));
+        if (columnIndex != null) {
+            columnIndex.add(pos);
+        }
         LevelChunkSection[] sections = sectionsOf(chunk);
         LevelChunkSection current = sections[index];
         LevelChunkSection generated = materializeBlocks
@@ -1717,6 +1735,9 @@ public final class SectionRuntime {
         SectionData data = this.store.get(pos);
 
         if (materializeBlocks && this.isSectionMaterialized(pos, column)) {
+            if (columnIndex != null) {
+                columnIndex.markMaterialized(pos);
+            }
             if (generated == null || current == generated) {
                 if (materializeEntities) {
                     if (data != null) {
@@ -1780,6 +1801,10 @@ public final class SectionRuntime {
 
         if (materializeEntities && data != null) {
             SectionEntityBridge.restoreSectionEntities(this.level, pos, data, true);
+        }
+
+        if (columnIndex != null && materializeBlocks && this.isSectionMaterialized(pos, column)) {
+            columnIndex.markMaterialized(pos);
         }
     }
 
@@ -2022,6 +2047,7 @@ public final class SectionRuntime {
             return;
         }
 
+        ColumnSectionIndex columnIndex = this.columnSections.get(SectionPosKey.chunkKey(pos));
         LevelChunkSection[] sections = sectionsOf(chunk);
         LevelChunkSection current = sections[index];
         SectionData data = this.store.get(pos);
@@ -2065,9 +2091,18 @@ public final class SectionRuntime {
             this.queueSkyLightFlush(chunk);
             this.lightLifecycle.onSectionUnloaded(pos, chunk);
             if (this.hasNetworkContent(data, current)) {
-                this.queueSectionNetwork(chunk, pos, true);
+                this.queueSectionNetwork(chunk, pos, false);
             }
             this.generatedSectionLifecycle.remove(pos);
+        }
+
+        if (columnIndex != null) {
+            columnIndex.clearMaterialized(pos);
+            if (this.store.get(pos) == null) {
+                columnIndex.remove(pos);
+            } else {
+                columnIndex.add(pos);
+            }
         }
     }
 
@@ -2204,21 +2239,23 @@ public final class SectionRuntime {
         }
 
         long chunkKey = chunk.getPos().toLong();
-        if (!this.columns.containsKey(chunkKey)) {
+        ColumnSectionIndex index = this.columnSections.get(chunkKey);
+        if (index == null || !this.columns.containsKey(chunkKey)) {
             return;
         }
 
-        int chunkX = chunk.getPos().x;
-        int chunkZ = chunk.getPos().z;
-        int sectionCount = chunk.getSectionsCount();
-        for (int index = 0; index < sectionCount; index++) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+        List<Long> present = new ArrayList<>(index.presentSize());
+        index.forEachPresent(present::add);
+        for (long pos : present) {
             SectionHolder holder = this.sectionMap.getSection(pos);
             if (holder != null && holder.isDataLevel()) {
                 this.materializeSection(pos);
             } else {
                 this.dematerializeSection(pos);
+            }
+
+            if (this.store.get(pos) == null && this.sectionMap.getSection(pos) == null) {
+                index.remove(pos);
             }
         }
     }
@@ -2548,6 +2585,7 @@ public final class SectionRuntime {
         this.pendingNetworkFullChunks.clear();
         this.accessTouchedThisTick.clear();
         this.columns.clear();
+        this.columnSections.clear();
         this.generationColumns.clear();
         this.deferredWriteBus.clear();
         this.generationScheduler.cancelAll();
@@ -3156,11 +3194,14 @@ public final class SectionRuntime {
             this.level.getChunkSource().getLightEngine().checkBlock(
                     new BlockPos(baseX + localX, checkY, baseZ + localZ));
         });
-        this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
+        if (sources.consumeFullPropagationRequest()) {
+            this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
+        }
 
         if (this.hasMissingSkyLightData(chunk)) {
             this.pendingSkyLightChunks.add(chunkKey);
             sources.markAllColumnsDirty();
+            sources.requestFullPropagation();
         }
     }
 
