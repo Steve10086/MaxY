@@ -35,6 +35,7 @@ import com.maxy.section.generation.VanillaColumnGenerationContext;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus;
 import com.maxy.section.generation.VanillaSectionFinalStateSource;
 import com.maxy.section.generation.VanillaSectionGeneratedWindow;
+import com.maxy.section.contract.LoadedSectionSet;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
 import com.maxy.section.store.ColumnStore;
@@ -783,6 +784,11 @@ public final class SectionRuntime {
     public BitSet snapshotLoadedSections(LevelChunk chunk) {
         ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
         return index == null ? new BitSet() : index.materializedIndexes(chunk);
+    }
+
+    public LoadedSectionSet loadedSectionSet(LevelChunk chunk) {
+        ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
+        return index == null ? LoadedSectionSet.empty() : index.materializedSections();
     }
 
     @Nullable
@@ -3137,10 +3143,9 @@ public final class SectionRuntime {
             return;
         }
 
-        BitSet loadedSections = this.snapshotLoadedSections(chunk);
         SectionSkyLightSources sources = new SectionSkyLightSources(this.level, chunk);
         ((ChunkAccessAccessor) chunk).maxy$setSkyLightSources(sources);
-        sources.fillFrom(chunk, loadedSections);
+        sources.fillFrom(chunk);
         this.queueSkyLightFlush(chunk);
     }
 

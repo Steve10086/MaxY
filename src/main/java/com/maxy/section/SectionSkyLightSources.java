@@ -4,6 +4,9 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.IntConsumer;
 
+import com.maxy.section.contract.LoadedSectionSet;
+import com.maxy.section.contract.SectionContractViolationException;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -59,18 +62,19 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
 
     @Override
     public void fillFrom(ChunkAccess chunk) {
-        BitSet inferred = new BitSet();
-        for (int index = 0; index < chunk.getSectionsCount(); index++) {
-            LevelChunkSection section = this.sectionAt(chunk.getSectionYFromSectionIndex(index));
-            if (section != null && !section.hasOnlyAir()) {
-                inferred.set(index);
-            }
+        if (chunk != this.chunk) {
+            throw SectionContractViolationException.fullColumnAccess("SectionSkyLightSources.fillFrom");
         }
 
-        this.fillFrom(chunk, inferred);
+        SectionRuntime runtime = SectionRuntime.get(this.level);
+        if (runtime == null) {
+            throw SectionContractViolationException.fullColumnAccess("SectionSkyLightSources.fillFrom");
+        }
+
+        this.fillFromLoadedSections(chunk, runtime.loadedSectionSet(this.chunk));
     }
 
-    public void fillFrom(ChunkAccess chunk, BitSet loadedSectionSnapshot) {
+    private void fillFromLoadedSections(ChunkAccess chunk, LoadedSectionSet loadedSectionSnapshot) {
         Arrays.fill(this.sourceYs, this.minY);
         this.loadedSections.clear();
         this.highestLoadedSectionY = Integer.MIN_VALUE;
@@ -79,18 +83,21 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.dirtyColumns.clear();
         this.fullPropagationPending = true;
 
-        for (int index = loadedSectionSnapshot.nextSetBit(0);
-                index >= 0;
-                index = loadedSectionSnapshot.nextSetBit(index + 1)) {
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
+        loadedSectionSnapshot.forEach(pos -> {
+            int sectionY = SectionPos.y(pos);
             if (sectionY < this.minSection || sectionY >= this.maxSection) {
-                continue;
+                return;
+            }
+
+            int index = chunk.getSectionIndexFromSectionY(sectionY);
+            if (index < 0) {
+                return;
             }
 
             this.loadedSections.set(index);
             this.highestLoadedSectionY = Math.max(this.highestLoadedSectionY, sectionY);
             this.lowestLoadedSectionY = Math.min(this.lowestLoadedSectionY, sectionY);
-        }
+        });
 
         for (int bitIndex = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
                 bitIndex >= 0;

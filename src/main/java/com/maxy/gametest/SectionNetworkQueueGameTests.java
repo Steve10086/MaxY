@@ -79,7 +79,13 @@ public final class SectionNetworkQueueGameTests {
                         .findFirst()
                         .orElse(null);
             }
-            helper.assertTrue(capture != null, "Expected a network update for the test chunk");
+            helper.assertTrue(
+                    capture != null,
+                    "Expected a network update for the test chunk; pendingNetwork="
+                            + runtime.pendingSectionNetworkCount()
+                            + " pendingSection=" + runtime.hasPendingSectionNetwork(sectionPos)
+                            + " pendingSkyLight=" + pendingSkyLightChunks(runtime).contains(chunkPos.toLong()));
+
             helper.assertTrue(
                     capture.changedSections().contains(sectionPos),
                     "Full-chunk update dropped the materialized section; changed="

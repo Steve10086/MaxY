@@ -29,7 +29,6 @@ public final class SectionNetwork {
     public static final String SECTION_FLAGS_KEY = "maxy:section_flags";
     public static final String SECTION_LENGTHS_KEY = "maxy:section_lengths";
     public static final byte SECTION_MASK_LOADED = 1;
-    public static final byte SECTION_MASK_CHANGED = 2;
 
     private static final ThreadLocal<Set<Integer>> CHANGED_SECTIONS = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> FULL_SNAPSHOT = new ThreadLocal<>();
@@ -97,10 +96,6 @@ public final class SectionNetwork {
 
     public static boolean hasSectionEntries(CompoundTag tag) {
         return tag.contains(SECTION_INDICES_KEY, Tag.TAG_INT_ARRAY);
-    }
-
-    public static boolean hasSectionMask(CompoundTag tag) {
-        return tag.contains("maxy:section_mask", Tag.TAG_BYTE_ARRAY);
     }
 
     private static Set<Integer> changedIndices(LevelChunk chunk, Set<Long> changedSectionPositions) {

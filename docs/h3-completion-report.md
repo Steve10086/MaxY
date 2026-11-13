@@ -40,9 +40,10 @@ updates it on materialize/dematerialize. `extractInactiveSections` now iterates 
 - marks a packet with no thread-local changed set (initial chunk send) as a full loaded-section
   snapshot.
 
-`LevelChunkMixin` consumes the sparse entries and keeps the legacy dense-mask reader only as a
-compatibility fallback. `markSectionDirty` now queues a section network update on block changes;
-without this, a section materialized empty before its first block edit had no update queued.
+`LevelChunkMixin` consumes the sparse entries as the only MaxY section packet route; the legacy
+dense-mask reader was removed. `markSectionDirty` now queues a section network update on block
+changes; without this, a section materialized empty before its first block edit had no update
+queued.
 
 Block-entity packet data is still the vanilla column-level list; that remains H4/Tick-entity work.
 
@@ -50,8 +51,9 @@ Block-entity packet data is still the vanilla column-level list; that remains H4
 
 `SectionSkyLightSources` now:
 
-- builds its loaded-section bitset from the snapshot set bits instead of scanning every configured
-  section index;
+- builds its loaded-section bitset from `SectionRuntime.loadedSectionSet` instead of scanning every
+  configured section index; the single-argument `fillFrom(ChunkAccess)` route does not scan the
+  chunk's section array;
 - iterates loaded section bitsets in `recomputeColumn` and resets the `aboveState` at gaps;
 - uses the vanilla early-out in `update` and only recomputes a column when the source edge actually
   changes;
@@ -63,7 +65,7 @@ Block-entity packet data is still the vanilla column-level list; that remains H4
 - `gradlew test` - BUILD SUCCESSFUL.
 - `gradlew checkSectionContract` - `new=0 stale=0 tracked=17` (down from H2's 22 entries).
 - `gradlew check` - BUILD SUCCESSFUL.
-- `gradlew runGameTestServer` - **130/130 required tests passed** in 2.459 min. The failing
+- `gradlew runGameTestServer` - **130/130 required tests passed** in 2.344 min. The failing
   `networkFlushDoesNotRunWithPendingSkyLightChunks` from the first H3 run was fixed by queuing a
   section update from `markSectionDirty` after a block edit, so a section materialized empty before
   its first block edit no longer loses its update.
@@ -81,8 +83,7 @@ This is the required report of vanilla changes:
    snapshot rather than all configured sections.
 2. **MaxY's client `LevelChunk.replaceWithPacketData` now reads sparse section tags.** A section
    absent from the entries is left untouched; an entry with the loaded flag clear resets that
-   section to empty. The legacy dense-mask reader remains as a fallback for old in-flight packets
-   only.
+   section to empty. There is no legacy dense-mask read path in MaxY any more.
 3. **Sky-light full propagation is no longer unconditional.** `propagateLightSources` runs on column
    installation or when missing-DataLayer detection explicitly requests it; steady-state section
    loads/unloads use the per-column `checkBlock` path.
@@ -95,6 +96,8 @@ This is the required report of vanilla changes:
 
 - Vanilla block-entity packet data remains column-level; section block-entity extraction/capture is
   still H4.
-- Legacy dense-mask reader remains as a client compatibility fallback.
-- `SectionSkyLightSources.fillFrom(ChunkAccess)` still has a vanilla-compat full scan; runtime
-  installation uses the loaded-section snapshot overload.
+- On the client, `LevelChunk.replaceWithPacketData` still calls vanilla
+  `ChunkAccess.initializeLightSources()`. That path uses vanilla `ChunkSkyLightSources`, not
+  `SectionSkyLightSources`; the server-side MaxY full-section scan is gone, but the vanilla client
+  light-source initialization remains a compatibility path until a client loaded-set source is
+  introduced.
