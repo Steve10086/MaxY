@@ -1478,12 +1478,16 @@ public final class SectionRuntime {
             return true;
         }
 
-        // A global light-engine backlog must not block unrelated columns indefinitely. The
-        // per-column pending set plus the changed-section DataLayer checks are the readiness
-        // authority for network delivery.
+        // A global light-engine backlog must not block unrelated columns indefinitely. Readiness is
+        // still target-column specific: a full packet waits for every loaded non-empty section to
+        // have a sky DataLayer, and an incremental packet checks each changed section.
         LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
-        if (skyLight == null || changedSections.isEmpty()) {
+        if (skyLight == null) {
             return true;
+        }
+
+        if (changedSections.isEmpty()) {
+            return !this.hasMissingSkyLightData(chunk);
         }
 
         for (long sectionPos : changedSections) {

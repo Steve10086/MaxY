@@ -43,16 +43,23 @@ the packet's block entities, so all loaded-section block entities are included o
 
 `isNetworkLightReady` no longer waits for the global light engine's `maxy$hasPendingWork()`. A
 backlog in unrelated columns could otherwise leave a section network update queued for many ticks.
-Readiness is now the per-column pending sky-light set plus the changed-section DataLayer check.
 
-This is a deliberate behavior change for network delivery: a column can send while another column
-still has pending light work.
+The target-column light invariant is preserved:
+
+- a chunk in `pendingSkyLightChunks` still blocks;
+- a full packet now checks every loaded non-empty section for a sky DataLayer via
+  `hasMissingSkyLightData`;
+- an incremental packet still checks every changed section's sky DataLayer.
+
+Thus a column can send while another column has pending light work, but it cannot send its own
+loaded non-empty sections without sky DataLayer. This preserves the d4 light-work gate's target
+invariant while removing cross-column starvation.
 
 ## 5. Verification
 
 - `gradlew test` - BUILD SUCCESSFUL.
 - `gradlew check` - BUILD SUCCESSFUL; `checkSectionContract` is `new=0 stale=0 tracked=16`.
-- `gradlew runGameTestServer` - **130/130 required tests passed** in 2.427 min.
+- `gradlew runGameTestServer` - **130/130 required tests passed** in 2.995 min.
 - The existing chest round-trip test now also asserts that
   `blockEntitiesInLoadedSections` exposes the chest only while its section is materialized.
 
@@ -68,8 +75,9 @@ Static baseline reductions:
    the vanilla block entity map behavior is unchanged.
 2. **`ClientboundLevelChunkPacketData` block-entity construction is changed for MaxY-managed
    chunks.** The constructor sees only loaded-section block entities instead of the whole column.
-3. **Section network readiness no longer depends on global light-engine backlog.** It waits only for
-   the owning column's pending sky-light state and changed-section DataLayers.
+3. **Section network readiness no longer depends on global light-engine backlog.** It still waits
+   for the owning column's pending sky-light state, all loaded non-empty sections on a full packet,
+   and changed-section DataLayers on an incremental packet.
 4. **Tick capture changes only the iteration strategy.** Tick NBT format, schedule/restore order and
    `SectionData` representation are unchanged.
 5. No registry, block, item, serializer, or public mod API was changed.
