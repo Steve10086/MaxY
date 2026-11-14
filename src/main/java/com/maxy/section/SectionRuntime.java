@@ -27,6 +27,9 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.network.SectionNetwork;
+import com.maxy.section.generation.ColumnMetadata;
+import com.maxy.section.generation.ColumnMetadataStore;
+import com.maxy.section.generation.SectionGenerationDriver;
 import com.maxy.section.generation.SectionGenerationExecutor;
 import com.maxy.section.generation.SectionGenerationPinListener;
 import com.maxy.section.generation.SectionGenerationRun;
@@ -106,13 +109,14 @@ public final class SectionRuntime {
     private final Long2ObjectOpenHashMap<ColumnSectionIndex> columnSections;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> blockEntitiesBySection;
     private final Long2ObjectOpenHashMap<VanillaColumnGenerationContext> generationColumns;
+    private final ColumnMetadataStore columnMetadata;
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
     private final GeneratedSectionLifecycle generatedSectionLifecycle;
     private final LongOpenHashSet generatedFeatureSections;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> generatedFeatureSectionsByChunk;
     private final SectionGenerationPinListener generationPins;
-    private final SectionGenerationScheduler generationScheduler;
+    private final SectionGenerationDriver generationDriver;
     private final Long2IntOpenHashMap generationColumnPins;
     private final Long2ObjectOpenHashMap<CompletableFuture<SectionGenerationScheduler.RequestResult>>
             pendingGeneratedAccess;
@@ -192,6 +196,7 @@ public final class SectionRuntime {
         this.columnSections = new Long2ObjectOpenHashMap<>();
         this.blockEntitiesBySection = new Long2ObjectOpenHashMap<>();
         this.generationColumns = new Long2ObjectOpenHashMap<>();
+        this.columnMetadata = new ColumnMetadataStore();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
         this.generatedSections = new VanillaSectionGeneratedWindow();
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
@@ -201,7 +206,8 @@ public final class SectionRuntime {
         this.pendingGeneratedAccess = new Long2ObjectOpenHashMap<>();
         this.completedGeneratedAccess = new ArrayDeque<>();
         this.generationPins = new RuntimeGenerationPins();
-        this.generationScheduler = new SectionGenerationScheduler(
+        this.generationDriver = new SectionGenerationDriver(
+                this.level,
                 VanillaSectionGenerationPipeline.pyramid(),
                 this::runScheduledGenerationStage,
                 this.generationPins);
@@ -315,8 +321,35 @@ public final class SectionRuntime {
     }
 
     @Nullable
+    public ColumnMetadata getColumnMetadata(long chunkKey) {
+        ColumnMetadata existing = this.columnMetadata.get(chunkKey);
+        if (existing != null) {
+            return existing;
+        }
+        ColumnStore column = this.columns.get(chunkKey);
+        if (column == null) {
+            return null;
+        }
+        ColumnMetadata captured = ColumnMetadata.capture(column);
+        this.columnMetadata.put(captured);
+        return captured;
+    }
+
+    @Nullable
     public VanillaColumnGenerationContext getGenerationColumn(long chunkKey) {
-        return this.generationColumns.get(chunkKey);
+        VanillaColumnGenerationContext existing = this.generationColumns.get(chunkKey);
+        if (existing != null) {
+            return existing;
+        }
+        ColumnStore column = this.columns.get(chunkKey);
+        if (column == null) {
+            return null;
+        }
+        ColumnMetadata metadata = this.getColumnMetadata(chunkKey);
+        VanillaColumnGenerationContext created =
+                new VanillaColumnGenerationContext(column, metadata);
+        this.generationColumns.put(chunkKey, created);
+        return created;
     }
 
     public VanillaSectionDeferredWriteBus deferredWriteBus() {
@@ -426,7 +459,7 @@ public final class SectionRuntime {
      * generated-only network delivery remain later P3.4 work.
      */
     public SectionGenerationScheduler generationScheduler() {
-        return this.generationScheduler;
+        return this.generationDriver.scheduler();
     }
 
     /**
@@ -441,7 +474,7 @@ public final class SectionRuntime {
     public CompletableFuture<SectionGenerationScheduler.RequestResult> requestGeneratedSection(
             long sectionPos,
             SectionStatus targetStatus) {
-        return this.generationScheduler.request(sectionPos, targetStatus);
+        return this.generationDriver.request(sectionPos, targetStatus);
     }
 
     public boolean hasPendingGeneratedAccess(long sectionPos) {
@@ -469,7 +502,7 @@ public final class SectionRuntime {
     }
 
     public boolean cancelGeneratedSection(long sectionPos) {
-        boolean cancelled = this.generationScheduler.cancel(sectionPos) > 0;
+        boolean cancelled = this.generationDriver.cancel(sectionPos) > 0;
         this.clearPendingGeneratedAccess(sectionPos);
         if (!this.generatedSectionLifecycle.isFull(sectionPos)) {
             this.generatedSectionLifecycle.remove(sectionPos);
@@ -479,7 +512,7 @@ public final class SectionRuntime {
 
     public int cancelGeneratedColumn(ChunkPos chunkPos) {
         long chunkKey = chunkPos.toLong();
-        int cancelled = this.generationScheduler.cancelColumn(chunkKey);
+        int cancelled = this.generationDriver.cancelColumn(chunkKey);
         this.clearGeneratedAccessForColumn(chunkKey);
         this.discardPartialGeneratedSections(chunkPos);
         this.deferredWriteBus.discardColumn(chunkPos);
@@ -663,7 +696,7 @@ public final class SectionRuntime {
 
             CompletableFuture<SectionGenerationScheduler.RequestResult> future;
             try {
-                future = this.generationScheduler.request(pos, SectionStatus.FEATURES);
+                future = this.generationDriver.request(pos, SectionStatus.FEATURES);
             } catch (RuntimeException exception) {
                 MaxYMod.LOGGER.warn(
                         "Failed to request generated section access at {}",
@@ -1264,7 +1297,7 @@ public final class SectionRuntime {
 
         this.distanceManager.purgeExpiredTickets(this.tickCount);
         this.distanceManager.runAllUpdates();
-        this.generationScheduler.tick(GENERATION_SCHEDULER_WORK_PER_TICK);
+        this.generationDriver.tick(GENERATION_SCHEDULER_WORK_PER_TICK);
         this.flushCompletedGeneratedAccess();
         this.reextractPendingChunks(startNanos, budgetNanos);
         this.extractPendingChunkEntities(System.nanoTime(), budgetNanos);
@@ -1619,7 +1652,6 @@ public final class SectionRuntime {
             }
         }
         this.columnSections.put(chunkKey, sectionIndex);
-        this.generationColumns.put(chunkKey, new VanillaColumnGenerationContext(column));
         if (isEntityMaterializationEnabled()) {
             SectionEntityBridge.queueChunkEntityLoad(this.level, chunkKey);
             this.chunksNeedingEntityExtraction.add(chunkKey);
@@ -1654,12 +1686,12 @@ public final class SectionRuntime {
         }
 
         SectionEntityBridge.refreshChunk(this.level, chunkKey, this::isActive);
-        this.generationScheduler.notifyColumnAvailable(chunkKey);
+        this.generationDriver.notifyColumnAvailable(chunkKey);
     }
 
     public void onChunkUnload(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
-        this.generationScheduler.cancelColumn(chunkKey);
+        this.generationDriver.cancelColumn(chunkKey);
         this.clearGeneratedAccessForColumn(chunkKey);
         this.generationColumnPins.remove(chunkKey);
         this.captureMaterializedSectionsForUnload(chunk);
@@ -1694,6 +1726,7 @@ public final class SectionRuntime {
         this.columnSections.remove(chunkKey);
         this.clearBlockEntityIndex(chunkKey);
         this.generationColumns.remove(chunkKey);
+        this.columnMetadata.remove(chunkKey);
         this.deferredWriteBus.discardColumn(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
         this.generatedSectionLifecycle.discardColumn(chunkKey);
@@ -2725,8 +2758,9 @@ public final class SectionRuntime {
         this.columnSections.clear();
         this.blockEntitiesBySection.clear();
         this.generationColumns.clear();
+        this.columnMetadata.clear();
         this.deferredWriteBus.clear();
-        this.generationScheduler.cancelAll();
+        this.generationDriver.cancelAll();
         this.generationColumnPins.clear();
         synchronized (this.generatedAccessLock) {
             this.pendingGeneratedAccess.clear();

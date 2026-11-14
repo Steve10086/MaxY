@@ -3,6 +3,7 @@ package com.maxy.gametest;
 import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.generation.ColumnMetadata;
 import com.maxy.section.generation.VanillaColumnGenerationContext;
 import com.maxy.section.generation.VanillaColumnStageSnapshot;
 import com.maxy.section.generation.VanillaNoiseSectionSampler;
@@ -21,7 +22,6 @@ import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -56,13 +56,25 @@ public final class VanillaColumnGenerationContextGameTests {
 
             VanillaColumnGenerationContext context = runtime.getGenerationColumn(chunkPos.toLong());
             helper.assertTrue(context != null, "Expected the runtime to expose the column generation context");
+            ColumnMetadata metadata = runtime.getColumnMetadata(chunkPos.toLong());
+            helper.assertTrue(metadata != null, "Expected column metadata at chunk load");
+            helper.assertTrue(
+                    metadata.columnKey() == chunkPos.toLong(),
+                    "Expected column metadata to be keyed by the loaded column");
+            helper.assertTrue(
+                    metadata.minSection() == column.getMinSection()
+                            && metadata.maxSection() == column.getMaxSection(),
+                    "Expected column metadata to preserve the section range");
+            helper.assertTrue(
+                    context.metadata() == metadata,
+                    "Expected the generation context to read the immutable column metadata");
             helper.assertTrue(
                     context.column() == column,
                     "Expected the runtime context to wrap the same ColumnStore");
             int height = context.surfaceHeight(4, 5);
             helper.assertTrue(
-                    height == column.getHeight(Heightmap.Types.WORLD_SURFACE, 4, 5),
-                    "Expected the context surface height to match the column heightmap");
+                    height == metadata.surfaceHeight(4, 5),
+                    "Expected the context surface height to come from column metadata");
             helper.assertTrue(context.surfaceBiome(4, 5) != null, "Expected a surface biome");
             helper.assertTrue(context.surfaceBiome(4, 5) != null, "Expected the biome cache to be reusable");
             helper.assertTrue(context.cachedEntryCount() == 2, "Expected exactly height and biome caches");
