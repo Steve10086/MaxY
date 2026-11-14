@@ -156,3 +156,37 @@ and the full-array entry point throws.
   single-index reads/writes. It is not a vanilla entry point and is not a substitute for
   `getSections()`.
 - The client is outside this guard, as noted in section 7.
+
+## 9. Closing blind spots
+
+These two are deliberately recorded as known blind spots, not as accepted design:
+
+1. **`@VanillaCompat` still skips the whole file in the static scanner.**  
+   The annotation is an external-adapter marker, and the scanner is intentionally file-based.
+   The runtime guard now covers a direct `ChunkAccess.getSections()` call, so an annotated
+   adapter cannot use the annotation as a runtime permission. The maintenance cost is that the
+   runtime guard must stay active as long as the file-level static exception exists. Any new
+   dense pattern inside an annotated file must be treated as a runtime-guard responsibility, not
+   as a scanner pass.
+
+2. **`ChunkAccessAccessor.maxy$getSectionsArray()` bypasses the guard.**  
+   This accessor exists for single-slot reads/writes during materialization and generation
+   installation. It is not a scanning API. Future development must not use it to obtain the
+   array for iteration, copying, masking, or any full-column operation. Any such use is a
+   contract violation even though neither the static scanner nor the `ChunkAccess.getSections()`
+   guard would catch it.
+
+The `getSectionsCount()` + repeated `getSection(index)` combination remains a third, smaller
+gap covered by the static scanner rather than the runtime guard.
+
+## 10. Branch closure
+
+Status at branch close:
+
+- H0-H6 are complete on `h0-section-contract`.
+- Runtime column guard: `273592f`.
+- Tightened `@VanillaCompat` runtime semantics: `311c8d6`.
+- Final gate: `gradlew test`, `gradlew check`, `132/132` GameTests.
+- Static baseline: `new=0 stale=0 tracked=12`.
+- P3 generation is still the frozen WIP base; it is not claimed complete by this branch.
+- Client dense-array rendering/light initialization remains outside the server-side guard.
