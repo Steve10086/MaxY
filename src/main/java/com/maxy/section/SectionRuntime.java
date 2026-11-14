@@ -525,17 +525,7 @@ public final class SectionRuntime {
     }
 
     private int discardPartialGeneratedSections(ChunkPos chunkPos) {
-        int removed = 0;
-        for (int sectionY = this.level.getMinSection();
-                sectionY < this.level.getMaxSection();
-                sectionY++) {
-            SectionPos sectionPos = SectionPos.of(chunkPos.x, sectionY, chunkPos.z);
-            SectionStatus status = this.generatedSections.status(sectionPos);
-            if (status != null && status.isBefore(SectionStatus.FEATURES)) {
-                removed += this.generatedSections.discard(sectionPos);
-            }
-        }
-        return removed;
+        return this.generatedSections.discardColumnBefore(chunkPos, SectionStatus.FEATURES);
     }
 
     private void discardCancelledGeneratedSection(long sectionPos) {

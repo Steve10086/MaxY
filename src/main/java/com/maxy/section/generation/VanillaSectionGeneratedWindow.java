@@ -196,6 +196,43 @@ public final class VanillaSectionGeneratedWindow {
     }
 
     /**
+     * Discards every entry of a column whose completed status is before {@code threshold}.
+     * Pinned entries are marked for removal and disappear when their last pin is released.
+     *
+     * <p>This walks the generated window, not the level height. Unloaded sections are not
+     * represented here, so there is no reason to iterate {@code minSection..maxSection}.</p>
+     *
+     * @return the number of entries removed immediately
+     */
+    public synchronized int discardColumnBefore(ChunkPos chunkPos, SectionStatus threshold) {
+        Objects.requireNonNull(chunkPos, "chunkPos");
+        Objects.requireNonNull(threshold, "threshold");
+        long columnKey = chunkPos.toLong();
+        int removed = 0;
+        LongIterator iterator = this.sections.keySet().iterator();
+        while (iterator.hasNext()) {
+            long key = iterator.nextLong();
+            if (ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)) != columnKey) {
+                continue;
+            }
+
+            Entry entry = this.sections.get(key);
+            if (!entry.status.isBefore(threshold)) {
+                continue;
+            }
+
+            if (entry.pins == 0) {
+                iterator.remove();
+                this.discarded++;
+                removed++;
+            } else {
+                entry.discardPending = true;
+            }
+        }
+        return removed;
+    }
+
+    /**
      * Clears the window for a level unload/shutdown. Pins do not survive a level clear.
      */
     public synchronized void clear() {
