@@ -11,9 +11,10 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * Runtime barrier for the dense {@link ChunkAccess#getSections()} array.
  *
  * <p>The static scanner catches known source shapes; this guard catches an actual call at
- * runtime. MaxY-managed columns may only reach the dense array through an explicitly marked
- * {@link VanillaCompat} adapter or through a small, named vanilla construction path. Everything
- * else fails loudly instead of silently scanning a complete column.</p>
+ * runtime. {@link VanillaCompat} is a static scanner marker, not a runtime permission: a
+ * compatibility adapter is still rejected if it calls the dense array. Only the named
+ * construction/facade paths below are allowed. Everything else fails loudly instead of silently
+ * scanning a complete column.</p>
  */
 public final class ColumnAccessGuard {
     private static final StackWalker WALKER =
@@ -58,11 +59,6 @@ public final class ColumnAccessGuard {
     }
 
     private static boolean allowed(StackWalker.StackFrame caller) {
-        Class<?> declaringClass = caller.getDeclaringClass();
-        if (declaringClass.isAnnotationPresent(VanillaCompat.class)) {
-            return true;
-        }
-
         String className = caller.getClassName();
         String methodName = caller.getMethodName();
 

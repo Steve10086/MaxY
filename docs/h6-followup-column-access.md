@@ -124,7 +124,8 @@ A runtime barrier was added to the dense array entry point:
 - `ColumnAccessGuard` is called from `ChunkAccessMixin` on `ChunkAccess.getSections()`.
 - It applies to `LevelChunk` instances owned by a `ServerLevel` with an active
   `SectionRuntime`.
-- MaxY-internal callers are rejected unless their class is annotated `@VanillaCompat`.
+- `@VanillaCompat` is a static scanner marker only; it does **not** grant runtime dense-array
+  access. An annotated adapter that calls `getSections()` is rejected like any other caller.
 - Remaining vanilla construction paths are explicitly named, not silently allowed:
   `LevelChunk.<init>` (one-time copy from the source chunk) and
   `ImposterProtoChunk.getSections` (P3 generation facade).
