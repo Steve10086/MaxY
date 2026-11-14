@@ -4,6 +4,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.contract.ColumnAccessGuard;
 
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
@@ -24,6 +25,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ChunkAccess.class)
 public abstract class ChunkAccessMixin {
+    @Inject(
+            method = "getSections",
+            at = @At("HEAD"))
+    private void maxy$guardFullSectionsArray(CallbackInfoReturnable<LevelChunkSection[]> cir) {
+        ColumnAccessGuard.checkSectionsArray((ChunkAccess) (Object) this, "ChunkAccess.getSections");
+    }
+
     @Inject(
             method = "getNoiseBiome(III)Lnet/minecraft/core/Holder;",
             at = @At("HEAD"))

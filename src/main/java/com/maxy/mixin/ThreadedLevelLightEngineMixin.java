@@ -5,14 +5,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.maxy.section.SectionLightEngineAccess;
 import com.maxy.section.SectionLightStorageAccess;
+import com.maxy.section.SectionRuntime;
+import com.maxy.section.contract.VanillaCompat;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ThreadedLevelLightEngine;
 import net.minecraft.util.thread.ProcessorMailbox;
+import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
 import net.minecraft.world.level.lighting.LightEngine;
@@ -27,6 +32,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+@VanillaCompat
 @Mixin(ThreadedLevelLightEngine.class)
 public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngineAccess {
     @Unique
@@ -45,6 +51,9 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
 
     @Unique
     private final ConcurrentLinkedQueue<long[]> maxy$sectionLightOperations = new ConcurrentLinkedQueue<>();
+
+    @Unique
+    private static final ThreadLocal<int[]> MAXY_LIGHT_SECTION_YS = new ThreadLocal<>();
 
     @Unique
     private final AtomicBoolean maxy$updateScheduled = new AtomicBoolean();
@@ -124,10 +133,71 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private LevelChunkSection[] maxy$getSections(ChunkAccess chunk) {
+        LevelChunk managed = maxy$managedChunk(chunk);
+        SectionRuntime runtime = maxy$runtimeFor(chunk);
+        if (runtime != null && managed != null) {
+            MAXY_LIGHT_SECTION_YS.set(runtime.getLoadedSectionYsForLight(managed));
+            return runtime.getLoadedSectionsForLight(managed);
+        }
+
+        MAXY_LIGHT_SECTION_YS.remove();
         if (chunk instanceof ImposterProtoChunk imposter) {
             return ((ChunkAccessAccessor) imposter.getWrapped()).maxy$getSectionsArray();
         }
 
         return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+    }
+
+    @Redirect(
+            method = "lambda$initializeLight$19(Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/ChunkPos;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSectionsCount()I"))
+    private int maxy$getSectionsCount(ChunkAccess chunk) {
+        LevelChunk managed = maxy$managedChunk(chunk);
+        SectionRuntime runtime = maxy$runtimeFor(chunk);
+        if (runtime != null && managed != null) {
+            return runtime.getLoadedSectionCountForLight(managed);
+        }
+
+        return chunk.getSectionsCount();
+    }
+
+    @Redirect(
+            method = "lambda$initializeLight$19(Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/ChunkPos;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/LevelHeightAccessor;getSectionYFromSectionIndex(I)I"))
+    private int maxy$getSectionY(LevelHeightAccessor heightAccessor, int index) {
+        int[] sectionYs = MAXY_LIGHT_SECTION_YS.get();
+        if (sectionYs != null && index >= 0 && index < sectionYs.length) {
+            return sectionYs[index];
+        }
+
+        return heightAccessor.getSectionYFromSectionIndex(index);
+    }
+
+    @Unique
+    private static LevelChunk maxy$managedChunk(ChunkAccess chunk) {
+        if (chunk instanceof LevelChunk levelChunk) {
+            return levelChunk;
+        }
+
+        if (chunk instanceof ImposterProtoChunk imposter
+                && imposter.getWrapped() instanceof LevelChunk levelChunk) {
+            return levelChunk;
+        }
+
+        return null;
+    }
+
+    @Unique
+    private static SectionRuntime maxy$runtimeFor(ChunkAccess chunk) {
+        LevelChunk managed = maxy$managedChunk(chunk);
+        if (managed == null || !(managed.getLevel() instanceof ServerLevel serverLevel)) {
+            return null;
+        }
+
+        return SectionRuntime.get(serverLevel);
     }
 }

@@ -19,6 +19,7 @@
     "LightEngineAccessor",
     "LayerLightSectionStorageMixin",
     "ThreadedLevelLightEngineMixin",
+    "ClientboundChunksBiomesPacketMixin",
     "ClientboundLevelChunkPacketDataMixin",
     "bench.SectionDistanceManagerBenchmarkMixin",
     "bench.SectionRuntimeBenchmarkMixin",

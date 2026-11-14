@@ -61,28 +61,32 @@ network delivery.
 ## 4. Why the remaining baseline entries exist
 
 The scanner is a shrink-only pattern allowlist, not a list of confirmed full-height loops.
-It intentionally counts conservative textual patterns. Current 15 entries fall into:
+It intentionally counts conservative textual patterns. Current 12 entries fall into:
 
 | Category | Entries |
 |---|---|
 | Actual remaining column-level work | P3 generation window/reader; `captureBlockEntitiesColumn` loaded-BE scan; `propagateLightSources` column light init |
 | Bounds / metrics / formula | `SectionRuntime` `sections-count` (view radius, load proof, forced-view clamp, index bound); `SectionNetwork` changed-index bound; `ColumnStore` / `ColumnFacade` count accessors |
 | Method-name / facade hits | `snapshotLoadedSections` (now backed by `ColumnSectionIndex`); `SectionSkyLightSources` section-index bounds |
-| Vanilla compatibility | dense sections-array redirects in `ServerLevelMixin` and `ThreadedLevelLightEngineMixin` |
+| Vanilla compatibility | dense sections-array redirects in `ServerLevelMixin` |
 
 These are kept in the baseline so the allowlist can only shrink. They should not be read as
-"15 live O(height) loops".
+"12 live O(height) loops".
 
 ## 5. Verification
 
 - `gradlew test`: BUILD SUCCESSFUL.
 - `gradlew runGameTestServer`: **132/132 required tests passed**.
-- `checkSectionContract`: `new=0 stale=0 tracked=15`.
+- `checkSectionContract`: `new=0 stale=0 tracked=12`.
 - Test hygiene: the generated-lifecycle test no longer asserts through the process-global
   `SectionNetworkProbe`, whose captures are reset by other tests. Network queue/readiness is
   still covered by `SectionNetworkQueueGameTests`; no production behavior changed.
-- No `docs/design.md`, README, serializer, packet or registry change in this follow-up.
-- No vanilla API/mechanism change.
+- No `docs/design.md`, README, serializer or registry change in this follow-up.
+- Vanilla behavior changes in this follow-up are limited to the guard and the two section-array
+  adapters described in section 8:
+  `ChunkAccess.getSections()` rejection for managed columns,
+  `ThreadedLevelLightEngine.initializeLight` loaded-section iteration, and
+  `ClientboundChunksBiomesPacket` loaded-section biome extraction.
 
 ## 6. Manual sparse-section test command
 
@@ -108,3 +112,46 @@ storage behavior.
    `propagateLightSources` baseline entry.
 2. P3 generation full-column reads remain for the next P3 task.
 3. `captureBlockEntitiesColumn` can stay as a single loaded-BE scan; no height loop to fix.
+4. The runtime guard below covers server-managed columns. The vanilla client still runs
+   `ClientPacketListener.enableChunkLight` and `RenderChunk` over the client's dense section
+   array; those are client compatibility paths, not server `SectionRuntime` paths.
+
+## 8. Runtime column-access guard
+
+The static scanner cannot prove that no indirect or helper-mediated full-column access occurs.
+A runtime barrier was added to the dense array entry point:
+
+- `ColumnAccessGuard` is called from `ChunkAccessMixin` on `ChunkAccess.getSections()`.
+- It applies to `LevelChunk` instances owned by a `ServerLevel` with an active
+  `SectionRuntime`.
+- MaxY-internal callers are rejected unless their class is annotated `@VanillaCompat`.
+- Remaining vanilla construction paths are explicitly named, not silently allowed:
+  `LevelChunk.<init>` (one-time copy from the source chunk) and
+  `ImposterProtoChunk.getSections` (P3 generation facade).
+- A rejected call throws `SectionContractViolationException.fullColumnAccess(...)` with the
+  operation and caller. It never returns an empty array or falls back to the store.
+
+Vanilla paths that still needed a section array were converted to a materialized-only view:
+
+- `ThreadedLevelLightEngine.initializeLight` now uses the materialized section array, its
+  count, and the matching section-Y mapping from `SectionRuntime`.
+- `ClientboundChunksBiomesPacket` serializes biomes from materialized sections only.
+- Existing H2/H3/H4 adapters remain in place for column NBT, chunk packets, and random ticks.
+
+Internal generation code no longer calls `getSections()`: the column reader uses
+`getSection(index)`, and target-section installation writes a single slot through the chunk
+accessor.
+
+`getSectionsArrayAccessIsRejectedForManagedColumn` replaces the old test that asserted a
+vanilla-sized array was returned. The test now verifies that single-section access still works
+and the full-array entry point throws.
+
+### Guard limits
+
+- `ChunkAccess.getSectionsCount()` is not blocked by the runtime guard; a caller that combines
+  a count with repeated `getSection(index)` can still construct a loop. The static scanner
+  covers the known source shapes, and the remaining code uses count only for bounds/formulas.
+- `ChunkAccessAccessor.maxy$getSectionsArray()` remains an internal field accessor for
+  single-index reads/writes. It is not a vanilla entry point and is not a substitute for
+  `getSections()`.
+- The client is outside this guard, as noted in section 7.

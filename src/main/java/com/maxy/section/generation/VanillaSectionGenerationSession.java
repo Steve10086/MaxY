@@ -6,6 +6,7 @@ import java.util.Objects;
 
 import javax.annotation.Nullable;
 
+import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.ColumnStore;
@@ -719,11 +720,10 @@ public final class VanillaSectionGenerationSession {
 
     public void installIntoTargetChunk() {
         int index = this.chunk.getSectionIndexFromSectionY(this.sectionY);
-        LevelChunkSection[] sections = this.chunk.getSections();
-        if (index < 0 || index >= sections.length) {
+        if (index < 0) {
             throw new IllegalStateException("Target section " + this.sectionY + " is outside the column");
         }
-        sections[index] = this.targetSection;
+        ((ChunkAccessAccessor) this.chunk).maxy$getSectionsArray()[index] = this.targetSection;
     }
 
     private static Aquifer.FluidPicker globalFluidPicker(NoiseGeneratorSettings settings) {

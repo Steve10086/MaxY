@@ -133,9 +133,8 @@ public final class VanillaSectionColumnReader {
 
         if (!this.chunk.isOutsideBuildHeight(y)) {
             int index = this.chunk.getSectionIndex(y);
-            LevelChunkSection[] sections = this.chunk.getSections();
-            if (index >= 0 && index < sections.length) {
-                LevelChunkSection section = sections[index];
+            if (index >= 0) {
+                LevelChunkSection section = this.chunk.getSection(index);
                 if (section != null && !section.hasOnlyAir()) {
                     this.neighbourSectionReads++;
                     return this.chunk.getBlockState(pos);

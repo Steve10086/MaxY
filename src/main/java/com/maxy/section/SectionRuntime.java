@@ -792,6 +792,47 @@ public final class SectionRuntime {
         return index == null ? LoadedSectionSet.empty() : index.materializedSections();
     }
 
+    /**
+     * Compact materialized-section view used by the vanilla light initializer. The vanilla method
+     * iterates a section array and converts array indexes back to section Y values; both the array
+     * and the index mapping must come from the same ordered loaded set.
+     */
+    public LevelChunkSection[] getLoadedSectionsForLight(LevelChunk chunk) {
+        int[] sectionYs = this.getLoadedSectionYsForLight(chunk);
+        LevelChunkSection[] sections = new LevelChunkSection[sectionYs.length];
+        LevelChunkSection[] source = sectionsOf(chunk);
+        for (int i = 0; i < sectionYs.length; i++) {
+            int index = sectionIndex(chunk, sectionYs[i]);
+            sections[i] = index < 0 ? null : source[index];
+        }
+        return sections;
+    }
+
+    public int[] getLoadedSectionYsForLight(LevelChunk chunk) {
+        List<Long> positions = this.materializedPositions(chunk);
+        int[] sectionYs = new int[positions.size()];
+        for (int i = 0; i < positions.size(); i++) {
+            sectionYs[i] = SectionPosKey.y(positions.get(i));
+        }
+        return sectionYs;
+    }
+
+    public int getLoadedSectionCountForLight(LevelChunk chunk) {
+        return this.materializedPositions(chunk).size();
+    }
+
+    private List<Long> materializedPositions(LevelChunk chunk) {
+        ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
+        if (index == null) {
+            return List.of();
+        }
+
+        List<Long> positions = new ArrayList<>(index.materializedSize());
+        index.materializedSections().forEach(positions::add);
+        positions.sort(Comparator.comparingInt(SectionPosKey::y));
+        return positions;
+    }
+
     @Nullable
     public SectionHolder getSectionHolder(long pos) {
         return this.sectionMap.getSection(pos);

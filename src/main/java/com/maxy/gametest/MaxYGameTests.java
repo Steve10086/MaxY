@@ -19,6 +19,7 @@ import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.SectionTicketType;
+import com.maxy.section.contract.SectionContractViolationException;
 import com.maxy.section.store.ColumnStore;
 import com.maxy.section.store.SectionData;
 import com.maxy.selftest.MaxYPersistTest;
@@ -938,7 +939,7 @@ public final class MaxYGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 300)
-    public static void getSectionsReturnsVanillaSizedArrayWithoutMaterializing(GameTestHelper helper) {
+    public static void getSectionsArrayAccessIsRejectedForManagedColumn(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -946,94 +947,32 @@ public final class MaxYGameTests {
             return;
         }
 
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
             helper.succeed();
             return;
         }
 
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         ChunkPos chunkPos = reserveTestChunk(level, origin, 600);
-        int chunkX = chunkPos.x;
-        int chunkZ = chunkPos.z;
-        LevelChunk chunk = level.getChunk(chunkX, chunkZ);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         int sectionY = chunk.getMaxSection() - 6;
         int index = chunk.getSectionIndexFromSectionY(sectionY);
-        long sectionPos = SectionPos.asLong(chunkX, sectionY, chunkZ);
-        BlockPos blockPos = new BlockPos(
-                chunk.getPos().getMinBlockX() + 8,
-                SectionPos.sectionToBlockCoord(sectionY) + 8,
-                chunk.getPos().getMinBlockZ() + 8);
-        UUID playerId = UUID.randomUUID();
 
         try {
-            helper.assertFalse(
-                    runtime.isActive(sectionPos),
-                    "Test section should start inactive: " + sectionPos);
+            LevelChunkSection single = chunk.getSection(index);
+            helper.assertTrue(single != null, "Single-section access must remain available");
 
-            level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
-            runtime.updateView(playerId, sectionPos);
-            runtime.tick();
-            runtime.removeView(playerId);
-            awaitNoTickets(runtime, sectionPos);
-
-            helper.assertFalse(
-                    runtime.isSectionLoaded(sectionPos),
-                    "Expected the test section to be unloaded before getSections()");
-            LevelChunkSection unloaded = chunk.getSection(index);
-            helper.assertTrue(
-                    unloaded != null && unloaded.hasOnlyAir(),
-                    "Expected the test section to be dematerialized before getSections()");
-
-            SectionData stored = runtime.getStore().get(sectionPos);
-            if (stored == null || stored.getSection() == null) {
-                helper.fail("Expected the unloaded section data to stay in SectionStore");
-                return;
+            try {
+                chunk.getSections();
+                helper.fail("ChunkAccess.getSections() must fail for a MaxY-managed column");
+            } catch (SectionContractViolationException expected) {
+                helper.assertTrue(
+                        expected.getMessage().contains("getSections"),
+                        "Violation must identify the rejected operation: " + expected.getMessage());
             }
-
-            helper.assertTrue(stored.getAccess() == null, "The unloaded section must have no live access");
-            helper.assertTrue(
-                    stored.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
-                    "Expected the stored section to keep the placed stone");
-
-            long storageLoadsBefore = runtime.getStore().getStorageLoadCount();
-            Set<Long> activeBefore = runtime.getActiveSections();
-
-            LevelChunkSection[] sections = chunk.getSections();
-
-            helper.assertTrue(
-                    sections.length == level.getSectionsCount(),
-                    "Expected a vanilla-sized section array of " + level.getSectionsCount()
-                            + ", got " + sections.length);
-            helper.assertTrue(
-                    sections[index] != null && sections[index].hasOnlyAir(),
-                    "Expected the unloaded section slot to stay an empty placeholder after getSections()");
-            helper.assertFalse(
-                    runtime.isSectionLoaded(sectionPos),
-                    "getSections() must not load the unloaded section");
-            helper.assertTrue(
-                    chunk.getSection(index).hasOnlyAir(),
-                    "getSections() must not materialize the unloaded section into the chunk");
-            helper.assertTrue(
-                    runtime.getStore().getStorageLoadCount() == storageLoadsBefore,
-                    "getSections() must not load section data from SectionStore");
-            helper.assertTrue(
-                    runtime.getStore().get(sectionPos) == stored && stored.getAccess() == null,
-                    "getSections() must not attach a live section access");
-            helper.assertTrue(
-                    stored.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
-                    "getSections() must not discard the stored section payload");
-            helper.assertTrue(
-                    runtime.getActiveSections().equals(activeBefore),
-                    "getSections() must not change the active section set");
-            helper.assertFalse(
-                    runtime.isActive(sectionPos),
-                    "getSections() must not activate the unloaded section");
-
-            level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
         } finally {
-            runtime.removeView(playerId);
-            runtime.tick();
             releaseTestChunk(level, chunkPos);
+            runtime.tick();
         }
 
         helper.succeed();

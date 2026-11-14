@@ -21,8 +21,13 @@ public final class SectionContractViolationException extends RuntimeException {
     }
 
     public static SectionContractViolationException fullColumnAccess(String operation) {
+        return fullColumnAccess(operation, "unknown");
+    }
+
+    public static SectionContractViolationException fullColumnAccess(String operation, String caller) {
         return new SectionContractViolationException(
-                operation + " attempted full-column section access; column-wide section access is forbidden");
+                operation + " attempted full-column section access from " + caller
+                        + "; column-wide section access is forbidden");
     }
 
     private static String format(long sectionPos) {
