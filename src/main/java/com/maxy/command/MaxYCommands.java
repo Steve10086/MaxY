@@ -1,7 +1,9 @@
 package com.maxy.command;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
@@ -39,7 +41,17 @@ public final class MaxYCommands {
                 .then(Commands.literal("sections")
                         .then(Commands.literal("status").executes(MaxYCommands::status))
                         .then(Commands.literal("dump").executes(MaxYCommands::dump))
-                        .then(Commands.literal("verify").executes(MaxYCommands::verify)))
+                        .then(Commands.literal("verify").executes(MaxYCommands::verify))
+                        .then(Commands.literal("force")
+                                .then(Commands.argument("x", IntegerArgumentType.integer())
+                                        .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                        .executes(MaxYCommands::forceSection)))))
+                        .then(Commands.literal("unforce")
+                                .then(Commands.argument("x", IntegerArgumentType.integer())
+                                        .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                        .executes(MaxYCommands::unforceSection))))))
                 .then(Commands.literal("lightscan")
                         .executes(context -> LightScanCommand.execute(context.getSource(), -1))
                         .then(Commands.argument("radius", IntegerArgumentType.integer(0))
@@ -59,6 +71,58 @@ public final class MaxYCommands {
                         .then(Commands.literal("check").executes(MaxYCommands::persistCheck))
                         .then(Commands.literal("clear").executes(MaxYCommands::persistClear)))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim)));
+    }
+
+    private static int forceSection(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        int x = IntegerArgumentType.getInteger(context, "x");
+        int y = IntegerArgumentType.getInteger(context, "y");
+        int z = IntegerArgumentType.getInteger(context, "z");
+        if (y < level.getMinSection() || y >= level.getMaxSection()) {
+            source.sendFailure(Component.literal(
+                    "MaxY: section Y must be in [" + level.getMinSection() + ", "
+                            + (level.getMaxSection() - 1) + "]."));
+            return 0;
+        }
+
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+
+        long sectionPos = SectionPos.asLong(x, y, z);
+        runtime.updateView(debugViewId(sectionPos), sectionPos, 0);
+        source.sendSuccess(() -> Component.literal(
+                "MaxY: forced sparse section view at [" + x + ", " + y + ", " + z
+                        + "]. Use /maxy sections unforce " + x + " " + y + " " + z
+                        + " to remove it."), false);
+        return 1;
+    }
+
+    private static int unforceSection(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+
+        int x = IntegerArgumentType.getInteger(context, "x");
+        int y = IntegerArgumentType.getInteger(context, "y");
+        int z = IntegerArgumentType.getInteger(context, "z");
+        long sectionPos = SectionPos.asLong(x, y, z);
+        runtime.removeView(debugViewId(sectionPos));
+        source.sendSuccess(() -> Component.literal(
+                "MaxY: removed sparse section view at [" + x + ", " + y + ", " + z + "]."), false);
+        return 1;
+    }
+
+    private static UUID debugViewId(long sectionPos) {
+        return UUID.nameUUIDFromBytes(
+                ("maxy:debug-section-view:" + sectionPos).getBytes(StandardCharsets.UTF_8));
     }
 
     private static int status(CommandContext<CommandSourceStack> context) {

@@ -84,7 +84,25 @@ These are kept in the baseline so the allowlist can only shrink. They should not
 - No `docs/design.md`, README, serializer, packet or registry change in this follow-up.
 - No vanilla API/mechanism change.
 
-## 6. Remaining work
+## 6. Manual sparse-section test command
+
+`/maxy sections force <sectionX> <sectionY> <sectionZ>` creates a temporary
+`SectionRuntime` view for exactly one section. It does not use vanilla forced chunks, which
+would load the whole column.
+
+```text
+/maxy sections force <sectionX> <sectionY> <sectionZ>
+/maxy sections unforce <sectionX> <sectionY> <sectionZ>
+```
+
+For a gap test, force Y=0 and Y=4 in the same column and leave Y=1..3 unloaded.
+`/maxy sections status` and `/maxy sections dump` show the active sections. The view lasts
+until `unforce` or server restart.
+
+The command is a debug/test utility only; it does not change vanilla APIs or section
+storage behavior.
+
+## 7. Remaining work
 
 1. Implement the sparse `SkyLightEngine` fill described in section 3; only then remove the
    `propagateLightSources` baseline entry.
