@@ -3,10 +3,13 @@ package com.maxy.section.generation;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 
@@ -15,9 +18,9 @@ import net.minecraft.world.level.levelgen.blending.Blender;
  *
  * <p>This is deliberately a seam, not a replacement: mods that subclass the generator keep their
  * overrides, codec and identity. P3 supplies a section-bounded chunk facade and, for stages that
- * require it, a section-bounded {@link SectionGenRegion}. The first wired stage is SURFACE; NOISE
- * and CARVERS remain on the existing P3 paths until their section-bounded noise/carver contracts
- * are validated.</p>
+ * require it, a section-bounded {@link SectionGenRegion}. SURFACE, NOISE and CARVERS are wired
+ * through the existing generator methods; FEATURES still uses the P3 placement/deferred-write
+ * contract.</p>
  */
 public final class SectionGeneratorStageInvoker {
     private final ServerLevel level;
@@ -55,5 +58,26 @@ public final class SectionGeneratorStageInvoker {
                 this.randomState,
                 this.structureManager,
                 target);
+    }
+
+    public void applyCarvers(VanillaSectionTargetChunkAccess target) {
+        CarverBiomeChunk neighbour = new CarverBiomeChunk(
+                target.getPos(),
+                this.level.registryAccess().registryOrThrow(Registries.BIOME));
+        SectionGenRegion region = new SectionGenRegion(
+                this.level,
+                this.generator,
+                this.randomState,
+                target,
+                ChunkStatus.CARVERS,
+                neighbour);
+        this.generator.applyCarvers(
+                region,
+                this.level.getSeed(),
+                this.randomState,
+                this.level.getBiomeManager(),
+                this.structureManager,
+                target,
+                GenerationStep.Carving.AIR);
     }
 }

@@ -491,6 +491,10 @@ public final class VanillaSectionGenerationSession {
                     this.boundedAccessor(),
                     this.targetSection,
                     this.postProcessing::add);
+            if (this.hasNoiseCoverage()) {
+                this.prepareNoiseTargetChunk();
+                this.targetChunk.setPreparedNoiseChunk(this.preparedNoiseChunk);
+            }
         }
         return this.targetChunk;
     }
@@ -533,6 +537,15 @@ public final class VanillaSectionGenerationSession {
         int noiseMin = settings.noiseSettings().minY();
         int noiseMax = noiseMin + settings.noiseSettings().height();
         return targetMax > noiseMin && targetMin < noiseMax;
+    }
+
+    public VanillaSectionTargetChunkAccess prepareCarverTarget() {
+        VanillaSectionTargetChunkAccess target = this.targetChunk();
+        if (this.hasNoiseCoverage()) {
+            this.prepareNoiseTargetChunk();
+            target.setPreparedNoiseChunk(this.preparedNoiseChunk);
+        }
+        return target;
     }
 
     public Holder<Biome> biomeAtQuart(int quartX, int quartY, int quartZ) {

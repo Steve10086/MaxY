@@ -44,6 +44,8 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     @Nullable
     private CarvingMask carvingMask;
     @Nullable
+    private NoiseChunk preparedNoiseChunk;
+    @Nullable
     private SectionViewFactory sectionViewFactory;
 
     public VanillaSectionTargetChunkAccess(
@@ -70,6 +72,19 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
 
     public int discardedWrites() {
         return this.discardedWrites;
+    }
+
+    public void setPreparedNoiseChunk(NoiseChunk noiseChunk) {
+        this.preparedNoiseChunk = Objects.requireNonNull(noiseChunk, "noiseChunk");
+    }
+
+    @Override
+    public NoiseChunk getOrCreateNoiseChunk(Function<ChunkAccess, NoiseChunk> noiseChunkCreator) {
+        if (this.preparedNoiseChunk == null) {
+            throw new IllegalStateException(
+                    "Noise chunk must be prepared on the server thread before stage execution");
+        }
+        return this.preparedNoiseChunk;
     }
 
     void restoreWriteCounts(int targetWrites, int discardedWrites) {
@@ -166,11 +181,6 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     @Override
     public LevelHeightAccessor getHeightAccessorForGeneration() {
         return this.levelHeightAccessor;
-    }
-
-    @Override
-    public NoiseChunk getOrCreateNoiseChunk(Function<ChunkAccess, NoiseChunk> noiseChunkCreator) {
-        return this.columnSource.getOrCreateNoiseChunk(noiseChunkCreator);
     }
 
     @Override

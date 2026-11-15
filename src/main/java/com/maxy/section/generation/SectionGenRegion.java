@@ -23,44 +23,59 @@ import net.minecraft.server.level.WorldGenRegion;
 /**
  * Section-bounded {@link WorldGenRegion} for vanilla generator stages that take a region.
  *
- * <p>The region is centered on one target column facade. Every chunk lookup resolves to that
- * facade, and writes outside the target section are counted and discarded by
- * {@link VanillaSectionTargetChunkAccess}. It is intentionally not a general worldgen region:
- * stages that genuinely need neighbouring columns must go through the P3 dependency/final-state
- * path instead of silently reading a whole column through this adapter.</p>
+ * <p>The region is centered on one target column facade. By default every chunk lookup resolves
+ * to that facade, and writes outside the target section are counted and discarded by
+ * {@link VanillaSectionTargetChunkAccess}. CARVERS can supply a one-section neighbour facade for
+ * the biome-settings lookup only; it is not a source of neighbour block data. It is intentionally
+ * not a general worldgen region: stages that genuinely need neighbouring column state must go
+ * through the P3 dependency/final-state path instead of silently reading a whole column through
+ * this adapter.</p>
  */
 public final class SectionGenRegion extends WorldGenRegion {
     private final VanillaSectionTargetChunkAccess target;
     private final ChunkGenerator generator;
     private final RandomState randomState;
+    @Nullable
+    private final ChunkAccess neighbour;
 
     public SectionGenRegion(
             ServerLevel level,
             ChunkGenerator generator,
             RandomState randomState,
             VanillaSectionTargetChunkAccess target) {
+        this(level, generator, randomState, target, ChunkStatus.SURFACE, null);
+    }
+
+    public SectionGenRegion(
+            ServerLevel level,
+            ChunkGenerator generator,
+            RandomState randomState,
+            VanillaSectionTargetChunkAccess target,
+            ChunkStatus status,
+            @Nullable ChunkAccess neighbour) {
         super(
                 Objects.requireNonNull(level, "level"),
                 null,
-                surfaceStep(),
+                stepTo(status),
                 Objects.requireNonNull(target, "target"));
         this.target = target;
         this.generator = Objects.requireNonNull(generator, "generator");
         this.randomState = Objects.requireNonNull(randomState, "randomState");
+        this.neighbour = neighbour;
     }
 
-    private static ChunkStep surfaceStep() {
-        return ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.SURFACE);
+    private static ChunkStep stepTo(ChunkStatus status) {
+        return ChunkPyramid.GENERATION_PYRAMID.getStepTo(Objects.requireNonNull(status, "status"));
     }
 
     @Override
     public ChunkAccess getChunk(int chunkX, int chunkZ) {
-        return this.target;
+        return this.neighbour == null ? this.target : this.neighbour;
     }
 
     @Override
     public ChunkAccess getChunk(int chunkX, int chunkZ, ChunkStatus status, boolean requireChunk) {
-        return this.target;
+        return this.neighbour == null ? this.target : this.neighbour;
     }
 
     @Override

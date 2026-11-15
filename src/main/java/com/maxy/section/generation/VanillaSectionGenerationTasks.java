@@ -5,22 +5,7 @@ import java.util.concurrent.CompletableFuture;
 import com.maxy.section.SectionAccess;
 import com.maxy.section.SectionStatus;
 
-import net.minecraft.core.Holder;
-import net.minecraft.core.QuartPos;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.RandomSupport;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeGenerationSettings;
-import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.carver.CarvingContext;
-import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
-
 public final class VanillaSectionGenerationTasks {
-    private static final int CARVER_CHUNK_RADIUS = 8;
-
     private VanillaSectionGenerationTasks() {
     }
 
@@ -62,7 +47,9 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
-        session.stageInvoker().buildSurface(session.targetChunk());
+        if (session.hasNoiseCoverage()) {
+            session.stageInvoker().buildSurface(session.targetChunk());
+        }
         return CompletableFuture.completedFuture(session.access());
     }
 
@@ -70,60 +57,10 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.CARVERS);
-        VanillaSectionTargetChunkAccess target = session.targetChunk();
-        ChunkPos chunkPos = target.getPos();
-        long seed = session.seed();
-        BiomeManager biomeManager = session.biomeManager()
-                .withDifferentSource((quartX, quartY, quartZ) -> session.generator()
-                        .getBiomeSource()
-                        .getNoiseBiome(
-                                quartX,
-                                quartY,
-                                quartZ,
-                                session.randomState().sampler()));
-        WorldgenRandom carveRandom =
-                new WorldgenRandom(new LegacyRandomSource(RandomSupport.generateUniqueSeed()));
-        CarvingContext carvingContext = new CarvingContext(
-                session.generator(),
-                session.level().registryAccess(),
-                session.chunk(),
-                session.noiseChunk(),
-                session.randomState(),
-                session.generator().generatorSettings().value().surfaceRule());
-        net.minecraft.world.level.chunk.CarvingMask mask =
-                target.getOrCreateCarvingMask(GenerationStep.Carving.AIR);
-
-        for (int offsetX = -CARVER_CHUNK_RADIUS; offsetX <= CARVER_CHUNK_RADIUS; offsetX++) {
-            for (int offsetZ = -CARVER_CHUNK_RADIUS; offsetZ <= CARVER_CHUNK_RADIUS; offsetZ++) {
-                ChunkPos carverChunk = new ChunkPos(chunkPos.x + offsetX, chunkPos.z + offsetZ);
-                Holder<Biome> biome = session.generator()
-                        .getBiomeSource()
-                        .getNoiseBiome(
-                                QuartPos.fromBlock(carverChunk.getMinBlockX()),
-                                0,
-                                QuartPos.fromBlock(carverChunk.getMinBlockZ()),
-                                session.randomState().sampler());
-                BiomeGenerationSettings settings = session.generator().getBiomeGenerationSettings(biome);
-                int carverIndex = 0;
-                for (Holder<ConfiguredWorldCarver<?>> holder
-                        : settings.getCarvers(GenerationStep.Carving.AIR)) {
-                    ConfiguredWorldCarver<?> carver = holder.value();
-                    carveRandom.setLargeFeatureSeed(seed + carverIndex, carverChunk.x, carverChunk.z);
-                    if (carver.isStartChunk(carveRandom)) {
-                        carver.carve(
-                                carvingContext,
-                                target,
-                                biomeManager::getBiome,
-                                carveRandom,
-                                session.noiseChunk().aquifer(),
-                                carverChunk,
-                                mask);
-                    }
-                    carverIndex++;
-                }
-            }
+        if (session.hasNoiseCoverage()) {
+            VanillaSectionTargetChunkAccess target = session.prepareCarverTarget();
+            session.stageInvoker().applyCarvers(target);
         }
-
         return CompletableFuture.completedFuture(session.access());
     }
 

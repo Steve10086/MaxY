@@ -59,6 +59,25 @@ session.stageInvoker().buildSurface(session.targetChunk());
 
 因此继承 `ChunkGenerator` 的 mod 只要 override `buildSurface`，就会在 P3 SURFACE 阶段被调用。
 
+### CARVERS：现有 generator override + one-section neighbour facade
+
+新增 `CarverBiomeChunk`：一个只有 16 格高度 accessor 的 `ProtoChunk`，只用于 `generator.applyCarvers` 的邻列 biome 查询。它不携带邻列方块数据，也不允许整列 section 访问；`carverBiome` 直接返回传入的 supplier，避免同一个缓存被 17×17 个邻列复用。
+
+`SectionGeneratorStageInvoker.applyCarvers` 现在调用：
+
+```java
+generator.applyCarvers(
+        region,
+        level.getSeed(),
+        randomState,
+        level.getBiomeManager(),
+        structureManager,
+        target,
+        GenerationStep.Carving.AIR);
+```
+
+`SectionGenRegion` 支持传入 `ChunkStatus` 和邻列 facade；CARVERS 只把邻列 facade 用于 biome settings，carver 的读写仍落在目标 section facade 上。
+
 ## 3. 验证
 
 新增 GameTest `surfaceStageCallsExistingGeneratorOverride`：
@@ -74,6 +93,8 @@ NOISE 由现有生成测试覆盖：
 - 1024 高度的 terrain section 和 **generator noise settings 之外的 Y=800 empty section**；
 - 空 section 不写任何 block，且不再触发 `NegativeArraySizeException`。
 
+CARVERS 由现有 carver/structure 测试和完整 P3 pipeline 覆盖；所有 section 级 carve 都通过 `generator.applyCarvers`，写入仍只落在目标 section。
+
 结果：
 
 - `gradlew test`：通过；
@@ -85,16 +106,13 @@ NOISE 由现有生成测试覆盖：
 
 ## 4. 未完成 A1 项
 
-1. **CARVERS**：仍使用 P3 的 carver 循环，没有调用 `generator.applyCarvers`。
-   需要 section-bounded `WorldGenRegion` 支持真实相邻列，而不是把所有 `getChunk` 都解析为目标 facade。
+1. **FEATURES**：仍是 P3 的 placement/deferred-write 路径，没有调用 `applyBiomeDecoration`。
 
-2. **FEATURES**：仍是 P3 的 placement/deferred-write 路径，没有调用 `applyBiomeDecoration`。
+2. **worldgen 入口**：driver 仍未接到真实 `ChunkStatus` / `ChunkMap` 生成阶段。
 
-3. **worldgen 入口**：driver 仍未接到真实 `ChunkStatus` / `ChunkMap` 生成阶段。
+3. **`sectionGenerationEnabled`**：仍未删除；当前仍是全局激活开关，不是最终单一路径。
 
-4. **`sectionGenerationEnabled`**：仍未删除；当前仍是全局激活开关，不是最终单一路径。
-
-5. **fresh column 元数据**：仍是从已加载 column 懒快照；A1 需要真正生成 column-stage 的 2D/structure 元数据。
+4. **fresh column 元数据**：仍是从已加载 column 懒快照；A1 需要真正生成 column-stage 的 2D/structure 元数据。
 
 ## 5. 原版 API / 机制改动
 
@@ -104,7 +122,7 @@ NOISE 由现有生成测试覆盖：
 
 ## 6. 下一步
 
-1. 为 CARVERS 扩展 `SectionGenRegion` 的相邻列读取，或保留 P3 carver 路径直到 A1.2；
-2. 接 worldgen `ChunkStatus` 入口；
-3. 删除 `sectionGenerationEnabled` 并固定单一路径；
-4. 将 structure starts/references 纳入 column metadata 生成/刷新。
+1. **FEATURES**：确定 generator `applyBiomeDecoration` 与 P3 deferred-write 的 ownership，避免重复放置；
+2. **worldgen 入口**：接 `ChunkStatus` / `ChunkMap` 生成阶段；
+3. **删除 `sectionGenerationEnabled`** 并固定单一路径；
+4. **fresh column 元数据**：在 column 创建时生成 structure starts/references/biomes，不再依赖 live `LevelChunk`。
