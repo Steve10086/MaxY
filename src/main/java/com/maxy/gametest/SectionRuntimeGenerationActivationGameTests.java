@@ -34,7 +34,7 @@ public final class SectionRuntimeGenerationActivationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 400, batch = "p3Lifecycle")
-    public static void disabledFlagKeepsLevelChunkMaterializationWithoutGenerationRequest(
+    public static void usableSectionKeepsExistingMaterializationWithoutRegeneration(
             GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = runtime(helper);
@@ -48,11 +48,6 @@ public final class SectionRuntimeGenerationActivationGameTests {
             return;
         }
 
-        helper.assertFalse(
-                Config.SECTION_GENERATION_ENABLED.getDefault(),
-                "P3 section generation must be opt-in by default");
-        boolean previous = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(false);
         ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 13200);
         LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         int sectionY = chunk.getMaxSection() - 6;
@@ -63,89 +58,27 @@ public final class SectionRuntimeGenerationActivationGameTests {
 
             helper.assertTrue(
                     access.status() == SectionAccessStatus.READY && access.isReady(),
-                    "The disabled flag must keep the existing LevelChunk materialization path, got "
+                    "A usable section must keep the existing LevelChunk materialization path, got "
                             + access.status());
             helper.assertTrue(
                     access.section() != null,
-                    "The disabled flag must materialize the usable LevelChunk section");
+                    "A usable section must materialize the existing LevelChunk section");
             helper.assertTrue(
                     runtime.isSectionLoaded(sectionPos),
-                    "The disabled flag must keep the existing loaded-section state");
+                    "A usable section must keep the existing loaded-section state");
             helper.assertFalse(
                     runtime.hasPendingGeneratedAccess(sectionPos),
-                    "The disabled flag must not request P3 generation for a usable section");
+                    "A usable section must not be regenerated");
             helper.assertFalse(
                     runtime.generationScheduler().hasTask(sectionPos),
-                    "The disabled flag must not schedule P3 generation for a usable section");
+                    "A usable section must not schedule P3 generation");
             helper.assertFalse(
                     runtime.isGeneratedFeatureSection(sectionPos),
-                    "The disabled flag must not record P3-generated sections");
+                    "A usable section must not be recorded as generated");
         } finally {
-            Config.SECTION_GENERATION_ENABLED.set(previous);
             runtime.getStore().delete(sectionPos);
             releaseTestChunk(level, chunkPos);
         }
-        helper.succeed();
-    }
-
-    @GameTest(template = "empty", timeoutTicks = 400, batch = "p3Lifecycle")
-    public static void enabledFlagRequestsFeaturesOnceForExistingLevelChunkSection(
-            GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        SectionRuntime runtime = runtime(helper);
-        if (runtime == null) {
-            return;
-        }
-
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
-            helper.succeed();
-            return;
-        }
-
-        boolean previous = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(true);
-        ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 13210);
-        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
-        int sectionY = chunk.getMaxSection() - 6;
-        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
-
-        try {
-            SectionAccessResult first = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
-            SectionAccessResult second = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
-
-            helper.assertTrue(
-                    first.status() == SectionAccessStatus.GENERATION_REQUESTED && !first.isReady(),
-                    "Enabled generation must request FEATURES for an existing usable section, got "
-                            + first.status());
-            helper.assertTrue(
-                    second.status() == SectionAccessStatus.GENERATION_REQUESTED && !second.isReady(),
-                    "Repeated access must keep the same pending generation request, got "
-                            + second.status());
-            helper.assertTrue(
-                    runtime.hasPendingGeneratedAccess(sectionPos),
-                    "Enabled generation must keep the FEATURES request pending");
-            helper.assertTrue(
-                    runtime.pendingGeneratedAccessCount(sectionPos) == 1,
-                    "Enabled generation must request FEATURES exactly once, got "
-                            + runtime.pendingGeneratedAccessCount(sectionPos));
-            helper.assertTrue(
-                    runtime.generationScheduler().hasTask(sectionPos),
-                    "Enabled generation must schedule the target section");
-            helper.assertFalse(
-                    runtime.hasGeneratedSection(SectionPos.of(sectionPos), SectionStatus.FEATURES),
-                    "A pending request must not expose a generated FEATURES section");
-        } finally {
-            runtime.cancelGeneratedSection(sectionPos);
-            Config.SECTION_GENERATION_ENABLED.set(previous);
-            releaseTestChunk(level, chunkPos);
-        }
-
-        helper.assertFalse(
-                runtime.hasPendingGeneratedAccess(sectionPos),
-                "Cancelling the request must clear the pending access entry");
-        helper.assertFalse(
-                runtime.generationScheduler().hasTask(sectionPos),
-                "Cancelling the request must retire the scheduled task");
         helper.succeed();
     }
 
@@ -163,8 +96,6 @@ public final class SectionRuntimeGenerationActivationGameTests {
             return;
         }
 
-        boolean previous = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(true);
         ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 13220);
         LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         int sectionY = chunk.getMaxSection() - 6;
@@ -248,7 +179,6 @@ public final class SectionRuntimeGenerationActivationGameTests {
                 runtime.discardGeneratedSections(chunkPos);
                 level.setBlock(markerPos, Blocks.AIR.defaultBlockState(), 3);
                 runtime.getStore().delete(sectionPos);
-                Config.SECTION_GENERATION_ENABLED.set(previous);
                 releaseTestChunk(level, chunkPos);
             }
             helper.succeed();
@@ -326,8 +256,6 @@ public final class SectionRuntimeGenerationActivationGameTests {
             return;
         }
 
-        boolean previous = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(false);
         ChunkPos chunkPos = unloadedChunk(helper, 13240);
         long sectionPos = SectionPos.asLong(chunkPos.x, 4, chunkPos.z);
 
@@ -336,7 +264,7 @@ public final class SectionRuntimeGenerationActivationGameTests {
 
             helper.assertTrue(
                     access.status() == SectionAccessStatus.GENERATION_REQUESTED && !access.isReady(),
-                    "A missing section must request FEATURES even without the activation flag, got "
+                    "A missing section must request FEATURES, got "
                             + access.status());
             helper.assertTrue(
                     runtime.hasPendingGeneratedAccess(sectionPos),
@@ -355,7 +283,6 @@ public final class SectionRuntimeGenerationActivationGameTests {
                     "Missing-section access must not create a ColumnStore");
         } finally {
             runtime.cancelGeneratedSection(sectionPos);
-            Config.SECTION_GENERATION_ENABLED.set(previous);
         }
 
         helper.assertFalse(

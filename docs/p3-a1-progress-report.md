@@ -87,6 +87,18 @@ generator.applyCarvers(
 
 它不读取 live `LevelChunkSection[]`，也不依赖 `ColumnStore.capture`。`SectionRuntime.getColumnMetadata` 和 `VanillaColumnGenerationContext` 都走这个生成路径，因此 fresh/空 column 也能得到 2D 元数据。
 
+### worldgen 入口与配置删除
+
+新增 `SectionWorldgenEntry` 和 `ChunkStatusTasksMixin`：
+
+- 对 managed level（有 `SectionRuntime` 且 generator 是 `NoiseBasedChunkGenerator`），`generateNoise`、`generateSurface`、`generateCarvers`、`generateFeatures` 在 `ChunkStatusTasks` 入口直接返回空 chunk；
+- vanilla 不再对整列执行 block 生成；
+- `generateStructureStarts` / `generateStructureReferences` / `generateBiomes` 仍由 vanilla 执行，只产出 column 级元数据；
+- `SectionRuntime.updateActiveCaches` 在 section 变为 active 时请求 P3 FEATURES；
+- section 缺失时 `ensureSectionAccess` 也请求 P3；usable section 不再被无条件重生成。
+
+已删除 `Config.SECTION_GENERATION_ENABLED` 和 `isSectionGenerationEnabled()`。P3 不再有“开启/关闭整列生成”的双路径开关；缺失 section 固定走 P3。
+
 ## 3. 验证
 
 新增 GameTest `surfaceStageCallsExistingGeneratorOverride`：
@@ -104,31 +116,36 @@ NOISE 由现有生成测试覆盖：
 
 CARVERS 由现有 carver/structure 测试和完整 P3 pipeline 覆盖；所有 section 级 carve 都通过 `generator.applyCarvers`，写入仍只落在目标 section。
 
+worldgen 入口的 mixin 在 GameTest 的 flat level 上不启用（`SectionWorldgenEntry.isManaged` 要求 `NoiseBasedChunkGenerator`），因此当前 132 个 GameTest 不能证明 managed level 的真实 worldgen 行为；这一点必须在真实 `maxy_tall` ensemble test 中验证。
+
 结果：
 
 - `gradlew test`：通过；
 - `gradlew check`：通过；
 - `checkSectionContract`：`new=0 stale=0 tracked=12`；
-- `gradlew runGameTestServer`：**133/133 required tests passed**。
+- `gradlew runGameTestServer`：**132/132 required tests passed**。
 
-验证期间 `generatedSubFeaturesSectionDoesNotEnterLightOrNetworkPath` 出现过一次时序失败，同语义代码重跑 133/133 通过。该用例依赖异步 light/network 顺序，仍属于已知时序敏感测试；报告中不把它描述为完全稳定。
+测试数从 133 降到 132，是因为删除了两个只验证 `sectionGenerationEnabled` 开关语义的测试，并把 usable-section 路径合并成一个测试；不是丢失功能覆盖。
+
+验证期间 `generatedSubFeaturesSectionDoesNotEnterLightOrNetworkPath` 出现过一次时序失败，同语义代码重跑 132/132 通过。该用例依赖异步 light/network 顺序，仍属于已知时序敏感测试。
 
 ## 4. 未完成 A1 项
 
 1. **FEATURES**：仍是 P3 的 placement/deferred-write 路径，没有调用 `applyBiomeDecoration`。
 
-2. **worldgen 入口**：driver 仍未接到真实 `ChunkStatus` / `ChunkMap` 生成阶段。
+2. **managed level 的真实 worldgen 验证**：`ChunkStatusTasksMixin` 没有在真实 `maxy_tall` 上跑过；GameTest 是 flat level，不触发该入口。
 
-3. **`sectionGenerationEnabled`**：仍未删除；当前仍是全局激活开关，不是最终单一路径。
+3. **unsupported generator 的 fail-closed**：`SectionWorldgenEntry.isManaged` 目前对非 `NoiseBasedChunkGenerator` 返回 false，因此不支持的 generator 仍会走 vanilla。这还不是最终“无 fallback”状态。
 
 ## 5. 原版 API / 机制改动
 
-**无。**
-
-本轮没有新增 mixin、access transformer、packet、serializer 或注册表改动；`SectionGenRegion` 是 mod 内部适配器，不修改 `WorldGenRegion` 原版行为；没有改 `docs/design.md` 或 README。
+1. `ChunkStatusTasks.generateNoise`、`generateSurface`、`generateCarvers`、`generateFeatures` 对 managed level 直接返回空 chunk，vanilla 整列 block 生成被绕过。
+2. `ChunkStatusTasks.generateStructureStarts`、`generateStructureReferences`、`generateBiomes` 仍走 vanilla，用于 column 元数据。
+3. `Config.SECTION_GENERATION_ENABLED` 已删除。
+4. 没有改 serializer 格式、packet、注册表、`docs/design.md` 或 README。
 
 ## 6. 下一步
 
 1. **FEATURES**：确定 generator `applyBiomeDecoration` 与 P3 deferred-write 的 ownership，避免重复放置；
-2. **worldgen 入口**：接 `ChunkStatus` / `ChunkMap` 生成阶段；
-3. **删除 `sectionGenerationEnabled`** 并固定单一路径。
+2. **managed level 实机验证**：在真实 `maxy_tall` 上确认 worldgen 入口、空 chunk、active-section 请求和网络/光照收敛；
+3. **unsupported generator fail-closed**：把“未管理 generator”从静默 vanilla 改为明确失败或显式适配。

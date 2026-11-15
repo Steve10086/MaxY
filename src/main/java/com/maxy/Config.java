@@ -38,12 +38,6 @@ public class Config {
             .comment("Whether MaxY drives section-level load/generate/save lifecycles.")
             .define("sectionLifecycleEnabled", true);
 
-    public static final ModConfigSpec.BooleanValue SECTION_GENERATION_ENABLED = BUILDER
-            .comment("Opt-in P3 section generation. When enabled, section access requests generated "
-                    + "FEATURES even for sections that already have LevelChunk terrain. Off by default "
-                    + "to preserve existing vanilla generation behavior.")
-            .define("sectionGenerationEnabled", false);
-
     public static final ModConfigSpec.IntValue SECTION_TICK_BUDGET_MS = BUILDER
             .comment("Per-tick time budget in milliseconds for section lifecycle work.")
             .defineInRange("sectionTickBudgetMs", 5, 1, 50);

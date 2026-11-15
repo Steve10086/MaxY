@@ -34,6 +34,7 @@ import com.maxy.section.generation.SectionGenerationExecutor;
 import com.maxy.section.generation.SectionGenerationPinListener;
 import com.maxy.section.generation.SectionGenerationRun;
 import com.maxy.section.generation.SectionGenerationScheduler;
+import com.maxy.section.generation.SectionWorldgenEntry;
 import com.maxy.section.generation.VanillaColumnGenerationContext;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus;
 import com.maxy.section.generation.VanillaSectionFinalStateSource;
@@ -671,7 +672,7 @@ public final class SectionRuntime {
             return false;
         }
 
-        return isSectionGenerationEnabled() || !this.hasUsableChunkSection(pos, column);
+        return !this.hasUsableChunkSection(pos, column);
     }
 
     private boolean hasUsableChunkSection(long pos, @Nullable ColumnStore column) {
@@ -1379,6 +1380,9 @@ public final class SectionRuntime {
 
         if (active != wasActive) {
             this.queueVisibility(pos, active ? Visibility.TICKING : Visibility.HIDDEN);
+            if (active && SectionWorldgenEntry.isManaged(this.level)) {
+                this.requestGeneratedAccess(pos);
+            }
         }
     }
 
@@ -3140,10 +3144,6 @@ public final class SectionRuntime {
         public void discardSection(long sectionPos) {
             SectionRuntime.this.discardCancelledGeneratedSection(sectionPos);
         }
-    }
-
-    private static boolean isSectionGenerationEnabled() {
-        return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_GENERATION_ENABLED.get();
     }
 
     private static boolean isBlockMaterializationEnabled() {

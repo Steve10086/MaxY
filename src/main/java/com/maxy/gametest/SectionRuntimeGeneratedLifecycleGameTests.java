@@ -183,8 +183,6 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
             return;
         }
 
-        boolean previousGeneration = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(false);
         ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 13310);
         LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         int sectionY = chunk.getMaxSection() - 6;
@@ -219,7 +217,6 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
                     runtime.isGeneratedSectionFull(sectionPos),
                     "Normal LevelChunk materialization must not mark generated lifecycle FULL");
         } finally {
-            Config.SECTION_GENERATION_ENABLED.set(previousGeneration);
             runtime.getStore().delete(sectionPos);
             level.setBlock(markerPos, Blocks.AIR.defaultBlockState(), 3);
             releaseTestChunk(level, chunkPos);

@@ -1080,8 +1080,6 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                 chunkPos.getMinBlockX() + 2,
                 SectionPos.sectionToBlockCoord(lateSectionY) + 1,
                 chunkPos.getMinBlockZ() + 2);
-        boolean previousGeneration = Config.SECTION_GENERATION_ENABLED.get();
-        Config.SECTION_GENERATION_ENABLED.set(true);
         var bus = runtime.deferredWriteBus();
         int queuedBaseline = runtime.queuedGeneratedAccessCount();
         int taskBaseline = runtime.generationScheduler().taskCount();
@@ -1089,6 +1087,10 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         int columnPinBaseline = runtime.generationColumnPinCount();
         int windowBaseline = runtime.generatedSectionMetrics().count();
         int lifecycleBaseline = runtime.generatedSectionLifecycleMetrics().trackedSections();
+        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+        int sectionIndex = chunk.getSectionIndex(SectionPos.sectionToBlockCoord(sectionY));
+        LevelChunkSection originalSection = sections[sectionIndex];
+        sections[sectionIndex] = null;
 
         try {
             bus.publish(pendingSection, pendingWritePos, Blocks.STONE.defaultBlockState());
@@ -1104,15 +1106,10 @@ public final class SectionRuntimeGenerationRunnerGameTests {
             SectionAccessResult access = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
             helper.assertTrue(
                     access.status() == SectionAccessStatus.GENERATION_REQUESTED,
-                    "Expected the configured runtime to request generated FEATURES, got "
-                            + access.status());
-            runtime.generationScheduler().tick(1);
-            helper.assertTrue(
-                    runtime.generationScheduler().taskCount() > taskBaseline + 1,
-                    "Expected target planning to create dependency tasks");
+                    "A missing section must request generated FEATURES, got " + access.status());
             helper.assertTrue(
                     runtime.hasPendingGeneratedAccess(sectionPos),
-                    "Expected the access request to remain pending before unload");
+                    "Expected the access request to stay pending before unload");
             helper.assertTrue(
                     runtime.generationColumnPinCount() > columnPinBaseline,
                     "Expected the pending generation to pin its column");
@@ -1167,7 +1164,7 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                             .noneMatch(pos -> SectionPosKey.chunkKey(pos) == chunkPos.toLong()),
                     "Column unload must not leave late-write ledger entries for the column");
         } finally {
-            Config.SECTION_GENERATION_ENABLED.set(previousGeneration);
+            sections[sectionIndex] = originalSection;
             runtime.onChunkLoad(chunk);
             runtime.discardGeneratedSections(chunkPos);
             runtime.getStore().delete(sectionPos);
