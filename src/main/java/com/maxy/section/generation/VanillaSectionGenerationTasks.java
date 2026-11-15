@@ -36,9 +36,17 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.NOISE);
-        if (session.hasNoiseCoverage()) {
-            NoiseSectionTargetChunkAccess target = session.prepareNoiseTargetChunk();
-            session.stageInvoker().fillFromNoise(target).join();
+        switch (session.generatorKind()) {
+            case NOISE -> {
+                if (session.hasNoiseCoverage()) {
+                    NoiseSectionTargetChunkAccess target = session.prepareNoiseTargetChunk();
+                    session.stageInvoker().fillFromNoise(target).join();
+                }
+            }
+            case FLAT -> session.fillFlatSection();
+            case DEBUG, UNSUPPORTED -> {
+                // DebugLevelSource has no noise stage; unsupported generators never reach here.
+            }
         }
         return CompletableFuture.completedFuture(session.access());
     }
@@ -47,7 +55,8 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
-        if (session.hasNoiseCoverage()) {
+        if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
+                && session.hasNoiseCoverage()) {
             session.stageInvoker().buildSurface(session.targetChunk());
         }
         return CompletableFuture.completedFuture(session.access());
@@ -57,7 +66,8 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.CARVERS);
-        if (session.hasNoiseCoverage()) {
+        if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
+                && session.hasNoiseCoverage()) {
             VanillaSectionTargetChunkAccess target = session.prepareCarverTarget();
             session.stageInvoker().applyCarvers(target);
         }
@@ -68,6 +78,10 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.FEATURES);
+        if (session.generatorKind() == VanillaSectionGeneratorKind.DEBUG) {
+            session.stageInvoker().applyBiomeDecoration(session.targetChunk());
+            return CompletableFuture.completedFuture(session.access());
+        }
         VanillaSectionFeatureRegion region = session.featureRegion();
         try {
             region.preflight();

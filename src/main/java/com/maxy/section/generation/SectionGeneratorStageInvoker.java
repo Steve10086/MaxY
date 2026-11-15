@@ -80,4 +80,15 @@ public final class SectionGeneratorStageInvoker {
                 target,
                 GenerationStep.Carving.AIR);
     }
+
+    public void applyBiomeDecoration(VanillaSectionTargetChunkAccess target) {
+        SectionGenRegion region = new SectionGenRegion(
+                this.level,
+                this.generator,
+                this.randomState,
+                target,
+                ChunkStatus.FEATURES,
+                null);
+        this.generator.applyBiomeDecoration(region, target, this.structureManager);
+    }
 }

@@ -10,14 +10,17 @@ import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 
 public final class VanillaSectionGenerationAdapter {
     private VanillaSectionGenerationAdapter() {
     }
 
     public static boolean supports(ChunkGenerator generator) {
-        return generator instanceof NoiseBasedChunkGenerator;
+        return VanillaSectionGeneratorKind.of(generator).supported();
+    }
+
+    public static VanillaSectionGeneratorKind kind(ChunkGenerator generator) {
+        return VanillaSectionGeneratorKind.of(generator);
     }
 
     public static void requireSupported(ChunkGenerator generator) {

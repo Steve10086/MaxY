@@ -11,6 +11,7 @@ import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.ColumnStore;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
@@ -22,11 +23,15 @@ import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -43,7 +48,7 @@ public final class VanillaSectionGenerationSession {
     private final ServerLevel level;
     private final ChunkAccess chunk;
     private final int sectionY;
-    private final NoiseBasedChunkGenerator generator;
+    private final ChunkGenerator generator;
     private final RandomState randomState;
     private final BiomeManager biomeManager;
     private final long seed;
@@ -89,7 +94,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             ColumnGenerationContext column,
             boolean generateStructures,
@@ -127,7 +132,7 @@ public final class VanillaSectionGenerationSession {
                 level,
                 chunk,
                 sectionY,
-                (NoiseBasedChunkGenerator) level.getChunkSource().getGenerator(),
+                level.getChunkSource().getGenerator(),
                 level.getChunkSource().randomState());
     }
 
@@ -141,7 +146,7 @@ public final class VanillaSectionGenerationSession {
                 level,
                 chunk,
                 sectionY,
-                (NoiseBasedChunkGenerator) level.getChunkSource().getGenerator(),
+                level.getChunkSource().getGenerator(),
                 level.getChunkSource().randomState(),
                 column,
                 worldGeneratesStructures(level),
@@ -154,7 +159,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState) {
         return create(level, chunk, sectionY, generator, randomState, worldGeneratesStructures(level));
     }
@@ -163,7 +168,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             boolean generateStructures) {
         return new VanillaSectionGenerationSession(
@@ -183,7 +188,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             boolean generateStructures,
             VanillaSectionStructureIndex.ColumnStructureSource structureColumnSource) {
@@ -203,7 +208,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             VanillaSectionFinalStateSource finalStateSource) {
         return create(
@@ -222,7 +227,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             VanillaSectionFinalStateSource finalStateSource,
             VanillaSectionDeferredWriteBus deferredWriteBus) {
@@ -242,7 +247,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             boolean generateStructures,
             VanillaSectionStructureIndex.ColumnStructureSource structureColumnSource,
@@ -263,7 +268,7 @@ public final class VanillaSectionGenerationSession {
             ServerLevel level,
             ChunkAccess chunk,
             int sectionY,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             boolean generateStructures,
             VanillaSectionStructureIndex.ColumnStructureSource structureColumnSource,
@@ -298,8 +303,12 @@ public final class VanillaSectionGenerationSession {
         return this.sectionPos;
     }
 
-    public NoiseBasedChunkGenerator generator() {
+    public ChunkGenerator generator() {
         return this.generator;
+    }
+
+    public VanillaSectionGeneratorKind generatorKind() {
+        return VanillaSectionGenerationAdapter.kind(this.generator);
     }
 
     public SectionGeneratorStageInvoker stageInvoker() {
@@ -517,7 +526,7 @@ public final class VanillaSectionGenerationSession {
                     this.postProcessing::add);
         }
         if (this.preparedNoiseChunk == null) {
-            NoiseGeneratorSettings settings = this.generator.generatorSettings().value();
+            NoiseGeneratorSettings settings = noiseGenerator().generatorSettings().value();
             this.preparedNoiseChunk = NoiseChunk.forChunk(
                     this.noiseTargetChunk,
                     this.randomState,
@@ -531,12 +540,23 @@ public final class VanillaSectionGenerationSession {
     }
 
     public boolean hasNoiseCoverage() {
-        NoiseGeneratorSettings settings = this.generator.generatorSettings().value();
+        if (!(this.generator instanceof NoiseBasedChunkGenerator noiseGenerator)) {
+            return false;
+        }
+        NoiseGeneratorSettings settings = noiseGenerator.generatorSettings().value();
         int targetMin = SectionPos.sectionToBlockCoord(this.sectionY);
         int targetMax = targetMin + 16;
         int noiseMin = settings.noiseSettings().minY();
         int noiseMax = noiseMin + settings.noiseSettings().height();
         return targetMax > noiseMin && targetMin < noiseMax;
+    }
+
+    private NoiseBasedChunkGenerator noiseGenerator() {
+        if (this.generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
+            return noiseGenerator;
+        }
+        throw new IllegalStateException(
+                "Generator " + this.generator.getClass().getName() + " is not noise-based");
     }
 
     public VanillaSectionTargetChunkAccess prepareCarverTarget() {
@@ -546,6 +566,54 @@ public final class VanillaSectionGenerationSession {
             target.setPreparedNoiseChunk(this.preparedNoiseChunk);
         }
         return target;
+    }
+
+    /**
+     * Fills only the target section from the flat generator's layer list.
+     *
+     * <p>{@link FlatLevelSource#fillFromNoise} indexes its layer list from the chunk's minimum
+     * build height, so calling it with a section-bounded facade would start at layer zero for every
+     * section. This writer preserves the world layer index while allocating and writing only the
+     * target section.</p>
+     */
+    public void fillFlatSection() {
+        if (!(this.generator instanceof FlatLevelSource flat)) {
+            throw new IllegalStateException(
+                    "Flat section fill requires FlatLevelSource, got "
+                            + this.generator.getClass().getName());
+        }
+        var layers = flat.settings().getLayers();
+        int worldMin = this.level.getMinBuildHeight();
+        int targetMin = SectionPos.sectionToBlockCoord(this.sectionY);
+        ChunkPos chunkPos = this.chunk.getPos();
+        VanillaSectionTargetChunkAccess target = this.targetChunk();
+        Heightmap oceanFloor = target.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);
+        Heightmap worldSurface = target.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
+        BlockPos.MutableBlockPos mutable = new BlockPos.MutableBlockPos();
+        for (int localY = 0; localY < 16; localY++) {
+            int worldY = targetMin + localY;
+            int layerIndex = worldY - worldMin;
+            if (layerIndex < 0 || layerIndex >= layers.size()) {
+                continue;
+            }
+            BlockState state = layers.get(layerIndex);
+            if (state == null) {
+                continue;
+            }
+            for (int localX = 0; localX < 16; localX++) {
+                for (int localZ = 0; localZ < 16; localZ++) {
+                    target.setBlockState(
+                            mutable.set(
+                                    chunkPos.getMinBlockX() + localX,
+                                    worldY,
+                                    chunkPos.getMinBlockZ() + localZ),
+                            state,
+                            false);
+                    oceanFloor.update(localX, worldY, localZ, state);
+                    worldSurface.update(localX, worldY, localZ, state);
+                }
+            }
+        }
     }
 
     public Holder<Biome> biomeAtQuart(int quartX, int quartY, int quartZ) {
@@ -718,7 +786,7 @@ public final class VanillaSectionGenerationSession {
 
     public NoiseChunk noiseChunk() {
         if (this.noiseChunk == null) {
-            NoiseGeneratorSettings settings = this.generator.generatorSettings().value();
+            NoiseGeneratorSettings settings = noiseGenerator().generatorSettings().value();
             this.noiseChunk = NoiseChunk.forChunk(
                     this.chunk,
                     this.randomState,

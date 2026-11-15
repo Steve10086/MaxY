@@ -10,6 +10,7 @@ import com.maxy.section.generation.VanillaSectionFinalStateSource;
 import com.maxy.section.generation.VanillaSectionGenerationAdapter;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
+import com.maxy.section.generation.VanillaSectionGeneratorKind;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline.VanillaSectionGenerationResult;
 import com.mojang.serialization.MapCodec;
 
@@ -25,7 +26,9 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
@@ -39,6 +42,7 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.status.ChunkStep;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.DebugLevelSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
@@ -258,14 +262,69 @@ public final class VanillaSectionGenerationGameTests {
 
         ChunkPos chunkPos = new ChunkPos(1604, 1600);
         ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
-        try {
-            VanillaSectionGenerationSession.create(level, column, 0);
-            helper.fail("Expected session creation to reject the GameTest level's unsupported generator");
-        } catch (VanillaSectionGenerationAdapter.UnsupportedSectionGeneratorException exception) {
-            helper.assertTrue(
-                    exception.getMessage().contains("FlatLevelSource"),
-                    "Expected the session diagnostic to name the flat generator, got " + exception.getMessage());
-        }
+        helper.assertTrue(
+                VanillaSectionGenerationAdapter.supports(level.getChunkSource().getGenerator()),
+                "The vanilla flat generator must be section-compatible");
+        VanillaSectionGenerationSession flatSession =
+                VanillaSectionGenerationSession.create(level, column, 0);
+        helper.assertTrue(
+                flatSession.generatorKind() == VanillaSectionGeneratorKind.FLAT,
+                "Expected the flat generator to be classified as FLAT");
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void flatGeneratorFillsOnlyTargetSection(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos chunkPos = new ChunkPos(1600, 1600);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionGenerationSession session =
+                VanillaSectionGenerationSession.create(level, column, level.getMinSection());
+        helper.assertTrue(
+                session.generatorKind() == VanillaSectionGeneratorKind.FLAT,
+                "Expected the GameTest level to use the vanilla flat generator");
+        VanillaSectionGenerationPipeline.VanillaSectionGenerationResult result =
+                new VanillaSectionGenerationPipeline().generate(
+                        session,
+                        SectionStatus.EMPTY,
+                        SectionStatus.NOISE);
+        helper.assertTrue(
+                result.completedStatuses().contains(SectionStatus.NOISE),
+                "Flat NOISE must complete from the layer list");
+        helper.assertFalse(
+                result.section().hasOnlyAir(),
+                "Flat NOISE must fill the target section from the world layer index; worldMin="
+                        + level.getMinBuildHeight()
+                        + " layers="
+                        + ((net.minecraft.world.level.levelgen.FlatLevelSource) level.getChunkSource().getGenerator())
+                                .settings()
+                                .getLayers()
+                                .size()
+                        + " state0="
+                        + result.section().getBlockState(0, 0, 0));
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void debugGeneratorWritesOnlyItsSectionBand(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos chunkPos = new ChunkPos(1601, 1600);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        DebugLevelSource generator = new DebugLevelSource(
+                level.registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.PLAINS));
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level,
+                column,
+                3,
+                generator,
+                level.getChunkSource().randomState());
+        helper.assertTrue(
+                session.generatorKind() == VanillaSectionGeneratorKind.DEBUG,
+                "Expected the debug generator to be classified as DEBUG");
+        session.stageInvoker().applyBiomeDecoration(session.targetChunk());
+        helper.assertTrue(
+                session.targetSection().getBlockState(0, 12, 0).is(Blocks.BARRIER),
+                "Debug FEATURES must write its fixed Y=60 barrier into the owning section");
         helper.succeed();
     }
 

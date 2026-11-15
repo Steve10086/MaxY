@@ -11,9 +11,9 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.material.FluidState;
 
@@ -29,7 +29,7 @@ import net.minecraft.world.level.material.FluidState;
  */
 public final class VanillaSectionColumnReader {
     private final ChunkAccess chunk;
-    private final NoiseBasedChunkGenerator generator;
+    private final ChunkGenerator generator;
     private final RandomState randomState;
     private final ColumnGenerationContext column;
     private final int targetSectionY;
@@ -46,7 +46,7 @@ public final class VanillaSectionColumnReader {
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             ColumnGenerationContext column,
             int targetSectionY,
@@ -63,7 +63,7 @@ public final class VanillaSectionColumnReader {
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
-            NoiseBasedChunkGenerator generator,
+            ChunkGenerator generator,
             RandomState randomState,
             ColumnGenerationContext column,
             int targetSectionY,

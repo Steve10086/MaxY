@@ -36,6 +36,7 @@ import com.maxy.section.generation.SectionGenerationRun;
 import com.maxy.section.generation.SectionGenerationScheduler;
 import com.maxy.section.generation.SectionWorldgenEntry;
 import com.maxy.section.generation.VanillaColumnGenerationContext;
+import com.maxy.section.generation.VanillaSectionGenerationAdapter;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus;
 import com.maxy.section.generation.VanillaSectionFinalStateSource;
 import com.maxy.section.generation.VanillaSectionGeneratedWindow;
@@ -179,6 +180,7 @@ public final class SectionRuntime {
     }
 
     private SectionRuntime(ServerLevel level) {
+        VanillaSectionGenerationAdapter.requireSupported(level.getChunkSource().getGenerator());
         this.level = level;
         this.lightLifecycle = new VanillaSectionLightAdapter(level);
         this.sectionMap = new SectionMap();
