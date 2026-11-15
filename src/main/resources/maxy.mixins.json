@@ -16,6 +16,7 @@
     "ChunkMapMixin",
     "ChunkSerializerMixin",
     "ChunkHolderMixin",
+    "ChunkStatusTasksMixin",
     "LightEngineAccessor",
     "LayerLightSectionStorageMixin",
     "ThreadedLevelLightEngineMixin",
