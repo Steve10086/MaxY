@@ -7,6 +7,7 @@ import com.maxy.section.SectionStatus;
 import com.maxy.section.store.ColumnStore;
 
 import net.minecraft.core.Holder;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -27,7 +28,10 @@ public final class VanillaSectionGenerationAdapter {
     }
 
     public static VanillaColumnGenerationContext columnContext(ColumnStore column) {
-        return new VanillaColumnGenerationContext(column);
+        Objects.requireNonNull(column, "column");
+        ServerLevel level = (ServerLevel) column.getChunk().getLevel();
+        ColumnMetadata metadata = ColumnMetadata.generate(level, column.getChunk().getPos());
+        return new VanillaColumnGenerationContext(column, metadata);
     }
 
     public static List<SectionStatus> columnStageStatuses() {

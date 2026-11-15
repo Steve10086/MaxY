@@ -78,6 +78,15 @@ generator.applyCarvers(
 
 `SectionGenRegion` 支持传入 `ChunkStatus` 和邻列 facade；CARVERS 只把邻列 facade 用于 biome settings，carver 的读写仍落在目标 section facade 上。
 
+### column metadata 从 generator 生成
+
+`ColumnMetadata.generate(ServerLevel, ChunkPos)` 现在通过现有 generator 产生 16×16 的：
+
+- `getBaseHeight(..., WORLD_SURFACE_WG, ...)` surface height；
+- `BiomeSource.getNoiseBiome(...)` surface biome。
+
+它不读取 live `LevelChunkSection[]`，也不依赖 `ColumnStore.capture`。`SectionRuntime.getColumnMetadata` 和 `VanillaColumnGenerationContext` 都走这个生成路径，因此 fresh/空 column 也能得到 2D 元数据。
+
 ## 3. 验证
 
 新增 GameTest `surfaceStageCallsExistingGeneratorOverride`：
@@ -112,8 +121,6 @@ CARVERS 由现有 carver/structure 测试和完整 P3 pipeline 覆盖；所有 s
 
 3. **`sectionGenerationEnabled`**：仍未删除；当前仍是全局激活开关，不是最终单一路径。
 
-4. **fresh column 元数据**：仍是从已加载 column 懒快照；A1 需要真正生成 column-stage 的 2D/structure 元数据。
-
 ## 5. 原版 API / 机制改动
 
 **无。**
@@ -124,5 +131,4 @@ CARVERS 由现有 carver/structure 测试和完整 P3 pipeline 覆盖；所有 s
 
 1. **FEATURES**：确定 generator `applyBiomeDecoration` 与 P3 deferred-write 的 ownership，避免重复放置；
 2. **worldgen 入口**：接 `ChunkStatus` / `ChunkMap` 生成阶段；
-3. **删除 `sectionGenerationEnabled`** 并固定单一路径；
-4. **fresh column 元数据**：在 column 创建时生成 structure starts/references/biomes，不再依赖 live `LevelChunk`。
+3. **删除 `sectionGenerationEnabled`** 并固定单一路径。

@@ -4,11 +4,14 @@ import java.util.Objects;
 
 import javax.annotation.Nullable;
 
-import com.maxy.section.store.ColumnStore;
-
 import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.RandomState;
 
 /**
  * Immutable column-scoped 2D metadata.
@@ -18,15 +21,13 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * storage, no structure starts/references and no live {@code LevelChunk}. 3D data (noise, carvers,
  * features, caves) stays in sparse section storage and is never copied here.</p>
  *
- * <p>The runtime creates the snapshot lazily on the first generation read for a loaded column.
- * Fresh-world column-stage generation and structure metadata are P3-A1 work; a missing snapshot
- * must not fall back to a whole-column block scan.</p>
+ * <p>The metadata is produced from the existing generator's base-height and biome source, not
+ * from a live column's section array. That keeps a fresh, not-yet-materialized column usable
+ * without a column fallback.</p>
  */
 public final class ColumnMetadata {
     public static final int COLUMN_WIDTH = 16;
     public static final int SURFACE_VALUE_COUNT = COLUMN_WIDTH * COLUMN_WIDTH;
-
-    private static final Heightmap.Types SURFACE_HEIGHT = Heightmap.Types.WORLD_SURFACE;
 
     private final long columnKey;
     private final int minSection;
@@ -54,27 +55,41 @@ public final class ColumnMetadata {
         this.surfaceBiomes = surfaceBiomes.clone();
     }
 
-    public static ColumnMetadata capture(ColumnStore column) {
-        Objects.requireNonNull(column, "column");
+    public static ColumnMetadata generate(ServerLevel level, ChunkPos columnPos) {
+        Objects.requireNonNull(level, "level");
+        Objects.requireNonNull(columnPos, "columnPos");
+        ChunkGenerator generator = level.getChunkSource().getGenerator();
+        RandomState randomState = level.getChunkSource().randomState();
         int[] heights = new int[SURFACE_VALUE_COUNT];
         @SuppressWarnings("unchecked")
         Holder<Biome>[] biomes = new Holder[SURFACE_VALUE_COUNT];
-        int minBlockX = column.getChunk().getPos().getMinBlockX();
-        int minBlockZ = column.getChunk().getPos().getMinBlockZ();
+        int minBlockX = columnPos.getMinBlockX();
+        int minBlockZ = columnPos.getMinBlockZ();
 
         for (int z = 0; z < COLUMN_WIDTH; z++) {
             for (int x = 0; x < COLUMN_WIDTH; x++) {
                 int index = index(x, z);
-                int height = column.getHeight(SURFACE_HEIGHT, x, z);
+                int blockX = minBlockX + x;
+                int blockZ = minBlockZ + z;
+                int height = generator.getBaseHeight(
+                        blockX,
+                        blockZ,
+                        Heightmap.Types.WORLD_SURFACE_WG,
+                        level,
+                        randomState);
                 heights[index] = height;
-                biomes[index] = column.getBiomeAt(minBlockX + x, height, minBlockZ + z);
+                biomes[index] = generator.getBiomeSource().getNoiseBiome(
+                        QuartPos.fromBlock(blockX),
+                        QuartPos.fromBlock(height),
+                        QuartPos.fromBlock(blockZ),
+                        randomState.sampler());
             }
         }
 
         return new ColumnMetadata(
-                column.chunkKey(),
-                column.getMinSection(),
-                column.getMaxSection(),
+                columnPos.toLong(),
+                level.getMinSection(),
+                level.getMaxSection(),
                 heights,
                 biomes);
     }

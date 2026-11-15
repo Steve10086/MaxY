@@ -330,9 +330,9 @@ public final class SectionRuntime {
         if (column == null) {
             return null;
         }
-        ColumnMetadata captured = ColumnMetadata.capture(column);
-        this.columnMetadata.put(captured);
-        return captured;
+        ColumnMetadata generated = ColumnMetadata.generate(this.level, column.getChunk().getPos());
+        this.columnMetadata.put(generated);
+        return generated;
     }
 
     @Nullable

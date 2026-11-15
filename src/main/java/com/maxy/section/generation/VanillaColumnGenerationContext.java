@@ -18,10 +18,6 @@ public final class VanillaColumnGenerationContext {
     private final ColumnMetadata metadata;
     private final ColumnGenerationContext cache;
 
-    public VanillaColumnGenerationContext(ColumnStore column) {
-        this(column, ColumnMetadata.capture(column));
-    }
-
     public VanillaColumnGenerationContext(ColumnStore column, ColumnMetadata metadata) {
         this.column = Objects.requireNonNull(column, "column");
         this.metadata = Objects.requireNonNull(metadata, "metadata");
