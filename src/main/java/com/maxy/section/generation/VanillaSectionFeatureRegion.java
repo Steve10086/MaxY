@@ -14,6 +14,8 @@ import javax.annotation.Nullable;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
@@ -79,6 +81,9 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     private final Long2ObjectOpenHashMap<RoutedSection> sectionViews = new Long2ObjectOpenHashMap<>();
     private final List<VanillaSectionDeferredWriteBus.DeferredWrite> drainedDeferredWrites =
             new ArrayList<>();
+    private final LongSet touchedBlockEntityPositions = new LongOpenHashSet();
+    private final Long2ObjectOpenHashMap<BlockEntity> originalBlockEntities =
+            new Long2ObjectOpenHashMap<>();
 
     private int targetWrites;
     private int deferredWrites;
@@ -175,58 +180,12 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         return Collections.unmodifiableMap(this.deferredBySection);
     }
 
-    /**
-     * Verifies that every final-state dependency the feature stage may need is already available.
-     *
-     * <p>All neighbour columns in the 3x3 feature radius must be final, and every target-column
-     * section outside the in-progress target section must be final. The target section itself is
-     * expected to be in progress and is never required from the final source.</p>
-     */
-    public void preflight() {
-        List<ChunkPos> missingColumns = new ArrayList<>();
-        for (int offsetX = -this.featureHorizontalRadius;
-                offsetX <= this.featureHorizontalRadius;
-                offsetX++) {
-            for (int offsetZ = -this.featureHorizontalRadius;
-                    offsetZ <= this.featureHorizontalRadius;
-                    offsetZ++) {
-                ChunkPos columnPos = new ChunkPos(
-                        this.targetPos.x + offsetX,
-                        this.targetPos.z + offsetZ);
-                if (columnPos.equals(this.targetPos)) {
-                    continue;
-                }
-                if (!this.finalStateSource.hasFinalColumn(columnPos)) {
-                    missingColumns.add(columnPos);
-                }
-            }
-        }
-
-        List<SectionPos> missingSections = new ArrayList<>();
-        int minSection = this.session.chunk().getMinSection();
-        int maxSection = this.session.chunk().getMaxSection();
-        for (int sectionY = minSection; sectionY < maxSection; sectionY++) {
-            if (sectionY == this.targetSectionY) {
-                continue;
-            }
-            SectionPos sectionPos = SectionPos.of(this.targetPos, sectionY);
-            if (!this.finalStateSource.hasFinalSection(sectionPos)) {
-                missingSections.add(sectionPos);
-            }
-        }
-
-        if (!missingColumns.isEmpty() || !missingSections.isEmpty()) {
-            throw VanillaSectionFeatureDependencyException.forDependencies(
-                    "final neighbour columns or target-column sections are unavailable",
-                    missingColumns,
-                    missingSections);
-        }
-    }
-
     public void beginPlacement() {
         if (this.placementSnapshot != null) {
             throw new IllegalStateException("Feature placement snapshot is already active");
         }
+        this.touchedBlockEntityPositions.clear();
+        this.originalBlockEntities.clear();
         this.placementSnapshot = PlacementSnapshot.capture(this);
         this.drainDeferredWrites();
     }
@@ -235,6 +194,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         this.publishDeferredWrites();
         this.placementSnapshot = null;
         this.drainedDeferredWrites.clear();
+        this.touchedBlockEntityPositions.clear();
+        this.originalBlockEntities.clear();
     }
 
     public void rollbackPlacement() {
@@ -246,6 +207,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         this.placementSnapshot = null;
         this.republishDrainedWrites();
         this.drainedDeferredWrites.clear();
+        this.touchedBlockEntityPositions.clear();
+        this.originalBlockEntities.clear();
     }
 
     private void drainDeferredWrites() {
@@ -278,10 +241,10 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     public BoundingBox targetSectionBox() {
         return new BoundingBox(
                 this.targetPos.getMinBlockX(),
-                this.targetMinY,
+                this.reader.worldMinY(),
                 this.targetPos.getMinBlockZ(),
                 this.targetPos.getMaxBlockX(),
-                this.targetMaxY - 1,
+                this.reader.worldMaxY() - 1,
                 this.targetPos.getMaxBlockZ());
     }
 
@@ -342,6 +305,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             this.targetStates.put(posKey, state);
             this.overlay.put(posKey, state);
             this.targetWrites++;
+            this.captureOriginalBlockEntity(pos, posKey);
             BlockState replaced = this.session.targetChunk().setBlockState(pos, state, false);
             this.applyBlockEntityAndPostProcessing(pos, replaced, state);
             return true;
@@ -477,6 +441,16 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
                 "neighbour column final state is unavailable");
     }
 
+    private void captureOriginalBlockEntity(BlockPos pos, long posKey) {
+        if (!this.touchedBlockEntityPositions.add(posKey)) {
+            return;
+        }
+        BlockEntity original = this.session.targetChunk().getBlockEntity(pos);
+        if (original != null) {
+            this.originalBlockEntities.put(posKey, original);
+        }
+    }
+
     private void applyBlockEntityAndPostProcessing(BlockPos pos, @Nullable BlockState replaced, BlockState state) {
         if (state.hasBlockEntity()) {
             BlockEntity blockEntity = ((EntityBlock) state.getBlock()).newBlockEntity(pos, state);
@@ -500,7 +474,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         private final Long2ObjectOpenHashMap<BlockState> targetStates;
         private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates;
         private final Long2ObjectMap<Integer> deferredBySection;
-        private final Map<BlockPos, BlockEntity> blockEntities;
+        private final LongSet touchedBlockEntityPositions;
+        private final Long2ObjectOpenHashMap<BlockEntity> originalBlockEntities;
         private final int postProcessingCount;
         private final int targetWriteCount;
         private final int deferredWriteCount;
@@ -517,7 +492,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
                 Long2ObjectOpenHashMap<BlockState> targetStateMap,
                 Long2ObjectLinkedOpenHashMap<BlockState> deferredStates,
                 Long2ObjectMap<Integer> deferredBySection,
-                Map<BlockPos, BlockEntity> blockEntities,
+                LongSet touchedBlockEntityPositions,
+                Long2ObjectOpenHashMap<BlockEntity> originalBlockEntities,
                 int postProcessingCount,
                 int targetWriteCount,
                 int deferredWriteCount,
@@ -532,7 +508,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             this.targetStates = targetStateMap;
             this.deferredStates = deferredStates;
             this.deferredBySection = deferredBySection;
-            this.blockEntities = blockEntities;
+            this.touchedBlockEntityPositions = touchedBlockEntityPositions;
+            this.originalBlockEntities = originalBlockEntities;
             this.postProcessingCount = postProcessingCount;
             this.targetWriteCount = targetWriteCount;
             this.deferredWriteCount = deferredWriteCount;
@@ -556,21 +533,14 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
                 }
             }
 
-            Map<BlockPos, BlockEntity> blockEntities = new HashMap<>();
-            for (BlockPos pos : region.session.chunk().getBlockEntitiesPos()) {
-                BlockEntity blockEntity = region.session.chunk().getBlockEntity(pos);
-                if (blockEntity != null) {
-                    blockEntities.put(pos, blockEntity);
-                }
-            }
-
             return new PlacementSnapshot(
                     states,
                     new Long2ObjectOpenHashMap<>(region.overlay),
                     new Long2ObjectOpenHashMap<>(region.targetStates),
                     new Long2ObjectLinkedOpenHashMap<>(region.deferredStates),
                     new Long2ObjectOpenHashMap<>(region.deferredBySection),
-                    blockEntities,
+                    new LongOpenHashSet(region.touchedBlockEntityPositions),
+                    new Long2ObjectOpenHashMap<>(region.originalBlockEntities),
                     region.session.postProcessingCount(),
                     region.targetWrites,
                     region.deferredWrites,
@@ -603,15 +573,13 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             region.deferredBySection.putAll(this.deferredBySection);
 
             region.session.truncatePostProcessing(this.postProcessingCount);
-            Set<BlockPos> currentBlockEntities =
-                    new HashSet<>(region.session.chunk().getBlockEntitiesPos());
-            for (BlockPos pos : currentBlockEntities) {
-                if (!this.blockEntities.containsKey(pos)) {
-                    region.session.chunk().removeBlockEntity(pos);
+            for (long posKey : this.touchedBlockEntityPositions) {
+                BlockPos pos = BlockPos.of(posKey);
+                region.session.chunk().removeBlockEntity(pos);
+                BlockEntity original = this.originalBlockEntities.get(posKey);
+                if (original != null) {
+                    region.session.chunk().setBlockEntity(original);
                 }
-            }
-            for (Map.Entry<BlockPos, BlockEntity> entry : this.blockEntities.entrySet()) {
-                region.session.chunk().setBlockEntity(entry.getValue());
             }
 
             region.targetWrites = this.targetWriteCount;

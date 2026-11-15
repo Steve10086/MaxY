@@ -83,10 +83,25 @@ public final class VanillaSectionGenerationTasks {
             return CompletableFuture.completedFuture(session.access());
         }
         VanillaSectionFeatureRegion region = session.featureRegion();
-        try {
-            region.preflight();
-        } catch (VanillaSectionFeatureDependencyException exception) {
-            session.deferFeatures(exception);
+        ColumnFeaturePlanState plan = session.column().featurePlan();
+        if (plan.isComplete()) {
+            try {
+                region.beginPlacement();
+                region.commitPlacement();
+            } catch (RuntimeException | Error exception) {
+                region.rollbackPlacement();
+                throw exception;
+            }
+            return CompletableFuture.completedFuture(session.access());
+        }
+
+        if (!plan.tryStart()) {
+            session.deferFeatures(VanillaSectionFeatureDependencyException.forDependencies(
+                    "another section is building the column feature plan",
+                    java.util.List.of(),
+                    java.util.List.of(net.minecraft.core.SectionPos.of(
+                            session.chunk().getPos(),
+                            session.sectionY()))));
             return CompletableFuture.completedFuture(session.access());
         }
 
@@ -104,11 +119,14 @@ public final class VanillaSectionGenerationTasks {
                     decoration.structureIntersections(),
                     decoration.structurePlacements());
             region.commitPlacement();
+            plan.complete();
         } catch (VanillaSectionFeatureDependencyException exception) {
             region.rollbackPlacement();
+            plan.release();
             session.deferFeatures(exception);
         } catch (RuntimeException | Error exception) {
             region.rollbackPlacement();
+            plan.release();
             throw exception;
         }
         return CompletableFuture.completedFuture(session.access());

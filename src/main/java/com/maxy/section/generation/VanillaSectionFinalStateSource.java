@@ -80,14 +80,7 @@ public interface VanillaSectionFinalStateSource {
         @Override
         public boolean hasFinalSection(SectionPos sectionPos) {
             SectionRuntime runtime = SectionRuntime.get(this.level);
-            if (runtime != null && runtime.hasGeneratedSection(sectionPos, MINIMUM_FINAL_STATUS)) {
-                return true;
-            }
-
-            LevelChunk chunk = this.loadedColumn(sectionPos.x(), sectionPos.z());
-            return chunk != null
-                    && sectionPos.y() >= chunk.getMinSection()
-                    && sectionPos.y() < chunk.getMaxSection();
+            return runtime != null && runtime.hasGeneratedSection(sectionPos, MINIMUM_FINAL_STATUS);
         }
 
         @Nullable

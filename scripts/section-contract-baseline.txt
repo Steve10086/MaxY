@@ -5,7 +5,6 @@
 src/main/java/com/maxy/mixin/ServerLevelMixin.java|sections-array|3
 src/main/java/com/maxy/network/SectionNetwork.java|sections-count|1
 src/main/java/com/maxy/section/ColumnFacade.java|sections-count|1
-src/main/java/com/maxy/section/generation/VanillaSectionFeatureRegion.java|min-max-loop|1
 src/main/java/com/maxy/section/generation/VanillaSectionFeatureRegion.java|sections-count|1
 src/main/java/com/maxy/section/generation/VanillaSectionTargetChunkAccess.java|sections-count|1
 src/main/java/com/maxy/section/SectionRuntime.java|all-block-entities|1

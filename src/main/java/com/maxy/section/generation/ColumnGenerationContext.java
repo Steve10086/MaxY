@@ -8,6 +8,7 @@ public final class ColumnGenerationContext {
     private final long columnKey;
     private final Map<Long, Object> twoDimensionalData = new HashMap<>();
     private final Map<Long, Object> secondaryData = new HashMap<>();
+    private final ColumnFeaturePlanState featurePlan = new ColumnFeaturePlanState();
 
     public ColumnGenerationContext(long columnKey) {
         this.columnKey = columnKey;
@@ -15,6 +16,10 @@ public final class ColumnGenerationContext {
 
     public long columnKey() {
         return this.columnKey;
+    }
+
+    public ColumnFeaturePlanState featurePlan() {
+        return this.featurePlan;
     }
 
     public <T> T computeIfAbsent(long key, Supplier<T> supplier) {

@@ -365,7 +365,7 @@ public final class VanillaSectionFeatureGenerationGameTests {
         int sectionY = 8;
         VanillaSectionGenerationSession session =
                 VanillaSectionGenerationSession.create(level, column, sectionY, generator, randomState);
-        VanillaSectionFeatureRegion region = session.featureRegion();
+        VanillaSectionFeatureRegion region = new VanillaSectionFeatureRegion(session, 1, 1);
 
         int minX = chunkPos.getMinBlockX();
         int minZ = chunkPos.getMinBlockZ();

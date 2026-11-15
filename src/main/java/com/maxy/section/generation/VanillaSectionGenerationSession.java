@@ -643,9 +643,12 @@ public final class VanillaSectionGenerationSession {
 
     public VanillaSectionFeatureRegion featureRegion() {
         if (this.featureRegion == null) {
+            int minSection = this.chunk.getMinSection();
+            int maxSection = this.chunk.getMaxSection() - 1;
+            int verticalRadius = Math.max(this.sectionY - minSection, maxSection - this.sectionY);
             this.featureRegion = new VanillaSectionFeatureRegion(
                     this,
-                    VanillaSectionFeatureRegion.FEATURE_VERTICAL_WRITE_RADIUS,
+                    Math.max(0, verticalRadius),
                     VanillaSectionFeatureRegion.FEATURE_HORIZONTAL_WRITE_RADIUS,
                     this.finalStateSource,
                     this.deferredWriteBus);
