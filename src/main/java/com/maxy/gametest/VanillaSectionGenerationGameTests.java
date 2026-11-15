@@ -25,6 +25,7 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -274,6 +275,29 @@ public final class VanillaSectionGenerationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 100)
+    public static void featureOverrideSubclassesAreRejectedUntilP3B(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkGenerator generator = featureOverrideGenerator(level);
+        helper.assertFalse(
+                VanillaSectionGenerationAdapter.supports(generator),
+                "A generator that overrides applyBiomeDecoration must not use the P3 feature clone");
+        try {
+            VanillaSectionGenerationAdapter.requireSupported(generator);
+            helper.fail("Expected the feature-override generator to be rejected");
+        } catch (VanillaSectionGenerationAdapter.UnsupportedSectionGeneratorException exception) {
+            helper.assertTrue(
+                    exception.getMessage().contains(FeatureOverrideGenerator.class.getName()),
+                    "Expected the diagnostic to name the feature-override generator, got "
+                            + exception.getMessage());
+            helper.assertTrue(
+                    exception.getMessage().contains("applyBiomeDecoration"),
+                    "Expected the diagnostic to name the feature ownership boundary, got "
+                            + exception.getMessage());
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
     public static void flatGeneratorFillsOnlyTargetSection(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         ChunkPos chunkPos = new ChunkPos(1600, 1600);
@@ -476,6 +500,17 @@ public final class VanillaSectionGenerationGameTests {
         return new CountingGenerator(MultiNoiseBiomeSource.createFromPreset(preset), settings);
     }
 
+    private static FeatureOverrideGenerator featureOverrideGenerator(ServerLevel level) {
+        var registries = level.registryAccess();
+        Holder<NoiseGeneratorSettings> settings = registries
+                .lookupOrThrow(Registries.NOISE_SETTINGS)
+                .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        Holder<MultiNoiseBiomeSourceParameterList> preset = registries
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        return new FeatureOverrideGenerator(MultiNoiseBiomeSource.createFromPreset(preset), settings);
+    }
+
     private static final class CountingGenerator extends NoiseBasedChunkGenerator {
         private int surfaceCalls;
 
@@ -493,6 +528,22 @@ public final class VanillaSectionGenerationGameTests {
                 ChunkAccess chunk) {
             this.surfaceCalls++;
             super.buildSurface(level, structureManager, random, chunk);
+        }
+    }
+
+    private static final class FeatureOverrideGenerator extends NoiseBasedChunkGenerator {
+        private FeatureOverrideGenerator(
+                BiomeSource biomeSource,
+                Holder<NoiseGeneratorSettings> settings) {
+            super(biomeSource, settings);
+        }
+
+        @Override
+        public void applyBiomeDecoration(
+                WorldGenLevel level,
+                ChunkAccess chunk,
+                StructureManager structureManager) {
+            super.applyBiomeDecoration(level, chunk, structureManager);
         }
     }
 

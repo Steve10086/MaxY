@@ -1,12 +1,12 @@
 # P3-A1 Generator Support Boundary
 
-Status: generator-family slice complete for the three vanilla generator families. Custom generators are fail-closed until P3-B defines an explicit capability contract.
+Status: A1 is complete for the three vanilla generator families. Custom generators, and subclasses that override feature placement, are fail-closed until P3-B defines the explicit feature-ownership/capability adapter.
 
 ## Policy
 
 | Generator | Class | P3 handling |
 |---|---|---|
-| Noise-based | `NoiseBasedChunkGenerator` and subclasses | Existing section-bounded NOISE/SURFACE/CARVERS/FEATURES path |
+| Noise-based | `NoiseBasedChunkGenerator`, and subclasses that do not override `applyBiomeDecoration` | Existing section-bounded NOISE/SURFACE/CARVERS/FEATURES path |
 | Flat | exact `FlatLevelSource` | Section-local layer writer; SURFACE/CARVERS are no-ops |
 | Debug | exact `DebugLevelSource` | Fixed-Y FEATURES writer through `applyBiomeDecoration` |
 | Custom | any other `ChunkGenerator`, including subclasses of flat/debug | Rejected when the runtime is created |
@@ -35,6 +35,12 @@ The exact-class restriction for flat/debug is deliberate: their vanilla `fillFro
 
 `VanillaSectionGenerationSession` and `VanillaSectionColumnReader` now hold `ChunkGenerator` rather than `NoiseBasedChunkGenerator`. Noise-only operations cast through a checked `noiseGenerator()` helper. Existing `NoiseBasedChunkGenerator` overloads remain source-compatible for tests and callers.
 
+### FEATURES ownership boundary
+
+The exact vanilla noise/flat generators do not override `applyBiomeDecoration`; P3's section-owned feature placement is the compatible implementation for them. A generator subclass that overrides `applyBiomeDecoration` carries a different, column-level feature contract. Running the P3 clone for it would silently ignore that override, and running both would double-place features. Such subclasses are therefore rejected by `VanillaSectionGenerationAdapter.requireSupported` until the P3-B feature-ownership adapter can convert a generator-owned column plan into section-owned writes.
+
+This is an explicit fail-closed boundary, not a fallback: the unsupported generator never receives a MaxY runtime and never falls back to vanilla column generation.
+
 ## Test fixture boundary
 
 `SectionWorldgenEntry.isManaged` returns false for a `GameTestServer` level. The GameTest flat level is a fixture whose templates and manually placed blocks must not be overwritten by P3 section generation. P3 generation in GameTest is exercised through explicit `VanillaSectionGenerationSession` instances instead. This is a test-only exemption, not a production fallback; real supported dimensions are managed.
@@ -44,12 +50,13 @@ The exact-class restriction for flat/debug is deliberate: their vanilla `fillFro
 - `flatGeneratorFillsOnlyTargetSection`: uses the GameTest flat generator on a synthetic column and asserts NOISE fills the bottom section from the world layer index.
 - `debugGeneratorWritesOnlyItsSectionBand`: constructs `DebugLevelSource`, runs the debug FEATURES adapter on section Y=3, and asserts the `y=60` barrier appears in that section.
 - `unsupportedGeneratorsAreRejectedWithoutFallback`: keeps the custom-generator rejection check and now also asserts the vanilla flat generator is classified as supported.
+- `featureOverrideSubclassesAreRejectedUntilP3B`: a noise generator subclass overriding `applyBiomeDecoration` is rejected with a diagnostic naming both the generator and the feature-ownership boundary.
 
 ## Verification
 
 - `gradlew check`: BUILD SUCCESSFUL.
 - `checkSectionContract`: `new=0 stale=0 tracked=12`.
-- `gradlew runGameTestServer`: **134/134 required tests passed**.
+- `gradlew runGameTestServer`: **135/135 required tests passed**.
 - No `docs/design.md`, README, serializer, packet, registry, or block/item changes.
 
 ## Vanilla behavior touched
@@ -58,10 +65,15 @@ The exact-class restriction for flat/debug is deliberate: their vanilla `fillFro
 2. Flat NOISE is reproduced by a section-local layer writer rather than calling `FlatLevelSource.fillFromNoise` with a full column.
 3. Flat/debug generator objects, codecs, registration, and class identity are unchanged.
 4. Debug FEATURES is invoked through the existing `ChunkGenerator.applyBiomeDecoration` method.
-5. The generator class itself is never replaced.
+5. A generator subclass overriding `applyBiomeDecoration` is rejected at runtime creation; it does not silently use P3's feature clone and does not fall back to vanilla column generation.
+6. The generator class itself is never replaced.
 
-## Remaining P3-A1 work
+## A1 closure and residual dependencies
 
-- Noise FEATURES ownership and generator feature-plan integration are still P3 placement/deferred-write based.
-- Custom generator capability contract is P3-B; until then custom generators fail closed.
-- Real `maxy_tall` validation is still pending the ensemble/in-game test.
+A1 is closed for the supported vanilla generator families: worldgen entry, NOISE, SURFACE, CARVERS, column metadata, config single-path removal, flat/debug adapters, custom-generator fail-closed, and feature-ownership fail-closed are implemented and gated.
+
+Residual items are dependencies on later tasks or acceptance work, not A1 implementation gaps:
+
+- **P3-B**: generator subclasses that override `applyBiomeDecoration` need the column-feature-plan-to-section-apply adapter and an explicit capability contract.
+- **Real-dimension acceptance**: the managed `maxy_tall` worldgen path still needs the ensemble/in-game test; GameTest's flat level is a deliberately non-managed fixture.
+- **Noise FEATURES**: exact vanilla noise/flat use P3's section-owned placement; this is the supported A1 behavior. A generator-owned feature override is the P3-B item above.

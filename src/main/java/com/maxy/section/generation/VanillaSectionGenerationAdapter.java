@@ -1,5 +1,6 @@
 package com.maxy.section.generation;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Objects;
 
@@ -8,7 +9,10 @@ import com.maxy.section.store.ColumnStore;
 
 import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 
 public final class VanillaSectionGenerationAdapter {
@@ -16,7 +20,12 @@ public final class VanillaSectionGenerationAdapter {
     }
 
     public static boolean supports(ChunkGenerator generator) {
-        return VanillaSectionGeneratorKind.of(generator).supported();
+        VanillaSectionGeneratorKind kind = VanillaSectionGeneratorKind.of(generator);
+        if (!kind.supported()) {
+            return false;
+        }
+        return kind != VanillaSectionGeneratorKind.NOISE
+                || !overridesBiomeDecoration(generator);
     }
 
     public static VanillaSectionGeneratorKind kind(ChunkGenerator generator) {
@@ -26,7 +35,29 @@ public final class VanillaSectionGenerationAdapter {
     public static void requireSupported(ChunkGenerator generator) {
         Objects.requireNonNull(generator, "generator");
         if (!supports(generator)) {
-            throw new UnsupportedSectionGeneratorException(generator.getClass().getName());
+            String reason = overridesBiomeDecoration(generator)
+                    ? " (applyBiomeDecoration override requires the P3-B feature-ownership adapter)"
+                    : "";
+            throw new UnsupportedSectionGeneratorException(generator.getClass().getName() + reason);
+        }
+    }
+
+    /**
+     * P3's section-owned feature path is the vanilla feature algorithm for the supported vanilla
+     * generators. A subclass that overrides {@code applyBiomeDecoration} carries a different
+     * feature-placement contract and must not be silently driven by the P3 clone. It is rejected
+     * until the P3-B feature-ownership adapter exists.
+     */
+    private static boolean overridesBiomeDecoration(ChunkGenerator generator) {
+        try {
+            Method method = generator.getClass().getMethod(
+                    "applyBiomeDecoration",
+                    WorldGenLevel.class,
+                    ChunkAccess.class,
+                    StructureManager.class);
+            return method.getDeclaringClass() != ChunkGenerator.class;
+        } catch (NoSuchMethodException exception) {
+            return true;
         }
     }
 
