@@ -5,6 +5,7 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
@@ -17,6 +18,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
@@ -57,7 +59,9 @@ public final class SectionNetworkQueueGameTests {
         BlockPos block = blockPos(chunkPos, sectionY, 8);
         UUID view = UUID.randomUUID();
 
-        try {
+        AtomicReference<SectionNetworkProbe.Capture> captureRef = new AtomicReference<>();
+        GameTestSequence sequence = helper.startSequence();
+        sequence.thenExecute(() -> {
             level.setBlock(block, Blocks.STONE.defaultBlockState(), 3);
             runtime.updateView(view, sectionPos, 0);
             runtime.tick();
@@ -70,35 +74,39 @@ public final class SectionNetworkQueueGameTests {
             SectionNetworkProbe.enabled = true;
             runtime.materializeSection(sectionPos);
             helper.assertTrue(runtime.isSectionLoaded(sectionPos), "Expected the section to materialize again");
-
-            SectionNetworkProbe.Capture capture = null;
-            for (int attempt = 0; attempt < 80 && capture == null; attempt++) {
-                runtime.tick();
-                capture = SectionNetworkProbe.captures().stream()
-                        .filter(entry -> entry.chunkKey() == chunkPos.toLong())
-                        .findFirst()
-                        .orElse(null);
-            }
+        });
+        sequence.thenWaitUntil(() -> {
+            SectionNetworkProbe.Capture capture = SectionNetworkProbe.captures().stream()
+                    .filter(entry -> entry.chunkKey() == chunkPos.toLong())
+                    .findFirst()
+                    .orElse(null);
+            captureRef.set(capture);
             helper.assertTrue(
                     capture != null,
-                    "Expected a network update for the test chunk; pendingNetwork="
+                    "Waiting for a network update for the test chunk; pendingNetwork="
                             + runtime.pendingSectionNetworkCount()
                             + " pendingSection=" + runtime.hasPendingSectionNetwork(sectionPos)
                             + " pendingSkyLight=" + pendingSkyLightChunks(runtime).contains(chunkPos.toLong()));
-
-            helper.assertTrue(
-                    capture.changedSections().contains(sectionPos),
-                    "Full-chunk update dropped the materialized section; changed="
-                            + capture.changedSections() + " expected=" + sectionPos);
-        } finally {
-            SectionNetworkProbe.enabled = false;
-            runtime.removeView(view);
-            runtime.tick();
-            level.setBlock(block, Blocks.AIR.defaultBlockState(), 3);
-            releaseTestChunk(level, chunkPos);
-        }
-
-        helper.succeed();
+        });
+        sequence.thenExecute(() -> {
+            try {
+                SectionNetworkProbe.Capture capture = captureRef.get();
+                helper.assertTrue(
+                        capture != null,
+                        "Expected a network update for the test chunk");
+                helper.assertTrue(
+                        capture.changedSections().contains(sectionPos),
+                        "Full-chunk update dropped the materialized section; changed="
+                                + capture.changedSections() + " expected=" + sectionPos);
+            } finally {
+                SectionNetworkProbe.enabled = false;
+                runtime.removeView(view);
+                runtime.tick();
+                level.setBlock(block, Blocks.AIR.defaultBlockState(), 3);
+                releaseTestChunk(level, chunkPos);
+            }
+            helper.succeed();
+        });
     }
 
     @GameTest(template = "empty", timeoutTicks = 400, batch = "networkQueue")

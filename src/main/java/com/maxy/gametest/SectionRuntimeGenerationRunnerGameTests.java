@@ -701,6 +701,11 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                     runtime.isGeneratedSectionFull(sectionPos),
                     "Waiting for generated FEATURES lifecycle FULL, stage="
                             + runtime.generatedSectionStage(sectionPos));
+            helper.assertTrue(
+                    SectionNetworkProbe.captures().stream()
+                            .anyMatch(capture -> capture.chunkKey() == chunkPos.toLong()),
+                    "Waiting for generated FEATURES network exposure after lifecycle FULL, pending="
+                            + runtime.hasPendingSectionNetwork(sectionPos));
         });
         sequence.thenExecute(() -> {
             try {

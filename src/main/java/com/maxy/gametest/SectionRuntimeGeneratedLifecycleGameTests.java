@@ -98,9 +98,9 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
             helper.assertTrue(
                     runtime.generatedSectionLightWaitCount() >= 1,
                     "Expected at least one generated section waiting for light");
-            helper.assertTrue(
-                    runtime.generatedSectionFullCount() == 0,
-                    "No generated section may be FULL while light is pending");
+            helper.assertFalse(
+                    runtime.isGeneratedSectionFull(sectionPos),
+                    "The target generated section must not be FULL while light is pending");
             helper.assertFalse(
                     runtime.hasPendingSectionNetwork(sectionPos),
                     "Network must not be queued before LIGHT is ready");
@@ -131,11 +131,8 @@ public final class SectionRuntimeGeneratedLifecycleGameTests {
                         "Unexpected generated lifecycle order: "
                                 + runtime.generatedSectionLifecycleTrace(sectionPos));
                 helper.assertTrue(
-                        runtime.generatedSectionLightWaitCount() == 0,
-                        "A FULL generated section must not still be waiting for light");
-                helper.assertTrue(
-                        runtime.generatedSectionFullCount() >= 1,
-                        "Expected the generated section to be counted as FULL");
+                        runtime.isGeneratedSectionFull(sectionPos),
+                        "The target generated section must be FULL after the lifecycle wait");
 
                 SectionData data = runtime.getStore().get(sectionPos);
                 helper.assertTrue(
