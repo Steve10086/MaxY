@@ -15,7 +15,6 @@ import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.carver.CarvingContext;
 import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
@@ -67,18 +66,7 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
-        VanillaSectionTargetChunkAccess target = session.targetChunk();
-        WorldGenerationContext worldContext =
-                new WorldGenerationContext(session.generator(), session.chunk());
-        session.randomState().surfaceSystem().buildSurface(
-                session.randomState(),
-                session.biomeManager(),
-                session.biomes(),
-                session.generator().generatorSettings().value().useLegacyRandomSource(),
-                worldContext,
-                target,
-                session.noiseChunk(),
-                session.generator().generatorSettings().value().surfaceRule());
+        session.stageInvoker().buildSurface(session.targetChunk());
         return CompletableFuture.completedFuture(session.access());
     }
 

@@ -64,6 +64,7 @@ public final class VanillaSectionGenerationSession {
     private VanillaSectionTargetChunkAccess targetChunk;
     private VanillaSectionStructureIndex structureIndex;
     private VanillaSectionFeatureRegion featureRegion;
+    private SectionGeneratorStageInvoker stageInvoker;
     private NoiseChunk noiseChunk;
     private SectionStatus status = SectionStatus.EMPTY;
     private SectionStatus stageStartStatus = SectionStatus.EMPTY;
@@ -297,6 +298,17 @@ public final class VanillaSectionGenerationSession {
 
     public NoiseBasedChunkGenerator generator() {
         return this.generator;
+    }
+
+    public SectionGeneratorStageInvoker stageInvoker() {
+        if (this.stageInvoker == null) {
+            this.stageInvoker = new SectionGeneratorStageInvoker(
+                    this.level,
+                    this.generator,
+                    this.randomState,
+                    this.structureManager);
+        }
+        return this.stageInvoker;
     }
 
     public RandomState randomState() {

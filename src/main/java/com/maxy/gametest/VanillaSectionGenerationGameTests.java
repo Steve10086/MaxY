@@ -216,6 +216,28 @@ public final class VanillaSectionGenerationGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void surfaceStageCallsExistingGeneratorOverride(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        CountingGenerator generator = countingGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1605, 1600);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        int sectionY = terrainSection(generator, randomState, column);
+
+        VanillaSectionGenerationResult result =
+                generateWithFinalState(level, column, sectionY, generator, randomState);
+
+        helper.assertTrue(
+                generator.surfaceCalls == 1,
+                "SURFACE must call the existing generator override once, got "
+                        + generator.surfaceCalls);
+        helper.assertTrue(
+                result.status() == SectionStatus.FEATURES,
+                "Expected FEATURES after the generator-backed surface stage, got " + result.status());
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 100)
     public static void unsupportedGeneratorsAreRejectedWithoutFallback(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
@@ -382,6 +404,37 @@ public final class VanillaSectionGenerationGameTests {
                 .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
                 .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
         return new NoiseBasedChunkGenerator(MultiNoiseBiomeSource.createFromPreset(preset), settings);
+    }
+
+    private static CountingGenerator countingGenerator(ServerLevel level) {
+        var registries = level.registryAccess();
+        Holder<NoiseGeneratorSettings> settings = registries
+                .lookupOrThrow(Registries.NOISE_SETTINGS)
+                .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        Holder<MultiNoiseBiomeSourceParameterList> preset = registries
+                .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        return new CountingGenerator(MultiNoiseBiomeSource.createFromPreset(preset), settings);
+    }
+
+    private static final class CountingGenerator extends NoiseBasedChunkGenerator {
+        private int surfaceCalls;
+
+        private CountingGenerator(
+                BiomeSource biomeSource,
+                Holder<NoiseGeneratorSettings> settings) {
+            super(biomeSource, settings);
+        }
+
+        @Override
+        public void buildSurface(
+                WorldGenRegion level,
+                StructureManager structureManager,
+                RandomState random,
+                ChunkAccess chunk) {
+            this.surfaceCalls++;
+            super.buildSurface(level, structureManager, random, chunk);
+        }
     }
 
     private static RandomState randomState(ServerLevel level, NoiseBasedChunkGenerator generator) {
