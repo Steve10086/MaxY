@@ -324,18 +324,20 @@ public final class SectionRuntime {
     }
 
     @Nullable
+    public ColumnMetadata peekColumnMetadata(long chunkKey) {
+        return this.columnMetadata.get(chunkKey);
+    }
+
+    @Nullable
     public ColumnMetadata getColumnMetadata(long chunkKey) {
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
         if (existing != null) {
             return existing;
         }
-        ColumnStore column = this.columns.get(chunkKey);
-        if (column == null) {
-            return null;
-        }
-        ColumnMetadata generated = ColumnMetadata.generate(this.level, column.getChunk().getPos());
-        this.columnMetadata.put(generated);
-        return generated;
+        ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
+        return this.columnMetadata.computeIfAbsent(
+                chunkKey,
+                () -> ColumnMetadata.generate(this.level, columnPos));
     }
 
     @Nullable
@@ -344,13 +346,14 @@ public final class SectionRuntime {
         if (existing != null) {
             return existing;
         }
-        ColumnStore column = this.columns.get(chunkKey);
-        if (column == null) {
+        ColumnMetadata metadata = this.getColumnMetadata(chunkKey);
+        if (metadata == null) {
             return null;
         }
-        ColumnMetadata metadata = this.getColumnMetadata(chunkKey);
-        VanillaColumnGenerationContext created =
-                new VanillaColumnGenerationContext(column, metadata);
+        ColumnStore column = this.columns.get(chunkKey);
+        VanillaColumnGenerationContext created = column == null
+                ? new VanillaColumnGenerationContext(chunkKey, metadata)
+                : new VanillaColumnGenerationContext(column, metadata);
         this.generationColumns.put(chunkKey, created);
         return created;
     }

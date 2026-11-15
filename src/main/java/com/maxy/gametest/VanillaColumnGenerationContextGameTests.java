@@ -93,6 +93,39 @@ public final class VanillaColumnGenerationContextGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 100)
+    public static void columnMetadataDoesNotRequireLoadedColumn(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            helper.fail("SectionRuntime is not registered for the game test level");
+            return;
+        }
+
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = new ChunkPos(
+                SectionPos.blockToSectionCoord(origin.getX()) + 4900,
+                SectionPos.blockToSectionCoord(origin.getZ()) + 4900);
+        helper.assertTrue(
+                runtime.getColumnStore(chunkPos.toLong()) == null,
+                "Expected the metadata fixture column to be unloaded");
+
+        ColumnMetadata metadata = runtime.getColumnMetadata(chunkPos.toLong());
+        helper.assertTrue(metadata != null, "Fresh column metadata must not require a loaded column");
+        helper.assertTrue(metadata.columnKey() == chunkPos.toLong(), "Expected fresh metadata key");
+        helper.assertTrue(metadata.surfaceValueCount() == 512, "Expected only 2D metadata values");
+        helper.assertTrue(
+                runtime.getColumnStore(chunkPos.toLong()) == null,
+                "Metadata generation must not load the column");
+        VanillaColumnGenerationContext context = runtime.getGenerationColumn(chunkPos.toLong());
+        helper.assertTrue(context != null, "Expected a generation context without a loaded column");
+        helper.assertTrue(context.column() == null, "Fresh context must not invent a live column");
+        helper.assertTrue(
+                context.surfaceHeight(0, 0) == metadata.surfaceHeight(0, 0),
+                "Fresh context must read the generated metadata");
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 100)
     public static void vanillaNoiseSamplerUsesOnlyTargetSectionWindow(GameTestHelper helper) {
         BlockState stone = Blocks.STONE.defaultBlockState();
         BlockState[] column = new BlockState[16];

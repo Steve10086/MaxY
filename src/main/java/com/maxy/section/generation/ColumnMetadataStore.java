@@ -1,6 +1,7 @@
 package com.maxy.section.generation;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
@@ -21,6 +22,21 @@ public final class ColumnMetadataStore {
     @Nullable
     public ColumnMetadata get(long columnKey) {
         return this.byColumn.get(columnKey);
+    }
+
+    public ColumnMetadata computeIfAbsent(long columnKey, Supplier<ColumnMetadata> supplier) {
+        ColumnMetadata existing = this.byColumn.get(columnKey);
+        if (existing != null) {
+            return existing;
+        }
+
+        ColumnMetadata generated = Objects.requireNonNull(supplier.get(), "generated metadata");
+        if (generated.columnKey() != columnKey) {
+            throw new IllegalArgumentException(
+                    "Column metadata key " + generated.columnKey() + " does not match " + columnKey);
+        }
+        this.byColumn.put(columnKey, generated);
+        return generated;
     }
 
     @Nullable

@@ -207,8 +207,9 @@ public final class VanillaSectionFeatureDecoration {
             for (int offsetZ = -1; offsetZ <= 1; offsetZ++) {
                 ChunkPos columnPos = new ChunkPos(targetChunk.x + offsetX, targetChunk.z + offsetZ);
                 ColumnMetadata metadata = runtime == null
+                                || runtime.getColumnStore(columnPos.toLong()) == null
                         ? null
-                        : runtime.getColumnMetadata(columnPos.toLong());
+                        : runtime.peekColumnMetadata(columnPos.toLong());
                 if (metadata == null) {
                     metadata = ColumnMetadata.generate(
                             this.session.level(),

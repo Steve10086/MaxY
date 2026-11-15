@@ -2,6 +2,8 @@ package com.maxy.section.generation;
 
 import java.util.Objects;
 
+import javax.annotation.Nullable;
+
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.store.ColumnStore;
 
@@ -14,9 +16,24 @@ import net.minecraft.world.level.biome.Biome;
  * only memoizes the values already present in that snapshot.
  */
 public final class VanillaColumnGenerationContext {
+    @Nullable
     private final ColumnStore column;
     private final ColumnMetadata metadata;
     private final ColumnGenerationContext cache;
+
+    /**
+     * Creates a generation context for a column that may not have a loaded {@link ColumnStore}.
+     * The metadata is the authority; the live column is only an optional compatibility handle.
+     */
+    public VanillaColumnGenerationContext(long columnKey, ColumnMetadata metadata) {
+        this.column = null;
+        this.metadata = Objects.requireNonNull(metadata, "metadata");
+        if (metadata.columnKey() != columnKey) {
+            throw new IllegalArgumentException(
+                    "Column metadata key " + metadata.columnKey() + " does not match " + columnKey);
+        }
+        this.cache = new ColumnGenerationContext(columnKey);
+    }
 
     public VanillaColumnGenerationContext(ColumnStore column, ColumnMetadata metadata) {
         this.column = Objects.requireNonNull(column, "column");
@@ -29,6 +46,7 @@ public final class VanillaColumnGenerationContext {
         this.cache = new ColumnGenerationContext(column.chunkKey());
     }
 
+    @Nullable
     public ColumnStore column() {
         return this.column;
     }
