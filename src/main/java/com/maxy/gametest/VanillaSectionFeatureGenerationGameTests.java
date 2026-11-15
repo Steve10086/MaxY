@@ -116,13 +116,13 @@ public final class VanillaSectionFeatureGenerationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
-    public static void featureBiomesIncludeFullColumnOfThreeByThreeNeighbourhood(GameTestHelper helper) {
+    public static void featureBiomesIncludeSurfaceAndTargetSectionOfThreeByThreeNeighbourhood(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         var biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
         Holder<Biome> lowBiome = biomeRegistry.getHolderOrThrow(Biomes.THE_VOID);
         Holder<Biome> highBiome = biomeRegistry.getHolderOrThrow(Biomes.PLAINS);
         ChunkPos chunkPos = new ChunkPos(1630, 1600);
-        int targetSectionY = 0;
+        int targetSectionY = 16;
         int highMinQuartX = QuartPos.fromBlock(new ChunkPos(chunkPos.x + 1, chunkPos.z).getMinBlockX());
         int highMaxQuartX = highMinQuartX + 4;
         int highMinQuartY = 64;
@@ -144,11 +144,11 @@ public final class VanillaSectionFeatureGenerationGameTests {
         helper.assertTrue(
                 biomes.contains(highBiome),
                 "Expected a biome present only above the target Y band in the north-east neighbour chunk");
-        int expectedSamples = 3 * 3 * 4 * 4 * (column.getMaxSection() - column.getMinSection()) * 4;
+        int expectedSamples = 3 * 3 * 16 * 16 * 2;
         helper.assertTrue(
                 source.sampleCount() == expectedSamples,
-                "Expected full-column 3x3 sampling of " + expectedSamples + " quarts, got "
-                        + source.sampleCount());
+                "Expected surface plus target-section 3x3 sampling of " + expectedSamples
+                        + " biome samples, got " + source.sampleCount());
 
         int samplesAfterFirstScan = source.sampleCount();
         Set<Holder<Biome>> cached = decoration.decorationBiomes();

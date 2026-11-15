@@ -1,6 +1,6 @@
 # P3-A2 Progress Report
 
-Status: A2 feature-scope slice implemented. The remaining A2 work is the full-height biome sampling path and real managed-dimension acceptance.
+Status: A2 code scope implemented. The only remaining acceptance is the real managed `maxy_tall` in-game ensemble test, which is outside the automated GameTest fixture.
 
 ## What changed
 
@@ -35,9 +35,18 @@ The shared `ColumnGenerationContext` from `SectionRuntime` is the plan carrier, 
 
 `PlacementSnapshot` no longer calls `getBlockEntitiesPos()` over the whole column. The region records the original block entity only at positions it actually writes to, and rollback restores/removes exactly those captured positions. The 16³ target-state snapshot is unchanged.
 
+### Section-scoped biome sampling
+
+`VanillaFeatureBiomeSampling` was removed. `VanillaSectionFeatureDecoration` now builds the decoration biome set from:
+
+- the 16×16 surface biomes of the 3×3 column neighbourhood, read from `ColumnMetadata` (generated from the session's generator when the runtime cache has no entry);
+- one 16×16 biome sample at the target section's Y in the same 3×3 neighbourhood.
+
+This removes the full configured-height biome loop. The test `featureBiomesIncludeSurfaceAndTargetSectionOfThreeByThreeNeighbourhood` now asserts the bounded sample count (4608 = 3×3×16×16×2), not full-column sampling.
+
 ## Verification
 
-- `gradlew test`: BUILD SUCCESSFUL; new `ColumnFeaturePlanStateTest` covers single-claim, completed, and retry semantics.
+- `gradlew test`: BUILD SUCCESSFUL; `ColumnFeaturePlanStateTest` covers single-claim, completed, and retry semantics.
 - `gradlew check`: BUILD SUCCESSFUL.
 - `checkSectionContract`: `new=0 stale=0 tracked=11` (was 12).
 - `gradlew runGameTestServer`: **135/135 required tests passed**.
@@ -45,10 +54,9 @@ The shared `ColumnGenerationContext` from `SectionRuntime` is the plan carrier, 
 
 ## Remaining A2 work
 
-1. **Biome sampling still uses the full column Y range.** `VanillaSectionFeatureDecoration.sampleDecorationBiomes` walks the 3x3 columns and all configured sections through `VanillaFeatureBiomeSampling`. It is cached per column, but it is still a 3D column read. A2 should replace it with 2D surface metadata plus actual feature-section biome reads, with an explicit defer/fallback policy if the exact biome set cannot be derived.
-2. **Unavailable final state now defers more often.** This is the correct behavior for section-first generation, but tests that relied on loaded LevelChunk placeholders being “final” must use an explicit final-state source; the production failure mode is visible instead of masked.
-3. **Real managed `maxy_tall` acceptance remains pending** the in-game ensemble test; GameTest still uses synthetic columns and a non-managed flat fixture.
-4. **P3-B feature override** remains fail-closed as recorded by A1.
+1. **Real managed `maxy_tall` acceptance remains pending** the in-game ensemble test; GameTest still uses synthetic columns and a non-managed flat fixture.
+2. **P3-B feature override** remains fail-closed as recorded by A1.
+3. **Behavioral note:** feature biome selection now uses surface metadata plus the target section. Cave/underground feature biomes outside the target section are not part of this column plan; this follows the section-first policy and does not reproduce vanilla's full-column biome union. P3 does not require same-seed vanilla equivalence, but the in-game acceptance should confirm cave feature distribution.
 
 ## Vanilla behavior touched
 

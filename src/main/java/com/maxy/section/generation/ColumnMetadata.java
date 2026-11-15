@@ -57,9 +57,22 @@ public final class ColumnMetadata {
 
     public static ColumnMetadata generate(ServerLevel level, ChunkPos columnPos) {
         Objects.requireNonNull(level, "level");
+        return generate(
+                level,
+                columnPos,
+                level.getChunkSource().getGenerator(),
+                level.getChunkSource().randomState());
+    }
+
+    public static ColumnMetadata generate(
+            ServerLevel level,
+            ChunkPos columnPos,
+            ChunkGenerator generator,
+            RandomState randomState) {
+        Objects.requireNonNull(level, "level");
         Objects.requireNonNull(columnPos, "columnPos");
-        ChunkGenerator generator = level.getChunkSource().getGenerator();
-        RandomState randomState = level.getChunkSource().randomState();
+        Objects.requireNonNull(generator, "generator");
+        Objects.requireNonNull(randomState, "randomState");
         int[] heights = new int[SURFACE_VALUE_COUNT];
         @SuppressWarnings("unchecked")
         Holder<Biome>[] biomes = new Holder[SURFACE_VALUE_COUNT];
