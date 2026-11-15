@@ -62,6 +62,8 @@ public final class VanillaSectionGenerationSession {
     private LevelChunkSection targetSection;
     private VanillaSectionColumnReader reader;
     private VanillaSectionTargetChunkAccess targetChunk;
+    private NoiseSectionTargetChunkAccess noiseTargetChunk;
+    private NoiseChunk preparedNoiseChunk;
     private VanillaSectionStructureIndex structureIndex;
     private VanillaSectionFeatureRegion featureRegion;
     private SectionGeneratorStageInvoker stageInvoker;
@@ -373,11 +375,19 @@ public final class VanillaSectionGenerationSession {
     }
 
     public int discardedWriteCount() {
-        return this.targetChunk == null ? 0 : this.targetChunk.discardedWrites();
+        int discarded = this.targetChunk == null ? 0 : this.targetChunk.discardedWrites();
+        if (this.noiseTargetChunk != null) {
+            discarded += this.noiseTargetChunk.discardedWrites();
+        }
+        return discarded;
     }
 
     public int targetWriteCount() {
-        return this.targetChunk == null ? 0 : this.targetChunk.targetWrites();
+        int writes = this.targetChunk == null ? 0 : this.targetChunk.targetWrites();
+        if (this.noiseTargetChunk != null) {
+            writes += this.noiseTargetChunk.targetWrites();
+        }
+        return writes;
     }
 
     public int noiseColumnSamples() {
@@ -483,6 +493,46 @@ public final class VanillaSectionGenerationSession {
                     this.postProcessing::add);
         }
         return this.targetChunk;
+    }
+
+    /**
+     * Prepares the noise facade and its {@link NoiseChunk} on the server thread. The vanilla
+     * {@code fillFromNoise} worker must not create the noise chunk itself: {@code Beardifier} can
+     * re-enter {@code StructureManager} and wait for the server thread.
+     */
+    public NoiseSectionTargetChunkAccess prepareNoiseTargetChunk() {
+        if (!this.hasNoiseCoverage()) {
+            throw new IllegalStateException("Noise target section is outside the generator height");
+        }
+        if (this.noiseTargetChunk == null) {
+            this.noiseTargetChunk = new NoiseSectionTargetChunkAccess(
+                    this.reader(),
+                    this.biomes,
+                    this.boundedAccessor(),
+                    this.targetSection,
+                    this.postProcessing::add);
+        }
+        if (this.preparedNoiseChunk == null) {
+            NoiseGeneratorSettings settings = this.generator.generatorSettings().value();
+            this.preparedNoiseChunk = NoiseChunk.forChunk(
+                    this.noiseTargetChunk,
+                    this.randomState,
+                    Beardifier.forStructuresInChunk(this.structureManager, this.noiseTargetChunk.getPos()),
+                    settings,
+                    globalFluidPicker(settings),
+                    Blender.empty());
+            this.noiseTargetChunk.setNoiseChunk(this.preparedNoiseChunk);
+        }
+        return this.noiseTargetChunk;
+    }
+
+    public boolean hasNoiseCoverage() {
+        NoiseGeneratorSettings settings = this.generator.generatorSettings().value();
+        int targetMin = SectionPos.sectionToBlockCoord(this.sectionY);
+        int targetMax = targetMin + 16;
+        int noiseMin = settings.noiseSettings().minY();
+        int noiseMax = noiseMin + settings.noiseSettings().height();
+        return targetMax > noiseMin && targetMin < noiseMax;
     }
 
     public Holder<Biome> biomeAtQuart(int quartX, int quartY, int quartZ) {

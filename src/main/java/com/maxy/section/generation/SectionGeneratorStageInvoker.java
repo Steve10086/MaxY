@@ -1,11 +1,14 @@
 package com.maxy.section.generation;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.blending.Blender;
 
 /**
  * Calls the existing {@link ChunkGenerator} through its public, overridable stage methods.
@@ -44,5 +47,13 @@ public final class SectionGeneratorStageInvoker {
                 this.randomState,
                 target);
         this.generator.buildSurface(region, this.structureManager, this.randomState, target);
+    }
+
+    public CompletableFuture<ChunkAccess> fillFromNoise(NoiseSectionTargetChunkAccess target) {
+        return this.generator.fillFromNoise(
+                Blender.empty(),
+                this.randomState,
+                this.structureManager,
+                target);
     }
 }

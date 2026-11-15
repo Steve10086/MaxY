@@ -35,7 +35,7 @@ import net.minecraft.world.level.material.FluidState;
  * neighbouring section, while callers that need full-column arithmetic use the source column
  * directly.</p>
  */
-public final class VanillaSectionTargetChunkAccess extends ProtoChunk {
+public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     private final VanillaSectionColumnReader reader;
     private final ChunkAccess columnSource;
     private final Consumer<BlockPos> postProcessing;

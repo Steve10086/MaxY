@@ -13,7 +13,6 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.carver.CarvingContext;
@@ -52,13 +51,10 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.NOISE);
-        long sectionPos = session.sectionPos();
-        LevelChunkSection sampled = VanillaNoiseSectionSampler.sample(
-                session.biomes(),
-                sectionPos,
-                (blockX, blockZ) -> session.generator()
-                        .getBaseColumn(blockX, blockZ, session.chunk(), session.randomState()));
-        session.replaceTargetSection(sampled);
+        if (session.hasNoiseCoverage()) {
+            NoiseSectionTargetChunkAccess target = session.prepareNoiseTargetChunk();
+            session.stageInvoker().fillFromNoise(target).join();
+        }
         return CompletableFuture.completedFuture(session.access());
     }
 

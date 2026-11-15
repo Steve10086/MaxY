@@ -188,6 +188,8 @@ public final class VanillaSectionGenerationGameTests {
 
         VanillaSectionGenerationResult terrain =
                 generateWithFinalState(level, column, terrainSectionY, generator, randomState);
+        VanillaSectionGenerationResult empty =
+                generateWithFinalState(level, column, emptySectionY, generator, randomState);
         helper.assertTrue(
                 terrain.completedStatuses().equals(EXPECTED_STAGES),
                 "Expected the 1024-height terrain section to traverse " + EXPECTED_STAGES
@@ -200,8 +202,6 @@ public final class VanillaSectionGenerationGameTests {
                 terrain.session().targetChunk().getSections().length == 1,
                 "The 1024-height facade must not materialize a full-column section array");
 
-        VanillaSectionGenerationResult empty =
-                generateWithFinalState(level, column, emptySectionY, generator, randomState);
         helper.assertTrue(
                 empty.completedStatuses().equals(EXPECTED_STAGES),
                 "Expected the empty 1024-height section to traverse " + EXPECTED_STAGES
