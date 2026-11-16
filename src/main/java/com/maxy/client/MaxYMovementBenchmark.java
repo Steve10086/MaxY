@@ -45,6 +45,7 @@ public final class MaxYMovementBenchmark {
     private static final double HORIZONTAL_RANGE_BLOCKS = 480.0D;
 
     private static final List<Scenario> SCENARIOS = List.of(
+            new Scenario("view3/static", 3, Path.STATIC),
             new Scenario("view18/static", 18, Path.STATIC),
             new Scenario("view3/vertical", 3, Path.VERTICAL),
             new Scenario("view3/horizontal", 3, Path.HORIZONTAL),

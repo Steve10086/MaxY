@@ -19,6 +19,7 @@
     "ChunkHolderMixin",
     "ChunkStatusTasksMixin",
     "LightEngineAccessor",
+    "NoiseChunkAccessor",
     "LayerLightSectionStorageMixin",
     "ThreadedLevelLightEngineMixin",
     "ClientboundChunksBiomesPacketMixin",

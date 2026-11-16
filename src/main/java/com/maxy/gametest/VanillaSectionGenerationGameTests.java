@@ -5,6 +5,7 @@ import java.util.concurrent.CompletableFuture;
 
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionStatus;
+import com.maxy.section.generation.ColumnMetadata;
 import com.maxy.section.generation.SectionGenerationTask;
 import com.maxy.section.generation.VanillaSectionFinalStateSource;
 import com.maxy.section.generation.VanillaSectionGenerationAdapter;
@@ -28,6 +29,7 @@ import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
@@ -214,6 +216,81 @@ public final class VanillaSectionGenerationGameTests {
         helper.assertTrue(
                 differences == 0,
                 "Expected deterministic stage output, found " + differences + " differing block states");
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void surfaceSectionContainsSurfaceMaterial(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1605, 1600);
+        int surface = generator.getBaseHeight(
+                chunkPos.getMiddleBlockX(),
+                chunkPos.getMiddleBlockZ(),
+                Heightmap.Types.WORLD_SURFACE_WG,
+                level,
+                randomState);
+        int sectionY = SectionPos.blockToSectionCoord(surface);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionGenerationResult result =
+                generateWithFinalState(level, column, sectionY, generator, randomState);
+        LevelChunkSection section = result.section();
+        int localSurfaceY = surface - SectionPos.sectionToBlockCoord(sectionY) - 1;
+        int surfaceMaterials = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    if (state.is(Blocks.GRASS_BLOCK)
+                            || state.is(Blocks.DIRT)
+                            || state.is(Blocks.SAND)
+                            || state.is(Blocks.GRAVEL)
+                            || state.is(Blocks.WATER)
+                            || state.is(Blocks.LAVA)) {
+                        surfaceMaterials++;
+                    }
+                }
+            }
+        }
+        helper.assertTrue(
+                surfaceMaterials > 0,
+                "Expected surface material in section " + sectionY + " for surface y=" + surface
+                        + ", got none (surface block="
+                        + section.getBlockState(8, localSurfaceY, 8)
+                        + ", surfaceWrites=" + result.session().surfaceWriteCount() + ")");
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void columnMetadataHeightmapsMatchGeneratorHeights(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1604, 1600);
+        ColumnMetadata metadata = ColumnMetadata.generate(level, chunkPos, generator, randomState);
+        Heightmap.Types[] types = {
+                Heightmap.Types.WORLD_SURFACE_WG,
+                Heightmap.Types.OCEAN_FLOOR_WG,
+                Heightmap.Types.MOTION_BLOCKING
+        };
+        for (Heightmap.Types type : types) {
+            for (int z = 0; z < ColumnMetadata.COLUMN_WIDTH; z += 5) {
+                for (int x = 0; x < ColumnMetadata.COLUMN_WIDTH; x += 5) {
+                    int expected = generator.getBaseHeight(
+                            chunkPos.getMinBlockX() + x,
+                            chunkPos.getMinBlockZ() + z,
+                            type,
+                            level,
+                            randomState);
+                    int actual = metadata.height(type, x, z);
+                    helper.assertTrue(
+                            expected == actual,
+                            "Column heightmap mismatch for " + type + " at " + x + "," + z
+                                    + ": expected " + expected + ", got " + actual);
+                }
+            }
+        }
         helper.succeed();
     }
 

@@ -81,6 +81,7 @@ public final class VanillaSectionGenerationSession {
     private SectionStatus status = SectionStatus.EMPTY;
     private SectionStatus stageStartStatus = SectionStatus.EMPTY;
     private int stageStartTargetWrites;
+    private int surfaceWriteCount;
     private int featureRegionPlacementCount;
     private int structurePlacementCount;
     private int structureIntersectionCount;
@@ -427,6 +428,14 @@ public final class VanillaSectionGenerationSession {
             writes += this.noiseTargetChunk.targetWrites();
         }
         return writes;
+    }
+
+    public void recordSurfaceWrites(int writes) {
+        this.surfaceWriteCount += Math.max(0, writes);
+    }
+
+    public int surfaceWriteCount() {
+        return this.surfaceWriteCount;
     }
 
     public int noiseColumnSamples() {
@@ -841,6 +850,23 @@ public final class VanillaSectionGenerationSession {
     public void recordStructurePlacements(int intersections, int placements) {
         this.structureIntersectionCount = intersections;
         this.structurePlacementCount = placements;
+    }
+
+    /**
+     * Populates the target section's 4x4x4 biome container from the same biome source/random state
+     * used by the section stages. Without this the facade keeps the default plains biome, which
+     * makes surface rules and feature biome selection disagree with the column.
+     */
+    public void fillTargetSectionBiomes() {
+        int quartX = SectionPos.x(this.sectionPos) * 4;
+        int quartY = this.sectionY * 4;
+        int quartZ = SectionPos.z(this.sectionPos) * 4;
+        this.targetSection.fillBiomesFromNoise(
+                this.generator.getBiomeSource(),
+                this.randomState.sampler(),
+                quartX,
+                quartY,
+                quartZ);
     }
 
     public NoiseChunk noiseChunk() {

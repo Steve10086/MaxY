@@ -36,6 +36,7 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.NOISE);
+        session.fillTargetSectionBiomes();
         switch (session.generatorKind()) {
             case NOISE -> {
                 if (session.hasNoiseCoverage()) {
@@ -57,7 +58,9 @@ public final class VanillaSectionGenerationTasks {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
                 && session.hasNoiseCoverage()) {
+            int before = session.targetWriteCount();
             session.stageInvoker().buildSurface(session.targetChunk());
+            session.recordSurfaceWrites(session.targetWriteCount() - before);
         }
         return CompletableFuture.completedFuture(session.access());
     }

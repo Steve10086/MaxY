@@ -13,6 +13,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 
 /**
@@ -135,41 +136,50 @@ public final class ColumnMetadata {
         Objects.requireNonNull(randomState, "randomState");
 
         Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
-        int[] surface = new int[SURFACE_VALUE_COUNT];
-        for (int z = 0; z < COLUMN_WIDTH; z++) {
-            for (int x = 0; x < COLUMN_WIDTH; x++) {
-                surface[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
-                        columnPos.getMinBlockX() + x,
-                        columnPos.getMinBlockZ() + z,
-                        Heightmap.Types.WORLD_SURFACE_WG,
-                        level,
-                        randomState);
+        if (allHeightmaps && generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
+            heights.putAll(ColumnHeightmapSampler.sample(level, columnPos, noiseGenerator, randomState));
+        } else {
+            int[] surface = new int[SURFACE_VALUE_COUNT];
+            for (int z = 0; z < COLUMN_WIDTH; z++) {
+                for (int x = 0; x < COLUMN_WIDTH; x++) {
+                    surface[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
+                            columnPos.getMinBlockX() + x,
+                            columnPos.getMinBlockZ() + z,
+                            Heightmap.Types.WORLD_SURFACE_WG,
+                            level,
+                            randomState);
+                }
+            }
+            heights.put(Heightmap.Types.WORLD_SURFACE_WG, surface);
+
+            if (allHeightmaps) {
+                for (Heightmap.Types type : Heightmap.Types.values()) {
+                    if (type == Heightmap.Types.WORLD_SURFACE_WG) {
+                        continue;
+                    }
+                    int[] values = new int[SURFACE_VALUE_COUNT];
+                    for (int z = 0; z < COLUMN_WIDTH; z++) {
+                        for (int x = 0; x < COLUMN_WIDTH; x++) {
+                            values[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
+                                    columnPos.getMinBlockX() + x,
+                                    columnPos.getMinBlockZ() + z,
+                                    type,
+                                    level,
+                                    randomState);
+                        }
+                    }
+                    heights.put(type, values);
+                }
+            } else {
+                for (Heightmap.Types type : Heightmap.Types.values()) {
+                    heights.putIfAbsent(type, surface);
+                }
             }
         }
-        heights.put(Heightmap.Types.WORLD_SURFACE_WG, surface);
 
-        if (allHeightmaps) {
-            for (Heightmap.Types type : Heightmap.Types.values()) {
-                if (type == Heightmap.Types.WORLD_SURFACE_WG) {
-                    continue;
-                }
-                int[] values = new int[SURFACE_VALUE_COUNT];
-                for (int z = 0; z < COLUMN_WIDTH; z++) {
-                    for (int x = 0; x < COLUMN_WIDTH; x++) {
-                        values[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
-                                columnPos.getMinBlockX() + x,
-                                columnPos.getMinBlockZ() + z,
-                                type,
-                                level,
-                                randomState);
-                    }
-                }
-                heights.put(type, values);
-            }
-        } else {
-            for (Heightmap.Types type : Heightmap.Types.values()) {
-                heights.putIfAbsent(type, surface);
-            }
+        int[] surface = heights.get(Heightmap.Types.WORLD_SURFACE_WG);
+        if (surface == null) {
+            throw new IllegalStateException("Column sampler did not produce WORLD_SURFACE_WG");
         }
 
         @SuppressWarnings("unchecked")

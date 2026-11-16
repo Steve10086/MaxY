@@ -1,0 +1,131 @@
+package com.maxy.section.generation;
+
+import java.util.EnumMap;
+import java.util.Map;
+
+import com.maxy.mixin.NoiseChunkAccessor;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.blending.Blender;
+
+/**
+ * Samples all column heightmaps from one shared noise chunk.
+ *
+ * <p>This mirrors the block-scan loop in vanilla {@code NoiseBasedChunkGenerator.doFill}, but
+ * updates only the six 16x16 heightmap grids; it does not allocate sections or write blocks. It
+ * replaces the former per-heightmap/per-block-column {@code getBaseHeight} calls, which created a
+ * full-height NoiseChunk for every (x,z,type) tuple.</p>
+ */
+final class ColumnHeightmapSampler {
+    private static final Heightmap.Types[] HEIGHTMAP_TYPES = Heightmap.Types.values();
+
+    private ColumnHeightmapSampler() {
+    }
+
+    static Map<Heightmap.Types, int[]> sample(
+            ServerLevel level,
+            ChunkPos columnPos,
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState) {
+        NoiseGeneratorSettings settings = generator.generatorSettings().value();
+        LevelHeightAccessor heightAccessor =
+                LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
+        NoiseSettings noiseSettings = settings.noiseSettings().clampToHeightAccessor(heightAccessor);
+        int cellWidth = noiseSettings.getCellWidth();
+        int cellHeight = noiseSettings.getCellHeight();
+        if (cellWidth <= 0 || cellHeight <= 0 || 16 % cellWidth != 0) {
+            throw new IllegalStateException("Invalid noise cell dimensions " + cellWidth + "x" + cellHeight);
+        }
+
+        int minCellY = Mth.floorDiv(noiseSettings.minY(), cellHeight);
+        int cellCountY = Mth.floorDiv(noiseSettings.height(), cellHeight);
+        int cellCountXZ = 16 / cellWidth;
+
+        NoiseChunk noiseChunk = new NoiseChunk(
+                cellCountXZ,
+                randomState,
+                columnPos.getMinBlockX(),
+                columnPos.getMinBlockZ(),
+                noiseSettings,
+                Beardifier.forStructuresInChunk(level.structureManager(), columnPos),
+                settings,
+                fluidPicker(settings),
+                Blender.empty());
+        NoiseChunkAccessor accessor = (NoiseChunkAccessor) noiseChunk;
+
+        Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
+        for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+            int[] values = new int[ColumnMetadata.SURFACE_VALUE_COUNT];
+            java.util.Arrays.fill(values, level.getMinBuildHeight());
+            heights.put(type, values);
+        }
+
+        accessor.maxy$initializeForFirstCellX();
+
+        for (int cellX = 0; cellX < cellCountXZ; cellX++) {
+            accessor.maxy$advanceCellX(cellX);
+            for (int cellZ = 0; cellZ < cellCountXZ; cellZ++) {
+                for (int cellY = cellCountY - 1; cellY >= 0; cellY--) {
+                    accessor.maxy$selectCellYZ(cellY, cellZ);
+                    for (int innerY = cellHeight - 1; innerY >= 0; innerY--) {
+                        int blockY = (minCellY + cellY) * cellHeight + innerY;
+                        accessor.maxy$updateForY(blockY, (double) innerY / (double) cellHeight);
+
+                        for (int innerX = 0; innerX < cellWidth; innerX++) {
+                            int blockX = columnPos.getMinBlockX() + cellX * cellWidth + innerX;
+                            int localX = blockX & 15;
+                            accessor.maxy$updateForX(blockX, (double) innerX / (double) cellWidth);
+
+                            for (int innerZ = 0; innerZ < cellWidth; innerZ++) {
+                                int blockZ = columnPos.getMinBlockZ() + cellZ * cellWidth + innerZ;
+                                int localZ = blockZ & 15;
+                                accessor.maxy$updateForZ(blockZ, (double) innerZ / (double) cellWidth);
+
+                                BlockState state = accessor.maxy$getInterpolatedState();
+                                if (state == null) {
+                                    state = settings.defaultBlock();
+                                }
+                                if (state.isAir()) {
+                                    continue;
+                                }
+
+                                int index = localZ * ColumnMetadata.COLUMN_WIDTH + localX;
+                                for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+                                    if (type.isOpaque().test(state)) {
+                                        int[] values = heights.get(type);
+                                        if (blockY + 1 > values[index]) {
+                                            values[index] = blockY + 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            accessor.maxy$swapSlices();
+        }
+        accessor.maxy$stopInterpolation();
+        return heights;
+    }
+
+    private static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
+        Aquifer.FluidStatus lava = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
+        Aquifer.FluidStatus fluid = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
+        int cutoff = Math.min(-54, settings.seaLevel());
+        return (x, y, z) -> y < cutoff ? lava : fluid;
+    }
+}
