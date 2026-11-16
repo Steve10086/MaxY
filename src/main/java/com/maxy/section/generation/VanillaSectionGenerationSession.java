@@ -28,6 +28,8 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
@@ -134,6 +136,31 @@ public final class VanillaSectionGenerationSession {
                 sectionY,
                 level.getChunkSource().getGenerator(),
                 level.getChunkSource().randomState());
+    }
+
+    /**
+     * Creates a session for a column that is not loaded and has no {@code LevelChunk}.
+     *
+     * <p>The synthetic column is bounded to the target section's 16 blocks. It is not a
+     * full-height facade: the session and target chunk therefore cannot allocate or iterate the
+     * configured column height. Column metadata and block reads outside the target section still
+     * resolve through the normal column metadata/generator path.</p>
+     */
+    public static VanillaSectionGenerationSession createFresh(
+            ServerLevel level,
+            ChunkPos chunkPos,
+            int sectionY) {
+        Objects.requireNonNull(level, "level");
+        Objects.requireNonNull(chunkPos, "chunkPos");
+        VanillaSectionGenerationAdapter.requireSupported(level.getChunkSource().getGenerator());
+        int minBlockY = SectionPos.sectionToBlockCoord(sectionY);
+        ProtoChunk column = new ProtoChunk(
+                chunkPos,
+                UpgradeData.EMPTY,
+                LevelHeightAccessor.create(minBlockY, 16),
+                level.registryAccess().registryOrThrow(Registries.BIOME),
+                null);
+        return create(level, column, sectionY);
     }
 
     public static VanillaSectionGenerationSession create(

@@ -66,6 +66,42 @@ public final class VanillaSectionGenerationGameTests {
     private VanillaSectionGenerationGameTests() {
     }
 
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void freshColumnSectionGeneratesWithoutLoadedChunk(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = new ChunkPos(
+                SectionPos.blockToSectionCoord(origin.getX()) + 20000,
+                SectionPos.blockToSectionCoord(origin.getZ()) + 20000);
+        helper.assertTrue(
+                level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z) == null,
+                "The fresh-column fixture must not have a loaded LevelChunk");
+
+        int sectionY = level.getMinSection();
+        VanillaSectionGenerationSession session =
+                VanillaSectionGenerationSession.createFresh(level, chunkPos, sectionY);
+        VanillaSectionGenerationResult result = new VanillaSectionGenerationPipeline().generate(
+                session,
+                SectionStatus.EMPTY,
+                SectionStatus.NOISE);
+
+        helper.assertTrue(
+                result.completedStatuses().contains(SectionStatus.NOISE),
+                "Fresh-column NOISE must complete without a loaded column, got "
+                        + result.completedStatuses());
+        helper.assertTrue(
+                !result.section().hasOnlyAir(),
+                "Fresh-column NOISE must write terrain into the target section");
+        helper.assertTrue(
+                session.targetChunk().getSectionsCount() == 1,
+                "Fresh-column generation must allocate only the target section, got "
+                        + session.targetChunk().getSectionsCount());
+        helper.assertTrue(
+                level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z) == null,
+                "Fresh-column generation must not force-load the source column");
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 400)
     public static void stagesRunOnceInOrderAndWriteOnlyTheTargetSection(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();

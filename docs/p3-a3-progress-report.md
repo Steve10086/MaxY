@@ -2,8 +2,8 @@
 
 ## Status
 
-A3 is not complete. This report records the first implemented slice: fresh-column
-metadata that does not require a loaded `LevelChunk` or `ColumnStore`.
+A3 is not complete. This report records the implemented slices: fresh-column metadata and a
+fresh-column section session that does not require a loaded `LevelChunk` or `ColumnStore`.
 
 ## Implemented
 
@@ -32,23 +32,42 @@ Unloaded neighbour columns are regenerated with the active session's generator/r
 state, so an explicit test generator cannot accidentally receive metadata produced by
 the GameTest level's flat generator.
 
+### Fresh-column section session
+
+`VanillaSectionGenerationSession.createFresh(level, chunkPos, sectionY)` creates a synthetic
+`ProtoChunk` whose height accessor is exactly the target section's 16 blocks. It does not
+allocate or enumerate the configured column height and does not require a loaded
+`LevelChunk`/`ColumnStore`.
+
+The new GameTest `freshColumnSectionGeneratesWithoutLoadedChunk` verifies:
+
+- the far chunk has no loaded `LevelChunk` before and after generation;
+- NOISE completes and writes non-air terrain into the target section;
+- the target facade allocates exactly one section;
+- generation does not force-load the source column.
+
+The production scheduler runner still defers when its `ColumnStore` is absent. Switching that
+contract is intentionally left to the next A3 slice; this slice proves the fresh session and
+its bounded facade independently.
+
 ## Verification
 
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: 136 tests registered. Three consecutive runs each had one timing-sensitive
-  failure in a different light/network assertion:
-  - `fullchunkpacketdoesnotdroppendingmaterialization`
-  - `generatedfeaturesprogressinorderandgatereadinessandnetwork`
-  - `generatedsubfeaturessectiondoesnotenterlightornetworkpath`
-  The same runs reported the server 200+ seconds / thousands of ticks behind. The
-  failures are not deterministic and are not on the fresh-metadata path.
+- GameTest: **137/137 required tests passed** in 5.136 min.
+- The three previous timing-sensitive tests were fixed by waiting on real server ticks and
+  target-section state:
+  - `fullChunkPacketDoesNotDropPendingMaterialization`
+  - `generatedFeaturesProgressInOrderAndGateReadinessAndNetwork`
+  - `generatedSubFeaturesSectionDoesNotEnterLightOrNetworkPath`
+- The server still reports thousands of ticks behind during GameTest setup; this is test-harness
+  load, not a gameplay performance result.
 
 ## Not closed in A3
 
-- Fresh column section generation still requires a loaded `ChunkAccess`/column facade.
+- The production scheduler runner still defers when no loaded `ChunkAccess`/`ColumnStore` exists;
+  only the fresh session and direct generation path are implemented.
 - The generation trigger is still split between access and active-view requests.
 - Stage execution is still synchronous on the server thread.
 - Real managed `maxy_tall` acceptance has not been run.
-- The timing-sensitive GameTest failures must be made deterministic before P3.5.
