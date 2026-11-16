@@ -46,9 +46,12 @@ The new GameTest `freshColumnSectionGeneratesWithoutLoadedChunk` verifies:
 - the target facade allocates exactly one section;
 - generation does not force-load the source column.
 
-The production scheduler runner still defers when its `ColumnStore` is absent. Switching that
-contract is intentionally left to the next A3 slice; this slice proves the fresh session and
-its bounded facade independently.
+The production scheduler runner now uses this fresh session when a section request has no
+loaded `ColumnStore` and no explicit test generator/final-state override. It publishes generated
+CARVERS/FEATURES into the bounded generated window without force-loading the column.
+`missingColumnGeneratesFreshSectionWithoutLoadingColumn` and
+`ensureSectionAccessRequestsFreshGenerationOnceWithoutLoadingColumn` cover the CARVERS and
+access-request paths, and both discard their generated window entries in cleanup.
 
 ### Single generation trigger accounting
 
@@ -65,7 +68,10 @@ driver request and the second is deduplicated.
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: **137/137 required tests passed** in 5.115 min.
+- GameTest: **137/137 required tests passed** in 5.107 min.
+- The generated-window replacement test now asserts a relative window size, so it verifies
+  "replacement does not grow the window" without depending on unrelated entries in the shared
+  runtime.
 - The three previous timing-sensitive tests were fixed by waiting on real server ticks and
   target-section state:
   - `fullChunkPacketDoesNotDropPendingMaterialization`
@@ -76,8 +82,6 @@ driver request and the second is deduplicated.
 
 ## Not closed in A3
 
-- The production scheduler runner still defers when no loaded `ChunkAccess`/`ColumnStore` exists;
-  only the fresh session and direct generation path are implemented.
 - Access and active-view are still two entry points, although both are explicit triggers into the
   same driver. The active-view origin has no direct managed-level GameTest yet.
 - Stage execution is still synchronous on the server thread.

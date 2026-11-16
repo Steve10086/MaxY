@@ -113,6 +113,7 @@ public final class VanillaSectionGeneratedWindowGameTests {
         helper.assertFalse(
                 runtime.hasGeneratedSection(sectionPos, SectionStatus.CARVERS),
                 "A NOISE section must not satisfy the CARVERS final-section preflight");
+        int windowAfterNoise = runtime.generatedSectionWindow().size();
 
         VanillaSectionFinalStateSource source = VanillaSectionFinalStateSource.loadedColumns(level);
         BlockState belowStatus = source.getBlockState(
@@ -127,7 +128,7 @@ public final class VanillaSectionGeneratedWindowGameTests {
                 runtime.publishGeneratedSection(sectionPos, carvers, SectionStatus.CARVERS),
                 "Expected the CARVERS replacement to be stored");
         helper.assertTrue(
-                runtime.generatedSectionWindow().size() == 1,
+                runtime.generatedSectionWindow().size() == windowAfterNoise,
                 "Replacing a generated section must not grow the window");
         helper.assertTrue(
                 runtime.generatedSectionMetrics().replaced() == 1,

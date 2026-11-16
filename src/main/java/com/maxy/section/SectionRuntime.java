@@ -3021,21 +3021,8 @@ public final class SectionRuntime {
             @Nullable RandomState randomState,
             @Nullable VanillaSectionFinalStateSource finalStateSource) {
         long sectionPos = run.sectionPos();
-        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(sectionPos));
-        if (column == null) {
-            return deferredScheduledGeneration(
-                    run,
-                    run.fromStatus(),
-                    "column is not loaded for section " + formatPos(sectionPos),
-                    1);
-        }
-
-        LevelChunk chunk = column.getChunk();
         int sectionY = SectionPosKey.y(sectionPos);
-        if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
-            throw new IllegalArgumentException(
-                    "Section " + formatPos(sectionPos) + " is outside column " + chunk.getPos());
-        }
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(sectionPos));
 
         SectionStatus targetStatus = run.targetStatus();
         if (targetStatus.isOrAfter(SectionStatus.FULL)) {
@@ -3044,16 +3031,36 @@ public final class SectionRuntime {
         }
 
         VanillaSectionGenerationSession session;
-        if (generator == null && finalStateSource == null) {
-            session = VanillaSectionGenerationSession.create(this.level, chunk, sectionY);
-        } else {
-            session = VanillaSectionGenerationSession.create(
+        if (column == null) {
+            if (generator != null || finalStateSource != null) {
+                return deferredScheduledGeneration(
+                        run,
+                        run.fromStatus(),
+                        "column is not loaded for section " + formatPos(sectionPos),
+                        1);
+            }
+            session = VanillaSectionGenerationSession.createFresh(
                     this.level,
-                    chunk,
-                    sectionY,
-                    Objects.requireNonNull(generator, "generator"),
-                    Objects.requireNonNull(randomState, "randomState"),
-                    Objects.requireNonNull(finalStateSource, "finalStateSource"));
+                    new ChunkPos(SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos)),
+                    sectionY);
+        } else {
+            LevelChunk chunk = column.getChunk();
+            if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
+                throw new IllegalArgumentException(
+                        "Section " + formatPos(sectionPos) + " is outside column " + chunk.getPos());
+            }
+
+            if (generator == null && finalStateSource == null) {
+                session = VanillaSectionGenerationSession.create(this.level, chunk, sectionY);
+            } else {
+                session = VanillaSectionGenerationSession.create(
+                        this.level,
+                        chunk,
+                        sectionY,
+                        Objects.requireNonNull(generator, "generator"),
+                        Objects.requireNonNull(randomState, "randomState"),
+                        Objects.requireNonNull(finalStateSource, "finalStateSource"));
+            }
         }
 
         SectionStatus fromStatus = run.fromStatus();

@@ -307,8 +307,8 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 100)
-    public static void missingColumnDefersWithoutLoadingOrGeneratingColumn(GameTestHelper helper) {
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void missingColumnGeneratesFreshSectionWithoutLoadingColumn(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = runtime(helper);
         if (runtime == null) {
@@ -317,28 +317,31 @@ public final class SectionRuntimeGenerationRunnerGameTests {
 
         ChunkPos chunkPos = unloadedChunk(helper, 13130);
         long sectionPos = SectionPos.asLong(chunkPos.x, 4, chunkPos.z);
+        SectionPos target = SectionPos.of(sectionPos);
         CompletableFuture<SectionGenerationScheduler.RequestResult> request =
                 runtime.requestGeneratedSection(sectionPos, SectionStatus.CARVERS);
-        runtime.generationScheduler().tick();
 
         try {
-            helper.assertFalse(request.isDone(), "A missing column must defer instead of completing");
+            runtime.generationScheduler().drain();
             helper.assertTrue(
-                    runtime.generationScheduler().deferralCount() >= 1,
-                    "Expected the production runner to report a missing-column deferral");
+                    request.isDone() && !request.isCompletedExceptionally(),
+                    "Fresh-column CARVERS must complete without a loaded column");
+            helper.assertTrue(
+                    request.join().achievedStatus().isOrAfter(SectionStatus.CARVERS),
+                    "Expected CARVERS from the fresh column, got " + request.join().achievedStatus());
+            helper.assertTrue(
+                    runtime.hasGeneratedSection(target, SectionStatus.CARVERS),
+                    "Fresh-column generation must publish the CARVERS section");
             helper.assertTrue(
                     level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z) == null,
-                    "A missing column request must not force-load the chunk");
+                    "Fresh-column generation must not force-load the chunk");
             helper.assertTrue(
                     runtime.getColumnStore(chunkPos.toLong()) == null,
-                    "A missing column request must not create a ColumnStore");
+                    "Fresh-column generation must not create a ColumnStore");
         } finally {
             runtime.cancelGeneratedSection(sectionPos);
+            runtime.discardGeneratedSections(chunkPos);
         }
-        helper.assertTrue(request.isCancelled(), "Cancelling the request must cancel its future");
-        helper.assertFalse(
-                runtime.generationScheduler().hasTask(sectionPos),
-                "Cancelling the request must retire its task");
         helper.succeed();
     }
 
@@ -542,7 +545,8 @@ public final class SectionRuntimeGenerationRunnerGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 200, batch = "p3Lifecycle")
-    public static void ensureSectionAccessRequestsFeaturesOnceWithoutLoadingColumn(GameTestHelper helper) {
+    public static void ensureSectionAccessRequestsFreshGenerationOnceWithoutLoadingColumn(
+            GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         SectionRuntime runtime = runtime(helper);
         if (runtime == null) {
@@ -552,7 +556,6 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         ChunkPos chunkPos = unloadedChunk(helper, 13160);
         long sectionPos = SectionPos.asLong(chunkPos.x, 4, chunkPos.z);
         SectionPos target = SectionPos.of(sectionPos);
-        long deferralsBefore = runtime.generationScheduler().deferralCount();
         SectionRuntime.GenerationTriggerCounts triggersBefore = runtime.generationTriggerCounts();
 
         SectionAccessResult first = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
@@ -591,18 +594,20 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                     runtime.getColumnStore(chunkPos.toLong()) == null,
                     "Section access must not create a ColumnStore for a missing column");
 
-            runtime.generationScheduler().tick();
+            runtime.generationScheduler().drain();
             helper.assertTrue(
-                    runtime.hasPendingGeneratedAccess(sectionPos),
-                    "A missing column must defer the request instead of failing it");
+                    runtime.hasGeneratedSection(target, SectionStatus.CARVERS),
+                    "Section access must generate fresh CARVERS without a loaded column, stage="
+                            + runtime.generatedSectionStage(sectionPos));
             helper.assertTrue(
-                    runtime.generationScheduler().deferralCount() > deferralsBefore,
-                    "Expected the production runner to defer on the missing column");
-            helper.assertFalse(
-                    runtime.hasGeneratedSection(target, SectionStatus.FEATURES),
-                    "A deferred request must not expose a generated FEATURES section");
+                    level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z) == null,
+                    "Fresh generation must not force-load the missing column");
+            helper.assertTrue(
+                    runtime.getColumnStore(chunkPos.toLong()) == null,
+                    "Fresh generation must not create a ColumnStore for a missing column");
         } finally {
             runtime.cancelGeneratedSection(sectionPos);
+            runtime.discardGeneratedSections(chunkPos);
         }
 
         helper.assertFalse(
