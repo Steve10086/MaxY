@@ -5,32 +5,41 @@
 A3 is not complete. This report records the implemented slices: fresh-column metadata and a
 fresh-column section session that does not require a loaded `LevelChunk` or `ColumnStore`.
 
+Column metadata is now created and persisted by the column lifecycle, not by section stages. See
+[`p3-column-metadata-lifecycle.md`](p3-column-metadata-lifecycle.md) for the authority, persistence
+and fail-closed rules.
+
 ## Implemented
 
 ### Fresh column metadata
 
-- `ColumnMetadataStore.computeIfAbsent` generates and caches metadata by column key.
-- `SectionRuntime.getColumnMetadata(long)` now derives the `ChunkPos` from the packed
-  column key and asks the generator for base heights and surface biomes directly. It no
-  longer returns `null` just because the column is not loaded.
-- `SectionRuntime.getGenerationColumn(long)` can create a generation context from
-  metadata alone. The live `ColumnStore` is optional and is only attached when present.
-- `VanillaColumnGenerationContext` supports a metadata-only constructor; `column()` is
-  nullable for fresh columns.
+Column metadata is now column data with a single owner:
 
-The new GameTest `columnMetadataDoesNotRequireLoadedColumn` verifies:
+- `ColumnMetadata` is an immutable 16x16 heightmap/biome snapshot. It holds no level, generator
+  or random state.
+- `SectionRuntime.initializeColumnMetadata(long)` creates and persists metadata at the column
+  generation boundary; `ChunkStatusTasksMixin` calls it before vanilla column block generation is
+  cancelled.
+- `ColumnMetadataStorage` writes `maxy_columns/<dimension>/<x>/<z>.nbt`. `onChunkLoad` only reads
+  that record. A managed chunk without it fails closed; section stages never recreate it.
+- `ColumnMetadataStore` is only the in-memory column-lifetime view. Unload drops the memory entry,
+  not the file.
+- `getColumnMetadata(long)` never generates metadata. It loads an existing record or throws
+  `ColumnMetadataUnavailableException`.
+- `VanillaSectionColumnReader` no longer owns a generator/random state; height reads resolve
+  through `ColumnGenerationContext` and persisted neighbour metadata.
 
-- the fixture column has no `ColumnStore`;
-- metadata is still generated;
-- generating metadata does not load the column;
-- the generation context has no live column and reads generated metadata.
+The new GameTest `columnMetadataDoesNotRequireLoadedColumn` verifies that column initialization
+does not require a `ColumnStore`, and `columnMetadataIsPersistedAndReloaded` verifies the persisted
+heightmap/biome record and the fail-closed missing-metadata path.
 
 ### Generator ownership fix
 
-Feature decoration now uses only cached metadata for columns that are actually loaded.
-Unloaded neighbour columns are regenerated with the active session's generator/random
-state, so an explicit test generator cannot accidentally receive metadata produced by
-the GameTest level's flat generator.
+Feature decoration resolves neighbour column metadata through
+`ColumnGenerationContext.height`: the target column uses its persisted snapshot and a neighbour
+must have its own snapshot. Production never regenerates a neighbour from a section stage.
+GameTest's non-managed explicit-generator fixtures are the only path that builds in-memory
+metadata from their test generator.
 
 ### Fresh-column section session
 

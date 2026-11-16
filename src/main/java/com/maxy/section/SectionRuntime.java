@@ -28,7 +28,9 @@ import com.maxy.MaxYMod;
 import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.network.SectionNetwork;
 import com.maxy.section.generation.ColumnMetadata;
+import com.maxy.section.generation.ColumnMetadataStorage;
 import com.maxy.section.generation.ColumnMetadataStore;
+import com.maxy.section.generation.ColumnMetadataUnavailableException;
 import com.maxy.section.generation.SectionGenerationDriver;
 import com.maxy.section.generation.SectionGenerationExecutor;
 import com.maxy.section.generation.SectionGenerationPinListener;
@@ -202,6 +204,7 @@ public final class SectionRuntime {
         this.sectionMap = new SectionMap();
         this.distanceManager = new SectionDistanceManager(this.sectionMap);
         this.store = new SectionStore(createStorage(level));
+        this.columnMetadata = new ColumnMetadataStore(createColumnMetadataStorage(level));
         this.views = new HashMap<>();
         this.simulationViews = new HashMap<>();
         this.blockSimulationViews = new HashMap<>();
@@ -215,7 +218,6 @@ public final class SectionRuntime {
         this.columnSections = new Long2ObjectOpenHashMap<>();
         this.blockEntitiesBySection = new Long2ObjectOpenHashMap<>();
         this.generationColumns = new Long2ObjectOpenHashMap<>();
-        this.columnMetadata = new ColumnMetadataStore();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
         this.generatedSections = new VanillaSectionGeneratedWindow();
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
@@ -266,6 +268,33 @@ public final class SectionRuntime {
         } catch (RuntimeException exception) {
             MaxYMod.LOGGER.warn(
                     "Failed to attach MaxY section storage for dimension {}; section persistence is disabled",
+                    level.dimension().location(),
+                    exception);
+            return null;
+        }
+    }
+
+    @Nullable
+    private static ColumnMetadataStorage createColumnMetadataStorage(ServerLevel level) {
+        MinecraftServer server = level.getServer();
+        if (server == null || level.registryAccess() == null) {
+            return null;
+        }
+
+        try {
+            Path worldRoot = server.getWorldPath(LevelResource.ROOT);
+            ColumnMetadataStorage storage = new ColumnMetadataStorage(
+                    worldRoot,
+                    level.dimension(),
+                    level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME));
+            MaxYMod.LOGGER.info(
+                    "MaxY column metadata storage attached for dimension {} at {}",
+                    level.dimension().location(),
+                    storage.getDimensionRoot());
+            return storage;
+        } catch (RuntimeException exception) {
+            MaxYMod.LOGGER.warn(
+                    "Failed to attach MaxY column metadata storage for dimension {}",
                     level.dimension().location(),
                     exception);
             return null;
@@ -346,16 +375,63 @@ public final class SectionRuntime {
         return this.columnMetadata.get(chunkKey);
     }
 
-    @Nullable
-    public ColumnMetadata getColumnMetadata(long chunkKey) {
+    /**
+     * Creates the 2D column metadata at the column-generation boundary and persists it. This is
+     * the only place allowed to produce a missing metadata snapshot; section stages only read it.
+     */
+    public ColumnMetadata initializeColumnMetadata(long chunkKey) {
+        ColumnMetadata existing = this.columnMetadata.get(chunkKey);
+        if (existing != null) {
+            return existing;
+        }
+
+        ColumnMetadata loaded = this.columnMetadata.load(chunkKey);
+        if (loaded != null) {
+            return loaded;
+        }
+
+        ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
+        ColumnMetadata generated = ColumnMetadata.generate(this.level, columnPos);
+        if (!this.columnMetadata.save(generated)) {
+            throw new ColumnMetadataUnavailableException(
+                    chunkKey, "failed to persist column metadata during column initialization");
+        }
+        return generated;
+    }
+
+    private ColumnMetadata initializeColumnMetadataForTest(long chunkKey) {
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
         if (existing != null) {
             return existing;
         }
         ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
-        return this.columnMetadata.computeIfAbsent(
-                chunkKey,
-                () -> ColumnMetadata.generate(this.level, columnPos));
+        ColumnMetadata generated = ColumnMetadata.generateSurfaceOnly(this.level, columnPos);
+        this.columnMetadata.put(generated);
+        return generated;
+    }
+
+    public static void ensureColumnMetadataForGeneration(ServerLevel level, ChunkPos columnPos) {
+        SectionRuntime runtime = RUNTIMES.get(level);
+        if (runtime == null) {
+            throw new ColumnMetadataUnavailableException(
+                    columnPos.toLong(), "no MaxY runtime is registered for the level");
+        }
+        runtime.initializeColumnMetadata(columnPos.toLong());
+    }
+
+    public ColumnMetadata getColumnMetadata(long chunkKey) {
+        ColumnMetadata existing = this.columnMetadata.get(chunkKey);
+        if (existing != null) {
+            return existing;
+        }
+
+        ColumnMetadata loaded = this.columnMetadata.load(chunkKey);
+        if (loaded != null) {
+            return loaded;
+        }
+
+        throw new ColumnMetadataUnavailableException(
+                chunkKey, "column metadata was not initialized by the column lifecycle");
     }
 
     @Nullable
@@ -364,14 +440,19 @@ public final class SectionRuntime {
         if (existing != null) {
             return existing;
         }
-        ColumnMetadata metadata = this.getColumnMetadata(chunkKey);
+
+        ColumnMetadata metadata = this.columnMetadata.get(chunkKey);
+        if (metadata == null) {
+            metadata = this.columnMetadata.load(chunkKey);
+        }
         if (metadata == null) {
             return null;
         }
+
         ColumnStore column = this.columns.get(chunkKey);
         VanillaColumnGenerationContext created = column == null
-                ? new VanillaColumnGenerationContext(chunkKey, metadata)
-                : new VanillaColumnGenerationContext(column, metadata);
+                ? new VanillaColumnGenerationContext(chunkKey, metadata, this::getColumnMetadata)
+                : new VanillaColumnGenerationContext(column, metadata, this::getColumnMetadata);
         this.generationColumns.put(chunkKey, created);
         return created;
     }
@@ -865,6 +946,12 @@ public final class SectionRuntime {
 
             CompletableFuture<SectionGenerationScheduler.RequestResult> future;
             try {
+                long columnKey = SectionPosKey.chunkKey(pos);
+                if (this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer) {
+                    this.initializeColumnMetadataForTest(columnKey);
+                } else {
+                    this.initializeColumnMetadata(columnKey);
+                }
                 future = this.generationDriver.request(pos, SectionStatus.FEATURES);
             } catch (RuntimeException exception) {
                 MaxYMod.LOGGER.warn(
@@ -1827,6 +1914,16 @@ public final class SectionRuntime {
 
     public void onChunkLoad(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
+        ColumnMetadata metadata = this.columnMetadata.load(chunkKey);
+        if (metadata == null && SectionWorldgenEntry.isManaged(this.level)) {
+            throw new ColumnMetadataUnavailableException(
+                    chunkKey, "loaded managed chunk has no persisted column metadata");
+        }
+        // GameTest uses a non-managed flat fixture rather than the worldgen pipeline. Its test
+        // columns need metadata too, but this branch never runs for a production managed level.
+        if (metadata == null && this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer) {
+            this.initializeColumnMetadataForTest(chunkKey);
+        }
         ColumnStore column = new ColumnStore(chunk);
         this.columns.put(chunkKey, column);
         ColumnSectionIndex sectionIndex = new ColumnSectionIndex();

@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Objects;
 
+import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.store.ColumnStore;
 
@@ -64,8 +65,13 @@ public final class VanillaSectionGenerationAdapter {
     public static VanillaColumnGenerationContext columnContext(ColumnStore column) {
         Objects.requireNonNull(column, "column");
         ServerLevel level = (ServerLevel) column.getChunk().getLevel();
-        ColumnMetadata metadata = ColumnMetadata.generate(level, column.getChunk().getPos());
-        return new VanillaColumnGenerationContext(column, metadata);
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            throw new ColumnMetadataUnavailableException(
+                    column.chunkKey(), "no MaxY runtime is registered for the level");
+        }
+        ColumnMetadata metadata = runtime.getColumnMetadata(column.chunkKey());
+        return new VanillaColumnGenerationContext(column, metadata, runtime::getColumnMetadata);
     }
 
     public static List<SectionStatus> columnStageStatuses() {

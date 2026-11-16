@@ -141,7 +141,9 @@ public final class VanillaSectionFeatureGenerationGameTests {
 
         Set<Holder<Biome>> biomes = decoration.decorationBiomes();
         helper.assertTrue(biomes.contains(lowBiome), "Expected the target Y-band biome in the decoration set");
-        int expectedSamples = 3 * 3 * 16 * 16;
+        // Column metadata owns one 16x16 surface-biome grid; the feature decoration then samples
+        // the target section over the 3x3 neighbourhood.
+        int expectedSamples = 16 * 16 + 3 * 3 * 16 * 16;
         helper.assertTrue(
                 source.sampleCount() == expectedSamples,
                 "Expected target-section 3x3 sampling of " + expectedSamples

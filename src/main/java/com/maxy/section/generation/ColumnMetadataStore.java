@@ -1,18 +1,32 @@
 package com.maxy.section.generation;
 
 import java.util.Objects;
-import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /**
- * Per-column generation metadata index. Entries are owned by the loaded-column lifecycle and are
- * removed with the column; the store does not expose a full-height section array.
+ * In-memory view of persisted column metadata. Entries are loaded by the column lifecycle and
+ * dropped when the column unloads; the persisted file is never deleted by an unload.
  */
 public final class ColumnMetadataStore {
     private final Long2ObjectOpenHashMap<ColumnMetadata> byColumn = new Long2ObjectOpenHashMap<>();
+    @Nullable
+    private final ColumnMetadataStorage storage;
+
+    public ColumnMetadataStore() {
+        this(null);
+    }
+
+    public ColumnMetadataStore(@Nullable ColumnMetadataStorage storage) {
+        this.storage = storage;
+    }
+
+    @Nullable
+    public ColumnMetadataStorage storage() {
+        return this.storage;
+    }
 
     public void put(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
@@ -24,19 +38,36 @@ public final class ColumnMetadataStore {
         return this.byColumn.get(columnKey);
     }
 
-    public ColumnMetadata computeIfAbsent(long columnKey, Supplier<ColumnMetadata> supplier) {
+    /**
+     * Reads the persisted metadata for this column into the memory store. It never generates
+     * metadata; a column with no persisted record remains absent and its consumers fail closed.
+     */
+    @Nullable
+    public ColumnMetadata load(long columnKey) {
         ColumnMetadata existing = this.byColumn.get(columnKey);
         if (existing != null) {
             return existing;
         }
-
-        ColumnMetadata generated = Objects.requireNonNull(supplier.get(), "generated metadata");
-        if (generated.columnKey() != columnKey) {
-            throw new IllegalArgumentException(
-                    "Column metadata key " + generated.columnKey() + " does not match " + columnKey);
+        if (this.storage == null) {
+            return null;
         }
-        this.byColumn.put(columnKey, generated);
-        return generated;
+        return this.storage.load(columnKey).map(metadata -> {
+            this.byColumn.put(columnKey, metadata);
+            return metadata;
+        }).orElse(null);
+    }
+
+    /**
+     * Persists metadata and installs it in memory. Returns false when persistence is unavailable or
+     * fails; callers must treat that as a column initialization failure.
+     */
+    public boolean save(ColumnMetadata metadata) {
+        Objects.requireNonNull(metadata, "metadata");
+        if (this.storage != null && !this.storage.save(metadata)) {
+            return false;
+        }
+        this.byColumn.put(metadata.columnKey(), metadata);
+        return true;
     }
 
     @Nullable

@@ -56,7 +56,7 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasSurfaceNearTargetSection()) {
+                && session.hasNoiseCoverage()) {
             session.stageInvoker().buildSurface(session.targetChunk());
         }
         return CompletableFuture.completedFuture(session.access());
@@ -67,8 +67,7 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.CARVERS);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasNoiseCoverage()
-                && !session.isFarAboveSurface()) {
+                && session.hasNoiseCoverage()) {
             VanillaSectionTargetChunkAccess target = session.prepareCarverTarget();
             session.stageInvoker().applyCarvers(target);
         }
@@ -81,6 +80,10 @@ public final class VanillaSectionGenerationTasks {
         VanillaSectionGenerationSession session = session(context, SectionStatus.FEATURES);
         if (session.generatorKind() == VanillaSectionGeneratorKind.DEBUG) {
             session.stageInvoker().applyBiomeDecoration(session.targetChunk());
+            return CompletableFuture.completedFuture(session.access());
+        }
+        if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
+                && !session.hasNoiseCoverage()) {
             return CompletableFuture.completedFuture(session.access());
         }
         VanillaSectionFeatureRegion region = session.featureRegion();

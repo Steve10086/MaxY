@@ -4,15 +4,11 @@ import java.util.Objects;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
-import net.minecraft.server.level.ColumnPos;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.material.FluidState;
 
 /**
@@ -29,8 +25,6 @@ import net.minecraft.world.level.material.FluidState;
 public final class VanillaSectionColumnReader {
     private final ChunkAccess chunk;
     private final LevelHeightAccessor worldHeight;
-    private final ChunkGenerator generator;
-    private final RandomState randomState;
     private final ColumnGenerationContext column;
     private final int targetSectionY;
     private final int targetMinY;
@@ -44,15 +38,11 @@ public final class VanillaSectionColumnReader {
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
-            ChunkGenerator generator,
-            RandomState randomState,
             ColumnGenerationContext column,
             int targetSectionY,
             LevelChunkSection targetSection) {
         this(
                 chunk,
-                generator,
-                randomState,
                 column,
                 targetSectionY,
                 targetSection,
@@ -61,16 +51,12 @@ public final class VanillaSectionColumnReader {
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
-            ChunkGenerator generator,
-            RandomState randomState,
             ColumnGenerationContext column,
             int targetSectionY,
             LevelChunkSection targetSection,
             VanillaSectionFinalStateSource finalStateSource) {
         this(
                 chunk,
-                generator,
-                randomState,
                 column,
                 targetSectionY,
                 targetSection,
@@ -80,8 +66,6 @@ public final class VanillaSectionColumnReader {
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
-            ChunkGenerator generator,
-            RandomState randomState,
             ColumnGenerationContext column,
             int targetSectionY,
             LevelChunkSection targetSection,
@@ -89,8 +73,6 @@ public final class VanillaSectionColumnReader {
             LevelHeightAccessor worldHeight) {
         this.chunk = Objects.requireNonNull(chunk, "chunk");
         this.worldHeight = Objects.requireNonNull(worldHeight, "worldHeight");
-        this.generator = Objects.requireNonNull(generator, "generator");
-        this.randomState = Objects.requireNonNull(randomState, "randomState");
         this.column = Objects.requireNonNull(column, "column");
         this.targetSectionY = targetSectionY;
         this.targetMinY = SectionPos.sectionToBlockCoord(targetSectionY);
@@ -176,10 +158,7 @@ public final class VanillaSectionColumnReader {
     }
 
     public int height(Heightmap.Types type, int worldX, int worldZ) {
-        long key = heightKey(type, worldX, worldZ);
-        return this.column.computeIfAbsent(
-                key,
-                () -> this.generator.getBaseHeight(worldX, worldZ, type, this.worldHeight, this.randomState));
+        return this.column.height(type, worldX, worldZ);
     }
 
     public int noiseColumnSamples() {
@@ -198,7 +177,4 @@ public final class VanillaSectionColumnReader {
         return this.baseNoiseFallbackReads;
     }
 
-    private static long heightKey(Heightmap.Types type, int worldX, int worldZ) {
-        return ColumnPos.asLong(worldX, worldZ) ^ ((long) (type.ordinal() + 1) << 56);
-    }
 }

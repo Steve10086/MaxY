@@ -1,5 +1,7 @@
 package com.maxy.section.generation;
 
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.Objects;
 
 import javax.annotation.Nullable;
@@ -16,14 +18,10 @@ import net.minecraft.world.level.levelgen.RandomState;
 /**
  * Immutable column-scoped 2D metadata.
  *
- * <p>This is the P3 column contract for the data that is safe to snapshot per column: 16x16
- * surface heights and surface biomes. It deliberately contains no section array, no block
- * storage, no structure starts/references and no live {@code LevelChunk}. 3D data (noise, carvers,
- * features, caves) stays in sparse section storage and is never copied here.</p>
- *
- * <p>The metadata is produced from the existing generator's base-height and biome source, not
- * from a live column's section array. That keeps a fresh, not-yet-materialized column usable
- * without a column fallback.</p>
+ * <p>This is column data, not a section-time sampler. It owns the 16x16 surface heightmaps and
+ * surface biomes produced when the column enters generation, and it contains no level, generator
+ * or random-state references. Section stages may only read this snapshot; a missing snapshot is a
+ * column-initialization failure, not something a section is allowed to recreate.</p>
  */
 public final class ColumnMetadata {
     public static final int COLUMN_WIDTH = 16;
@@ -32,60 +30,57 @@ public final class ColumnMetadata {
     private final long columnKey;
     private final int minSection;
     private final int maxSection;
-    private final int[] surfaceHeights;
+    private final Map<Heightmap.Types, int[]> heights;
     private final Holder<Biome>[] surfaceBiomes;
-    private final boolean[] heightComputed;
-    private final boolean[] biomeComputed;
-    @Nullable
-    private final ServerLevel level;
-    @Nullable
-    private final ChunkGenerator generator;
-    @Nullable
-    private final RandomState randomState;
     private final int minBlockX;
     private final int minBlockZ;
 
+    /**
+     * Test/fixture constructor. It supplies the primary {@link Heightmap.Types#WORLD_SURFACE_WG}
+     * grid only; production metadata is created through {@link #generate(ServerLevel, ChunkPos,
+     * ChunkGenerator, RandomState)}.
+     */
     public ColumnMetadata(
             long columnKey,
             int minSection,
             int maxSection,
             int[] surfaceHeights,
             Holder<Biome>[] surfaceBiomes) {
-        this(columnKey, minSection, maxSection, surfaceHeights, surfaceBiomes, null, null, null, 0, 0);
-        java.util.Arrays.fill(this.heightComputed, true);
-        java.util.Arrays.fill(this.biomeComputed, true);
+        this(columnKey, minSection, maxSection, primaryHeights(surfaceHeights), surfaceBiomes);
     }
 
-    private ColumnMetadata(
+    public ColumnMetadata(
             long columnKey,
             int minSection,
             int maxSection,
-            int[] surfaceHeights,
-            Holder<Biome>[] surfaceBiomes,
-            @Nullable ServerLevel level,
-            @Nullable ChunkGenerator generator,
-            @Nullable RandomState randomState,
-            int minBlockX,
-            int minBlockZ) {
+            Map<Heightmap.Types, int[]> heights,
+            Holder<Biome>[] surfaceBiomes) {
         if (maxSection <= minSection) {
             throw new IllegalArgumentException("Column section range must not be empty");
         }
-        if (surfaceHeights.length != SURFACE_VALUE_COUNT || surfaceBiomes.length != SURFACE_VALUE_COUNT) {
-            throw new IllegalArgumentException("Column metadata requires a 16x16 height and biome grid");
+        if (surfaceBiomes.length != SURFACE_VALUE_COUNT) {
+            throw new IllegalArgumentException("Column metadata requires a 16x16 biome grid");
+        }
+        for (Map.Entry<Heightmap.Types, int[]> entry : heights.entrySet()) {
+            if (entry.getValue().length != SURFACE_VALUE_COUNT) {
+                throw new IllegalArgumentException(
+                        "Column heightmap " + entry.getKey() + " requires a 16x16 grid");
+            }
+        }
+        if (!heights.containsKey(Heightmap.Types.WORLD_SURFACE_WG)) {
+            throw new IllegalArgumentException("Column metadata requires WORLD_SURFACE_WG heights");
         }
 
         this.columnKey = columnKey;
         this.minSection = minSection;
         this.maxSection = maxSection;
-        this.surfaceHeights = surfaceHeights;
-        this.surfaceBiomes = surfaceBiomes;
-        this.heightComputed = new boolean[SURFACE_VALUE_COUNT];
-        this.biomeComputed = new boolean[SURFACE_VALUE_COUNT];
-        this.level = level;
-        this.generator = generator;
-        this.randomState = randomState;
-        this.minBlockX = minBlockX;
-        this.minBlockZ = minBlockZ;
+        this.heights = new EnumMap<>(Heightmap.Types.class);
+        for (Map.Entry<Heightmap.Types, int[]> entry : heights.entrySet()) {
+            this.heights.put(entry.getKey(), entry.getValue().clone());
+        }
+        this.surfaceBiomes = surfaceBiomes.clone();
+        this.minBlockX = ChunkPos.getX(columnKey) * COLUMN_WIDTH;
+        this.minBlockZ = ChunkPos.getZ(columnKey) * COLUMN_WIDTH;
     }
 
     public static ColumnMetadata generate(ServerLevel level, ChunkPos columnPos) {
@@ -102,25 +97,100 @@ public final class ColumnMetadata {
             ChunkPos columnPos,
             ChunkGenerator generator,
             RandomState randomState) {
+        return generate(level, columnPos, generator, randomState, true);
+    }
+
+    /**
+     * Test-fixture variant. It computes only the primary surface grid and aliases it for the other
+     * heightmap types. Production always uses {@link #generate(ServerLevel, ChunkPos,
+     * ChunkGenerator, RandomState)} so section stages never see a partially populated snapshot.
+     */
+    public static ColumnMetadata generateSurfaceOnly(ServerLevel level, ChunkPos columnPos) {
+        Objects.requireNonNull(level, "level");
+        return generate(
+                level,
+                columnPos,
+                level.getChunkSource().getGenerator(),
+                level.getChunkSource().randomState(),
+                false);
+    }
+
+    public static ColumnMetadata generateSurfaceOnly(
+            ServerLevel level,
+            ChunkPos columnPos,
+            ChunkGenerator generator,
+            RandomState randomState) {
+        return generate(level, columnPos, generator, randomState, false);
+    }
+
+    private static ColumnMetadata generate(
+            ServerLevel level,
+            ChunkPos columnPos,
+            ChunkGenerator generator,
+            RandomState randomState,
+            boolean allHeightmaps) {
         Objects.requireNonNull(level, "level");
         Objects.requireNonNull(columnPos, "columnPos");
         Objects.requireNonNull(generator, "generator");
         Objects.requireNonNull(randomState, "randomState");
-        int[] heights = new int[SURFACE_VALUE_COUNT];
+
+        Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
+        int[] surface = new int[SURFACE_VALUE_COUNT];
+        for (int z = 0; z < COLUMN_WIDTH; z++) {
+            for (int x = 0; x < COLUMN_WIDTH; x++) {
+                surface[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
+                        columnPos.getMinBlockX() + x,
+                        columnPos.getMinBlockZ() + z,
+                        Heightmap.Types.WORLD_SURFACE_WG,
+                        level,
+                        randomState);
+            }
+        }
+        heights.put(Heightmap.Types.WORLD_SURFACE_WG, surface);
+
+        if (allHeightmaps) {
+            for (Heightmap.Types type : Heightmap.Types.values()) {
+                if (type == Heightmap.Types.WORLD_SURFACE_WG) {
+                    continue;
+                }
+                int[] values = new int[SURFACE_VALUE_COUNT];
+                for (int z = 0; z < COLUMN_WIDTH; z++) {
+                    for (int x = 0; x < COLUMN_WIDTH; x++) {
+                        values[z * COLUMN_WIDTH + x] = generator.getBaseHeight(
+                                columnPos.getMinBlockX() + x,
+                                columnPos.getMinBlockZ() + z,
+                                type,
+                                level,
+                                randomState);
+                    }
+                }
+                heights.put(type, values);
+            }
+        } else {
+            for (Heightmap.Types type : Heightmap.Types.values()) {
+                heights.putIfAbsent(type, surface);
+            }
+        }
+
         @SuppressWarnings("unchecked")
         Holder<Biome>[] biomes = new Holder[SURFACE_VALUE_COUNT];
+        for (int z = 0; z < COLUMN_WIDTH; z++) {
+            for (int x = 0; x < COLUMN_WIDTH; x++) {
+                int index = z * COLUMN_WIDTH + x;
+                biomes[index] = generator.getBiomeSource().getNoiseBiome(
+                        QuartPos.fromBlock(columnPos.getMinBlockX() + x),
+                        QuartPos.fromBlock(surface[index]),
+                        QuartPos.fromBlock(columnPos.getMinBlockZ() + z),
+                        randomState.sampler());
+            }
+        }
 
         return new ColumnMetadata(
                 columnPos.toLong(),
                 level.getMinSection(),
                 level.getMaxSection(),
                 heights,
-                biomes,
-                level,
-                generator,
-                randomState,
-                columnPos.getMinBlockX(),
-                columnPos.getMinBlockZ());
+                biomes);
     }
 
     public long columnKey() {
@@ -135,43 +205,65 @@ public final class ColumnMetadata {
         return this.maxSection;
     }
 
+    public int minBlockX() {
+        return this.minBlockX;
+    }
+
+    public int minBlockZ() {
+        return this.minBlockZ;
+    }
+
     public int surfaceHeight(int localX, int localZ) {
-        int index = index(localX, localZ);
-        if (!this.heightComputed[index]) {
-            if (this.generator == null || this.level == null || this.randomState == null) {
-                throw new IllegalStateException("Column metadata has no surface sampler");
-            }
-            this.surfaceHeights[index] = this.generator.getBaseHeight(
-                    this.minBlockX + localX,
-                    this.minBlockZ + localZ,
-                    Heightmap.Types.WORLD_SURFACE_WG,
-                    this.level,
-                    this.randomState);
-            this.heightComputed[index] = true;
+        return this.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ);
+    }
+
+    public int height(Heightmap.Types type, int localX, int localZ) {
+        int[] values = this.heights.get(Objects.requireNonNull(type, "type"));
+        if (values == null) {
+            throw new ColumnMetadataUnavailableException(
+                    this.columnKey, "missing heightmap " + type);
         }
-        return this.surfaceHeights[index];
+        return values[index(localX, localZ)];
+    }
+
+    /**
+     * Resolves a heightmap query in world coordinates. The column must own the requested block
+     * column; callers that need a neighbour must resolve that neighbour's metadata separately.
+     */
+    public int heightAtWorld(Heightmap.Types type, int worldX, int worldZ) {
+        int localX = worldX - this.minBlockX;
+        int localZ = worldZ - this.minBlockZ;
+        if (localX < 0 || localX >= COLUMN_WIDTH || localZ < 0 || localZ >= COLUMN_WIDTH) {
+            throw new ColumnMetadataUnavailableException(
+                    this.columnKey, "block column (" + worldX + ", " + worldZ + ") is outside this column");
+        }
+        return this.height(type, localX, localZ);
     }
 
     @Nullable
     public Holder<Biome> surfaceBiome(int localX, int localZ) {
-        int index = index(localX, localZ);
-        if (!this.biomeComputed[index]) {
-            if (this.generator == null || this.randomState == null) {
-                throw new IllegalStateException("Column metadata has no surface sampler");
-            }
-            int height = this.surfaceHeight(localX, localZ);
-            this.surfaceBiomes[index] = this.generator.getBiomeSource().getNoiseBiome(
-                    QuartPos.fromBlock(this.minBlockX + localX),
-                    QuartPos.fromBlock(height),
-                    QuartPos.fromBlock(this.minBlockZ + localZ),
-                    this.randomState.sampler());
-            this.biomeComputed[index] = true;
-        }
-        return this.surfaceBiomes[index];
+        return this.surfaceBiomes[index(localX, localZ)];
+    }
+
+    public int[] surfaceHeights() {
+        return this.heights.get(Heightmap.Types.WORLD_SURFACE_WG).clone();
+    }
+
+    public Holder<Biome>[] surfaceBiomes() {
+        return this.surfaceBiomes.clone();
     }
 
     public int surfaceValueCount() {
-        return this.surfaceHeights.length + this.surfaceBiomes.length;
+        return SURFACE_VALUE_COUNT * 2;
+    }
+
+    private static Map<Heightmap.Types, int[]> primaryHeights(int[] surfaceHeights) {
+        if (surfaceHeights.length != SURFACE_VALUE_COUNT) {
+            throw new IllegalArgumentException("Column metadata requires a 16x16 height grid");
+        }
+        Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
+        heights.put(Heightmap.Types.WORLD_SURFACE_WG, surfaceHeights.clone());
+        return heights;
     }
 
     private static int index(int localX, int localZ) {

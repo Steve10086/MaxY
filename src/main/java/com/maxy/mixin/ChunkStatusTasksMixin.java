@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import com.maxy.section.SectionRuntime;
 import com.maxy.section.contract.VanillaCompat;
 import com.maxy.section.generation.SectionWorldgenEntry;
 
@@ -32,6 +33,7 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
+            SectionRuntime.ensureColumnMetadataForGeneration(context.level(), chunk.getPos());
             cir.setReturnValue(CompletableFuture.completedFuture(chunk));
         }
     }

@@ -26,16 +26,30 @@ public final class VanillaColumnGenerationContext {
      * The metadata is the authority; the live column is only an optional compatibility handle.
      */
     public VanillaColumnGenerationContext(long columnKey, ColumnMetadata metadata) {
+        this(columnKey, metadata, key -> {
+            throw new ColumnMetadataUnavailableException(key, "generation context has no metadata provider");
+        });
+    }
+
+    public VanillaColumnGenerationContext(
+            long columnKey, ColumnMetadata metadata, ColumnMetadataProvider metadataProvider) {
         this.column = null;
         this.metadata = Objects.requireNonNull(metadata, "metadata");
         if (metadata.columnKey() != columnKey) {
             throw new IllegalArgumentException(
                     "Column metadata key " + metadata.columnKey() + " does not match " + columnKey);
         }
-        this.cache = new ColumnGenerationContext(columnKey);
+        this.cache = new ColumnGenerationContext(columnKey, metadata, metadataProvider);
     }
 
     public VanillaColumnGenerationContext(ColumnStore column, ColumnMetadata metadata) {
+        this(column, metadata, key -> {
+            throw new ColumnMetadataUnavailableException(key, "generation context has no metadata provider");
+        });
+    }
+
+    public VanillaColumnGenerationContext(
+            ColumnStore column, ColumnMetadata metadata, ColumnMetadataProvider metadataProvider) {
         this.column = Objects.requireNonNull(column, "column");
         this.metadata = Objects.requireNonNull(metadata, "metadata");
         if (metadata.columnKey() != column.chunkKey()) {
@@ -43,7 +57,7 @@ public final class VanillaColumnGenerationContext {
                     "Column metadata key " + metadata.columnKey()
                             + " does not match column " + column.chunkKey());
         }
-        this.cache = new ColumnGenerationContext(column.chunkKey());
+        this.cache = new ColumnGenerationContext(column.chunkKey(), metadata, metadataProvider);
     }
 
     @Nullable
