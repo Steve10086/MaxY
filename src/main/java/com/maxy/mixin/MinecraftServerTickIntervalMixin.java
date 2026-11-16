@@ -24,11 +24,15 @@ public abstract class MinecraftServerTickIntervalMixin {
     @Shadow
     private long lastTickNanos;
 
+    @Shadow
+    private long idleTimeNanos;
+
     @Inject(method = "logFullTickTime", at = @At("HEAD"))
     private void maxy$recordFullTickInterval(CallbackInfo callback) {
         if (this.lastTickNanos == 0L) {
             return;
         }
-        ServerTickProfiler.recordFullTickInterval(Util.getNanos() - this.lastTickNanos);
+        long interval = Util.getNanos() - this.lastTickNanos;
+        ServerTickProfiler.recordFullTickInterval(interval, interval - this.idleTimeNanos);
     }
 }

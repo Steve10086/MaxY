@@ -19,6 +19,7 @@ public final class ServerTickProfiler {
             Math.max(20, Integer.getInteger("maxy.benchmark.window", 200));
     private static final long[] SAMPLES = new long[WINDOW_SIZE];
     private static final long[] FULL_TICK_SAMPLES = new long[WINDOW_SIZE];
+    private static final long[] FULL_BUSY_SAMPLES = new long[WINDOW_SIZE];
 
     private static long tickStartNanos;
     private static int sampleCount;
@@ -64,13 +65,15 @@ public final class ServerTickProfiler {
      * F3+2 TPS chart. Unlike {@link #onServerTickPost}, this interval includes the wait between
      * ticks and survives a server thread that is stuck inside a tick once it finally returns.
      */
-    public static void recordFullTickInterval(long nanos) {
+    public static void recordFullTickInterval(long nanos, long busyNanos) {
         if (!PERIODIC || nanos <= 0L) {
             return;
         }
 
         fullTickTotal++;
-        FULL_TICK_SAMPLES[fullTickSampleCount++] = nanos;
+        FULL_TICK_SAMPLES[fullTickSampleCount] = nanos;
+        FULL_BUSY_SAMPLES[fullTickSampleCount] = Math.max(0L, busyNanos);
+        fullTickSampleCount++;
         if (fullTickSampleCount < FULL_TICK_SAMPLES.length) {
             return;
         }
@@ -93,17 +96,26 @@ public final class ServerTickProfiler {
 
     private static void reportFullTicksAndReset() {
         long[] sorted = Arrays.copyOf(FULL_TICK_SAMPLES, fullTickSampleCount);
+        long[] busy = Arrays.copyOf(FULL_BUSY_SAMPLES, fullTickSampleCount);
         Arrays.sort(sorted);
+        Arrays.sort(busy);
         MaxYMod.LOGGER.info(
-                "[MaxYBenchmark] fullTick ticks={} window={} p50Ms={} p90Ms={} p95Ms={} p99Ms={} p99.9Ms={} maxMs={}",
+                "[MaxYBenchmark] fullTick ticks={} window={} avgMs={} minMs={} p50Ms={} p90Ms={} p95Ms={} p99Ms={} p99.9Ms={} maxMs={} "
+                        + "busyAvgMs={} busyP50Ms={} busyP99Ms={} busyMaxMs={}",
                 fullTickTotal,
                 fullTickSampleCount,
+                millis(average(sorted)),
+                millis(sorted[0]),
                 millis(percentile(sorted, 0.50D)),
                 millis(percentile(sorted, 0.90D)),
                 millis(percentile(sorted, 0.95D)),
                 millis(percentile(sorted, 0.99D)),
                 millis(percentile(sorted, 0.999D)),
-                millis(sorted[sorted.length - 1]));
+                millis(sorted[sorted.length - 1]),
+                millis(average(busy)),
+                millis(percentile(busy, 0.50D)),
+                millis(percentile(busy, 0.99D)),
+                millis(busy[busy.length - 1]));
         fullTickSampleCount = 0;
     }
 
@@ -134,6 +146,14 @@ public final class ServerTickProfiler {
     private static long percentile(long[] sorted, double percentile) {
         int index = (int) Math.ceil(percentile * sorted.length) - 1;
         return sorted[Math.max(0, Math.min(sorted.length - 1, index))];
+    }
+
+    private static long average(long[] values) {
+        long sum = 0L;
+        for (long value : values) {
+            sum += value;
+        }
+        return values.length == 0 ? 0L : sum / values.length;
     }
 
     private static String millis(long nanos) {
