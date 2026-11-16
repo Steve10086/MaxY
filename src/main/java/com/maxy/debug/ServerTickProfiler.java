@@ -15,7 +15,8 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 @EventBusSubscriber(modid = MaxYMod.MODID)
 public final class ServerTickProfiler {
     private static final boolean PERIODIC = Boolean.getBoolean("maxy.benchmark.periodic");
-    private static final int WINDOW_SIZE = 200;
+    private static final int WINDOW_SIZE =
+            Math.max(20, Integer.getInteger("maxy.benchmark.window", 200));
     private static final long[] SAMPLES = new long[WINDOW_SIZE];
 
     private static long tickStartNanos;

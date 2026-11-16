@@ -124,6 +124,39 @@ The fix:
 This is a correctness fix, not a benchmark workaround: the same loop could also permanently block
 network light readiness and keep the column in `pendingSkyLightChunks`.
 
+### Out-of-column generation dependency loop
+
+A second, larger cause was reproduced while sampling server ticks in the real `maxy_tall` world at
+`393.214/-34.115/-190.211`. The player was at the bottom of the dimension, and section generation
+planned a FEATURES write-neighbour at `sectionY=-5` for a column whose `minSection` is `-4`.
+
+The production runner rejected that dependency by throwing:
+
+```text
+Section (25, -5, -13) is outside column [25, -13]
+```
+
+The scheduler treated it as a failed task, retried it, and logged a full stack trace on every
+attempt. Because the player was standing still, the active view did not cancel those tasks; moving
+cancels/replaces enough of them to make the load lower, which matches the observed "idle is worse
+than moving" behavior. This was not a rebuild-command cost.
+
+The fix treats a section outside its loaded column as an empty, completed dependency instead of a
+failure. It no longer logs, throws, or retries that dependency.
+
+Server-tick percentile samples from the same scene with the 100-tick window:
+
+| Sample | p50 | p90 | p95 | p99 | max |
+|---|---:|---:|---:|---:|---:|
+| Before fix (startup window) | 28.474 ms | 61.762 ms | 163.714 ms | 1078.686 ms | 1349.696 ms |
+| After fix (next window) | 25.808 ms | 51.989 ms | 55.802 ms | 79.226 ms | 82.702 ms |
+
+The before window contains the repeated exception/stack-trace path; the after window has no
+out-of-column failure. The benchmark also exposed a separate structural cost that is not yet
+closed: at view distance 32 the section view still creates sparse holders/tickets for every section
+in the 3D view (`active=847`, `holders=27380`, `ticketPositions=27380`), which is the main remaining
+p50 cost. That is a section-view ticket-sparsity issue, not the exception loop above.
+
 ## Verification
 
 - `gradlew test`: passed.

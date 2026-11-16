@@ -6,6 +6,8 @@ param(
     [string]$Teleport = '331.339,4.602,-179.081',
     [int]$TimeoutSeconds = 1800,
     [int]$CompleteExitTimeoutSeconds = 120,
+    [int]$ServerTickWindow = 100,
+    [switch]$ServerTickPercentiles,
     [switch]$ResetWorld
 )
 
@@ -101,6 +103,9 @@ Remove-Item -LiteralPath $ConsoleLog, $ErrorLog, $SummaryLog, $CsvLog -Force -Er
 $command = "gradlew.bat runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
 $command = "$command -PmaxyMovementBenchmark=true"
 $command = "$command -PmaxyBenchmarkCsv=logs/h3b-movement-ticks.csv"
+if ($ServerTickPercentiles) {
+    $command = "$command -PmaxyBenchmarkPeriodic=true -PmaxyBenchmarkWindow=$ServerTickWindow"
+}
 if (-not [string]::IsNullOrWhiteSpace($Teleport)) {
     $command = "$command -PmaxyAutotestTeleport=$Teleport"
 }
@@ -167,6 +172,7 @@ if (-not [string]::IsNullOrWhiteSpace($errText)) {
 
 $patterns = @(
     '\[MaxYMovementBenchmark\] (WORLD_READY|SCENARIO_START|PLAYER_PREPARE|SETTLE_FLUSH|SETTLE_DONE|SETTLE_TIMEOUT|PLAN_ARM|PLAN_DRAIN_START|PLAN_DRAIN_DONE|WINDOW_START|WINDOW |WINDOW_OPS|WINDOW_STATE|WINDOW_WORST|PLAN_DONE|RESTORE|COMPLETE)',
+    '\[MaxYBenchmark\] serverTick',
     "Can't keep up",
     'Running .*ms behind'
 )

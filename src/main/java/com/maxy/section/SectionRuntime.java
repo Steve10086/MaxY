@@ -1496,6 +1496,22 @@ public final class SectionRuntime {
         this.flushPendingEntityActivations();
         this.flushSectionNetwork();
         this.lastTickNanos = System.nanoTime() - startNanos;
+        if (Boolean.getBoolean("maxy.benchmark.instrument")
+                && this.tickCount > 0
+                && this.tickCount % 100 == 0) {
+            MaxYMod.LOGGER.info(
+                    "[MaxYBenchmark] sectionQueues tick={} active={} holders={} ticketPositions={} "
+                            + "entityExtract={} reextract={} skyPending={} networkPending={} lightWaiting={}",
+                    this.tickCount,
+                    this.activeCounts.size(),
+                    this.sectionMap.size(),
+                    this.distanceManager.size(),
+                    this.chunksNeedingEntityExtraction.size(),
+                    this.chunksNeedingReextraction.size(),
+                    this.pendingSkyLightChunks.size(),
+                    this.pendingSectionNetworkCount(),
+                    this.generatedSectionLifecycle.metrics().lightWaitingSections());
+        }
     }
 
     private void applyChangedLevel(long pos) {
@@ -3180,8 +3196,7 @@ public final class SectionRuntime {
         } else {
             LevelChunk chunk = column.getChunk();
             if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
-                throw new IllegalArgumentException(
-                        "Section " + formatPos(sectionPos) + " is outside column " + chunk.getPos());
+                return outOfColumnSectionResult(run);
             }
 
             if (generator == null && finalStateSource == null) {
@@ -3232,6 +3247,20 @@ public final class SectionRuntime {
         }
 
         return result;
+    }
+
+    private static SectionGenerationExecutor.SectionGenerationResult outOfColumnSectionResult(
+            SectionGenerationRun run) {
+        return new SectionGenerationExecutor.SectionGenerationResult(
+                run.sectionPos(),
+                run.fromStatus(),
+                run.targetStatus(),
+                List.of(run.targetStatus()),
+                run.access(),
+                List.of(),
+                null,
+                null,
+                0);
     }
 
     private static SectionGenerationExecutor.SectionGenerationResult deferredScheduledGeneration(

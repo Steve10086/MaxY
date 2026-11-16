@@ -98,6 +98,8 @@ neoForge {
                 systemProperty 'maxy.benchmark.instrument', 'true'
                 systemProperty 'maxy.benchmark.periodic',
                         project.findProperty('maxyBenchmarkPeriodic')?.toString() ?: 'false'
+                systemProperty 'maxy.benchmark.window',
+                        project.findProperty('maxyBenchmarkWindow')?.toString() ?: '200'
                 systemProperty 'maxy.benchmark.csv',
                         project.findProperty('maxyBenchmarkCsv')?.toString() ?: 'logs/maxy-h3b-ticks.csv'
             }
