@@ -96,23 +96,42 @@ Final-state reads for CARVERS/FEATURES now consult both the generated window and
 `SectionStore` sections. A loaded-but-placeholder chunk is no longer treated as final; a
 dematerialized section with stored CARVERS-or-later content is.
 
-## In-game lag observation
+## Idle lag root cause: sky-light retry loop
 
-The 2026-11-16 client log shows rebuild at 12:39:04-12:39:36, then a 63.4 s tick gap at
-12:39:49 that coincides with `Saving and pausing game...`. No exception or MaxY generation error
-accompanies it. A later screenshot showed `Integrated server @ 3516.3/50.0 ms` while the matching
-log had no `Can't keep up` after the rebuild; that is consistent with a paused/unfocused integrated
-server showing a stale average. The log does not establish that rebuild itself causes a sustained
-TPS collapse; the command now reports its synchronous invalidation cost so the next run can
-separate command work from save/light backlog. If low TPS persists while F3+2 TPS is live (not
-paused), capture a Spark profile rather than attributing it from the tick-gap message alone.
+The F3+2 graph in the 2026-11-16 client screenshot shows a real server-tick problem independent of
+rebuild: 586 ms average, 7538 ms maximum, with long idle gaps while the player stood still. This is
+not explained by the rebuild command's 0-1 ms synchronous cost and must not be attributed to the
+operator pausing the game.
+
+The runtime had a self-sustaining sky-light retry loop:
+
+- `ThreadedLevelLightEngine.maxy$enableSection` only enabled the **BLOCK** light storage, while
+  `hasMissingSkyLightData` checks the **SKY** layer.
+- When a loaded, non-air section had no SKY `DataLayer`, `flushSkyLightChunk` re-added the chunk to
+  `pendingSkyLightChunks` and requested `markAllColumnsDirty` + `propagateLightSources` again on the
+  next tick.
+- Each retry therefore performed 256 column `checkBlock` calls and a full-column propagation, then
+  found the same missing SKY layer and repeated the work forever. No player action was required.
+
+The fix:
+
+- section light enable/disable now applies to both BLOCK and SKY storages;
+- missing sky sections are re-enabled individually instead of marking every column dirty;
+- retry is bounded by a 20-tick cooldown and no longer requests full propagation on every retry;
+- full propagation only runs for an explicit `consumeFullPropagationRequest`, never from the
+  per-tick self-report.
+
+This is a correctness fix, not a benchmark workaround: the same loop could also permanently block
+network light readiness and keep the column in `pendingSkyLightChunks`.
 
 ## Verification
 
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: **138/138 required tests passed** in 5.281 min.
+- GameTest: **138/138 required tests passed** in 5.900 min.
+- Sky-light idle fix ran in the same gate: both layers are enabled, and missing sky sections no
+  longer trigger a per-tick full propagation loop.
 - The generated-window replacement test now asserts a relative window size, so it verifies
   "replacement does not grow the window" without depending on unrelated entries in the shared
   runtime.

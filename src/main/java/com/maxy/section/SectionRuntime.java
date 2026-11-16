@@ -121,6 +121,7 @@ public final class SectionRuntime {
     private final SectionGenerationPinListener generationPins;
     private final SectionGenerationDriver generationDriver;
     private final Long2IntOpenHashMap generationColumnPins;
+    private final Long2IntOpenHashMap skyLightRetryAtTick;
     private final Long2ObjectOpenHashMap<CompletableFuture<SectionGenerationScheduler.RequestResult>>
             pendingGeneratedAccess;
     private final ArrayDeque<Long> completedGeneratedAccess;
@@ -222,6 +223,7 @@ public final class SectionRuntime {
         this.generatedFeatureSectionsByChunk = new Long2ObjectOpenHashMap<>();
         this.pendingRebuildsByChunk = new Long2ObjectOpenHashMap<>();
         this.generationColumnPins = new Long2IntOpenHashMap();
+        this.skyLightRetryAtTick = new Long2IntOpenHashMap();
         this.pendingGeneratedAccess = new Long2ObjectOpenHashMap<>();
         this.completedGeneratedAccess = new ArrayDeque<>();
         this.generationPins = new RuntimeGenerationPins();
@@ -1870,6 +1872,7 @@ public final class SectionRuntime {
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
         this.pendingSkyLightChunks.remove(chunkKey);
+        this.skyLightRetryAtTick.remove(chunkKey);
         if (((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources) {
             sources.onColumnUnloaded();
         }
@@ -2920,6 +2923,7 @@ public final class SectionRuntime {
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
         this.pendingSkyLightChunks.clear();
+        this.skyLightRetryAtTick.clear();
         this.pendingVisibilityChanges.clear();
         this.pendingEntityActivations.clear();
         this.pendingNetworkSections.clear();
@@ -3670,11 +3674,55 @@ public final class SectionRuntime {
             this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
         }
 
-        if (this.hasMissingSkyLightData(chunk)) {
-            this.pendingSkyLightChunks.add(chunkKey);
-            sources.markAllColumnsDirty();
-            sources.requestFullPropagation();
+        if (!this.hasMissingSkyLightData(chunk)) {
+            this.skyLightRetryAtTick.remove(chunkKey);
+            return;
         }
+
+        this.enableMissingSkyLightSections(chunk);
+        if (!this.hasMissingSkyLightData(chunk)) {
+            this.skyLightRetryAtTick.remove(chunkKey);
+            return;
+        }
+
+        int retryAt = this.skyLightRetryAtTick.getOrDefault(chunkKey, 0);
+        if (this.tickCount < retryAt) {
+            this.pendingSkyLightChunks.add(chunkKey);
+            return;
+        }
+
+        int nextRetryAt = (int) Math.min(Integer.MAX_VALUE, this.tickCount + 20L);
+        this.skyLightRetryAtTick.put(chunkKey, nextRetryAt);
+        this.pendingSkyLightChunks.add(chunkKey);
+    }
+
+    private void enableMissingSkyLightSections(LevelChunk chunk) {
+        LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
+        if (skyLight == null) {
+            return;
+        }
+
+        ColumnSectionIndex columnIndex = this.columnSections.get(chunk.getPos().toLong());
+        if (columnIndex == null) {
+            return;
+        }
+
+        columnIndex.materializedSections().forEach(pos -> {
+            int sectionY = SectionPos.y(pos);
+            int index = chunk.getSectionIndexFromSectionY(sectionY);
+            if (index < 0) {
+                return;
+            }
+            LevelChunkSection section = chunk.getSection(index);
+            if (section == null || section.hasOnlyAir()) {
+                return;
+            }
+
+            SectionPos sectionPos = SectionPos.of(pos);
+            if (skyLight.getDataLayerData(sectionPos) == null) {
+                this.lightLifecycle.onSectionLoaded(pos, chunk, section);
+            }
+        });
     }
 
     private boolean hasMissingSkyLightData(LevelChunk chunk) {

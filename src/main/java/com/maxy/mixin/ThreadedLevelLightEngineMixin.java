@@ -115,13 +115,16 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
                 continue;
             }
 
-            LayerLightEventListener listener = ((LevelLightEngine) (Object) this).getLayerListener(LightLayer.BLOCK);
-            if (listener instanceof LightEngineAccessor accessor
-                    && accessor.maxy$getStorage() instanceof SectionLightStorageAccess storage) {
-                if (operation[1] == MAXY_ENABLE) {
-                    storage.maxy$enableSection(operation[0]);
-                } else {
-                    storage.maxy$disableSection(operation[0]);
+            for (LightLayer layer : LightLayer.values()) {
+                LayerLightEventListener listener =
+                        ((LevelLightEngine) (Object) this).getLayerListener(layer);
+                if (listener instanceof LightEngineAccessor accessor
+                        && accessor.maxy$getStorage() instanceof SectionLightStorageAccess storage) {
+                    if (operation[1] == MAXY_ENABLE) {
+                        storage.maxy$enableSection(operation[0]);
+                    } else {
+                        storage.maxy$disableSection(operation[0]);
+                    }
                 }
             }
         }
