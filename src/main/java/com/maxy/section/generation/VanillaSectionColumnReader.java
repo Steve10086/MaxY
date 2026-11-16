@@ -2,13 +2,11 @@ package com.maxy.section.generation;
 
 import java.util.Objects;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ColumnPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
-import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -23,8 +21,9 @@ import net.minecraft.world.level.material.FluidState;
  * <p>The reader never writes and never materializes another section. Blocks inside the target
  * section are served from the in-progress output section; blocks outside it are served from the
  * read-only final-state source when the column is already loaded, then from an already populated
- * neighbour section, otherwise from a lazy vanilla noise column. All noise columns are transient
- * read caches scoped to the stage, not persisted section data. Base-noise fallback reads and
+ * neighbour section. If neither is available the read is reported as a base-noise fallback and
+ * returns air; it deliberately does not create a full-column {@code NoiseColumn}, because that
+ * turns one surface read into a whole-column noise build. Base-noise fallback reads and
  * final-state hits are counted separately.</p>
  */
 public final class VanillaSectionColumnReader {
@@ -37,8 +36,6 @@ public final class VanillaSectionColumnReader {
     private final int targetMaxY;
     private final LevelChunkSection targetSection;
     private final VanillaSectionFinalStateSource finalStateSource;
-    private final Long2ObjectOpenHashMap<NoiseColumn> columns = new Long2ObjectOpenHashMap<>();
-
     private int noiseColumnSamples;
     private int neighbourSectionReads;
     private int finalStateReads;
@@ -143,7 +140,7 @@ public final class VanillaSectionColumnReader {
         }
 
         this.baseNoiseFallbackReads++;
-        return this.column(pos.getX(), pos.getZ()).getBlock(y);
+        return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
     }
 
     public FluidState getFluidState(BlockPos pos) {
@@ -177,19 +174,6 @@ public final class VanillaSectionColumnReader {
 
     public int baseNoiseFallbackReads() {
         return this.baseNoiseFallbackReads;
-    }
-
-    private NoiseColumn column(int worldX, int worldZ) {
-        long key = ColumnPos.asLong(worldX, worldZ);
-        NoiseColumn cached = this.columns.get(key);
-        if (cached != null) {
-            return cached;
-        }
-
-        NoiseColumn sampled = this.generator.getBaseColumn(worldX, worldZ, this.chunk, this.randomState);
-        this.columns.put(key, sampled);
-        this.noiseColumnSamples++;
-        return sampled;
     }
 
     private static long heightKey(Heightmap.Types type, int worldX, int worldZ) {

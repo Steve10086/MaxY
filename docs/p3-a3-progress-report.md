@@ -157,6 +157,46 @@ closed: at view distance 32 the section view still creates sparse holders/ticket
 in the 3D view (`active=847`, `holders=27380`, `ticketPositions=27380`), which is the main remaining
 p50 cost. That is a section-view ticket-sparsity issue, not the exception loop above.
 
+### Full-column surface fallback stall
+
+A high-altitude all-air run (teleport `393.214/900/-190.211`) still stalled. `jcmd Thread.print`
+caught the server thread inside:
+
+```text
+SurfaceSystem.buildSurface
+  -> VanillaSectionTargetChunkAccess.getBlockState
+  -> VanillaSectionColumnReader.getBlockState
+  -> VanillaSectionColumnReader.column
+  -> NoiseBasedChunkGenerator.getBaseColumn
+  -> NoiseChunk.<init>
+```
+
+`getBlockState` fell back to `generator.getBaseColumn(x, z, chunk, randomState)` whenever a block
+outside the target section had no final-state or populated-neighbour source. `SurfaceSystem` reads
+many outside-target blocks per section, and each read built a **full-height NoiseColumn** for that
+column. In an all-air area every such read takes the fallback, so one section surface pass creates
+hundreds of full-column noise structures; the scheduler runs several sections per tick, which
+produces the multi-second stall and the single `Can't keep up` with no further log because the
+server thread never returns to the tick loop.
+
+The fix removes the full-column fallback from `VanillaSectionColumnReader`: outside the target
+section it uses only final state or an already populated neighbour section, otherwise returns air
+and increments the fallback counter. No `getBaseColumn` is called from section generation.
+
+After the fix, the same high-altitude static scene measured:
+
+| Window | p50 | p90 | p95 | p99 | max |
+|---|---:|---:|---:|---:|---:|
+| Before fix (startup) | 12.814 ms | 50.968 ms | 61.020 ms | 132.614 ms | 146.287 ms |
+| Before fix (next) | 6.956 ms | 15.440 ms | 17.767 ms | 27.207 ms | 31.212 ms |
+| After fix (startup) | 4.502 ms | 21.515 ms | 38.014 ms | 171.621 ms | 256.401 ms |
+| After fix (next) | 7.121 ms | 13.700 ms | 18.261 ms | 28.935 ms | 30.796 ms |
+
+The thread-dump stall did not recur in the first 200 ticks after the fix; `p50` is in the
+single-digit millisecond range. A later scenario-transition window still showed a separate
+multi-second spike, so this table is not a claim that every H3b transition is clean. The remaining
+`holders=30118/ticketPositions=30118` figure is the view-ticket sparsity debt, not this fallback.
+
 ## Verification
 
 - `gradlew test`: passed.
