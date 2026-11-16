@@ -43,6 +43,7 @@ public final class MaxYCommands {
                         .then(Commands.literal("dump").executes(MaxYCommands::dump))
                         .then(Commands.literal("verify").executes(MaxYCommands::verify))
                         .then(Commands.literal("force")
+                                .executes(MaxYCommands::forcePlayerSection)
                                 .then(Commands.argument("x", IntegerArgumentType.integer())
                                         .then(Commands.argument("y", IntegerArgumentType.integer())
                                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -53,6 +54,7 @@ public final class MaxYCommands {
                                                 .then(Commands.argument("z", IntegerArgumentType.integer())
                                                         .executes(MaxYCommands::unforceSection)))))
                         .then(Commands.literal("rebuild")
+                                .executes(MaxYCommands::rebuildPlayerSection)
                                 .then(Commands.argument("x", IntegerArgumentType.integer())
                                         .then(Commands.argument("y", IntegerArgumentType.integer())
                                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -78,12 +80,31 @@ public final class MaxYCommands {
                 .then(Commands.literal("dim").executes(MaxYCommands::dim)));
     }
 
-    private static int forceSection(CommandContext<CommandSourceStack> context) {
+    private static int forcePlayerSection(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(Component.literal(
+                    "MaxY: this form requires a player; provide section coordinates explicitly."));
+            return 0;
+        }
+        return forceSectionAt(
+                source,
+                SectionPos.blockToSectionCoord(player.getBlockX()),
+                SectionPos.blockToSectionCoord(player.getBlockY()),
+                SectionPos.blockToSectionCoord(player.getBlockZ()));
+    }
+
+    private static int forceSection(CommandContext<CommandSourceStack> context) {
+        return forceSectionAt(
+                context.getSource(),
+                IntegerArgumentType.getInteger(context, "x"),
+                IntegerArgumentType.getInteger(context, "y"),
+                IntegerArgumentType.getInteger(context, "z"));
+    }
+
+    private static int forceSectionAt(CommandSourceStack source, int x, int y, int z) {
         ServerLevel level = source.getLevel();
-        int x = IntegerArgumentType.getInteger(context, "x");
-        int y = IntegerArgumentType.getInteger(context, "y");
-        int z = IntegerArgumentType.getInteger(context, "z");
         if (y < level.getMinSection() || y >= level.getMaxSection()) {
             source.sendFailure(Component.literal(
                     "MaxY: section Y must be in [" + level.getMinSection() + ", "
@@ -125,8 +146,30 @@ public final class MaxYCommands {
         return 1;
     }
 
-    private static int rebuildSection(CommandContext<CommandSourceStack> context) {
+    private static int rebuildPlayerSection(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(Component.literal(
+                    "MaxY: this form requires a player; provide section coordinates explicitly."));
+            return 0;
+        }
+        return rebuildSectionAt(
+                source,
+                SectionPos.blockToSectionCoord(player.getBlockX()),
+                SectionPos.blockToSectionCoord(player.getBlockY()),
+                SectionPos.blockToSectionCoord(player.getBlockZ()));
+    }
+
+    private static int rebuildSection(CommandContext<CommandSourceStack> context) {
+        return rebuildSectionAt(
+                context.getSource(),
+                IntegerArgumentType.getInteger(context, "x"),
+                IntegerArgumentType.getInteger(context, "y"),
+                IntegerArgumentType.getInteger(context, "z"));
+    }
+
+    private static int rebuildSectionAt(CommandSourceStack source, int x, int y, int z) {
         ServerLevel level = source.getLevel();
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime == null) {
@@ -134,9 +177,6 @@ public final class MaxYCommands {
             return 0;
         }
 
-        int x = IntegerArgumentType.getInteger(context, "x");
-        int y = IntegerArgumentType.getInteger(context, "y");
-        int z = IntegerArgumentType.getInteger(context, "z");
         if (y < level.getMinSection() || y >= level.getMaxSection()) {
             source.sendFailure(Component.literal(
                     "MaxY: section Y must be in [" + level.getMinSection() + ", "
