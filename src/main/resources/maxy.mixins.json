@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MinecraftServerMixin",
+    "MinecraftServerTickIntervalMixin",
     "ServerLevelAccessor",
     "PersistentEntitySectionManagerAccess",
     "ServerLevelMixin",

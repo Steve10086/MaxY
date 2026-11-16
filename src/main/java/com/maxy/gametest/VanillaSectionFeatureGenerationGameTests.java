@@ -116,7 +116,7 @@ public final class VanillaSectionFeatureGenerationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
-    public static void featureBiomesIncludeSurfaceAndTargetSectionOfThreeByThreeNeighbourhood(GameTestHelper helper) {
+    public static void featureBiomesIncludeTargetSectionOfThreeByThreeNeighbourhood(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         var biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
         Holder<Biome> lowBiome = biomeRegistry.getHolderOrThrow(Biomes.THE_VOID);
@@ -141,13 +141,10 @@ public final class VanillaSectionFeatureGenerationGameTests {
 
         Set<Holder<Biome>> biomes = decoration.decorationBiomes();
         helper.assertTrue(biomes.contains(lowBiome), "Expected the target Y-band biome in the decoration set");
-        helper.assertTrue(
-                biomes.contains(highBiome),
-                "Expected a biome present only above the target Y band in the north-east neighbour chunk");
-        int expectedSamples = 3 * 3 * 16 * 16 * 2;
+        int expectedSamples = 3 * 3 * 16 * 16;
         helper.assertTrue(
                 source.sampleCount() == expectedSamples,
-                "Expected surface plus target-section 3x3 sampling of " + expectedSamples
+                "Expected target-section 3x3 sampling of " + expectedSamples
                         + " biome samples, got " + source.sampleCount());
 
         int samplesAfterFirstScan = source.sampleCount();

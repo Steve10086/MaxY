@@ -15,7 +15,6 @@ import it.unimi.dsi.fastutil.ints.IntArraySet;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
-import com.maxy.section.SectionRuntime;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -199,32 +198,15 @@ public final class VanillaSectionFeatureDecoration {
 
     private Set<Holder<Biome>> sampleDecorationBiomes(ChunkPos targetChunk) {
         Set<Holder<Biome>> biomes = new ObjectArraySet<>();
-        SectionRuntime runtime = SectionRuntime.get(this.session.level());
         int sectionMinY = SectionPos.sectionToBlockCoord(this.session.sectionY());
         int sectionQuartY = QuartPos.fromBlock(sectionMinY + 8);
 
         for (int offsetX = -1; offsetX <= 1; offsetX++) {
             for (int offsetZ = -1; offsetZ <= 1; offsetZ++) {
                 ChunkPos columnPos = new ChunkPos(targetChunk.x + offsetX, targetChunk.z + offsetZ);
-                ColumnMetadata metadata = runtime == null
-                                || runtime.getColumnStore(columnPos.toLong()) == null
-                        ? null
-                        : runtime.peekColumnMetadata(columnPos.toLong());
-                if (metadata == null) {
-                    metadata = ColumnMetadata.generate(
-                            this.session.level(),
-                            columnPos,
-                            this.session.generator(),
-                            this.session.randomState());
-                }
 
                 for (int z = 0; z < ColumnMetadata.COLUMN_WIDTH; z++) {
                     for (int x = 0; x < ColumnMetadata.COLUMN_WIDTH; x++) {
-                        Holder<Biome> surfaceBiome = metadata.surfaceBiome(x, z);
-                        if (surfaceBiome != null) {
-                            biomes.add(surfaceBiome);
-                        }
-
                         int blockX = columnPos.getMinBlockX() + x;
                         int blockZ = columnPos.getMinBlockZ() + z;
                         biomes.add(this.session.generator()

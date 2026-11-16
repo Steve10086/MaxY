@@ -18,10 +18,13 @@ public final class ServerTickProfiler {
     private static final int WINDOW_SIZE =
             Math.max(20, Integer.getInteger("maxy.benchmark.window", 200));
     private static final long[] SAMPLES = new long[WINDOW_SIZE];
+    private static final long[] FULL_TICK_SAMPLES = new long[WINDOW_SIZE];
 
     private static long tickStartNanos;
     private static int sampleCount;
+    private static int fullTickSampleCount;
     private static long totalTicks;
+    private static long fullTickTotal;
 
     private ServerTickProfiler() {
     }
@@ -56,18 +59,52 @@ public final class ServerTickProfiler {
         reportAndReset();
     }
 
+    /**
+     * Called from {@code MinecraftServer.logFullTickTime}, i.e. the same sample point as the
+     * F3+2 TPS chart. Unlike {@link #onServerTickPost}, this interval includes the wait between
+     * ticks and survives a server thread that is stuck inside a tick once it finally returns.
+     */
+    public static void recordFullTickInterval(long nanos) {
+        if (!PERIODIC || nanos <= 0L) {
+            return;
+        }
+
+        fullTickTotal++;
+        FULL_TICK_SAMPLES[fullTickSampleCount++] = nanos;
+        if (fullTickSampleCount < FULL_TICK_SAMPLES.length) {
+            return;
+        }
+
+        reportFullTicksAndReset();
+    }
+
     @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
         if (SectionBenchmarkRecorder.ENABLED && event.getLevel() instanceof ServerLevel) {
             SectionBenchmarkRecorder.recordChunkLoad();
         }
     }
-
     @SubscribeEvent
     public static void onChunkUnload(ChunkEvent.Unload event) {
         if (SectionBenchmarkRecorder.ENABLED && event.getLevel() instanceof ServerLevel) {
             SectionBenchmarkRecorder.recordChunkUnload();
         }
+    }
+
+    private static void reportFullTicksAndReset() {
+        long[] sorted = Arrays.copyOf(FULL_TICK_SAMPLES, fullTickSampleCount);
+        Arrays.sort(sorted);
+        MaxYMod.LOGGER.info(
+                "[MaxYBenchmark] fullTick ticks={} window={} p50Ms={} p90Ms={} p95Ms={} p99Ms={} p99.9Ms={} maxMs={}",
+                fullTickTotal,
+                fullTickSampleCount,
+                millis(percentile(sorted, 0.50D)),
+                millis(percentile(sorted, 0.90D)),
+                millis(percentile(sorted, 0.95D)),
+                millis(percentile(sorted, 0.99D)),
+                millis(percentile(sorted, 0.999D)),
+                millis(sorted[sorted.length - 1]));
+        fullTickSampleCount = 0;
     }
 
     private static void reportAndReset() {

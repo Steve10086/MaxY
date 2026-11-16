@@ -28,6 +28,7 @@ import net.minecraft.world.level.material.FluidState;
  */
 public final class VanillaSectionColumnReader {
     private final ChunkAccess chunk;
+    private final LevelHeightAccessor worldHeight;
     private final ChunkGenerator generator;
     private final RandomState randomState;
     private final ColumnGenerationContext column;
@@ -66,7 +67,28 @@ public final class VanillaSectionColumnReader {
             int targetSectionY,
             LevelChunkSection targetSection,
             VanillaSectionFinalStateSource finalStateSource) {
+        this(
+                chunk,
+                generator,
+                randomState,
+                column,
+                targetSectionY,
+                targetSection,
+                finalStateSource,
+                chunk);
+    }
+
+    public VanillaSectionColumnReader(
+            ChunkAccess chunk,
+            ChunkGenerator generator,
+            RandomState randomState,
+            ColumnGenerationContext column,
+            int targetSectionY,
+            LevelChunkSection targetSection,
+            VanillaSectionFinalStateSource finalStateSource,
+            LevelHeightAccessor worldHeight) {
         this.chunk = Objects.requireNonNull(chunk, "chunk");
+        this.worldHeight = Objects.requireNonNull(worldHeight, "worldHeight");
         this.generator = Objects.requireNonNull(generator, "generator");
         this.randomState = Objects.requireNonNull(randomState, "randomState");
         this.column = Objects.requireNonNull(column, "column");
@@ -82,7 +104,7 @@ public final class VanillaSectionColumnReader {
     }
 
     public LevelHeightAccessor heightAccessor() {
-        return this.chunk;
+        return this.worldHeight;
     }
 
     public int targetSectionY() {
@@ -157,7 +179,7 @@ public final class VanillaSectionColumnReader {
         long key = heightKey(type, worldX, worldZ);
         return this.column.computeIfAbsent(
                 key,
-                () -> this.generator.getBaseHeight(worldX, worldZ, type, this.chunk, this.randomState));
+                () -> this.generator.getBaseHeight(worldX, worldZ, type, this.worldHeight, this.randomState));
     }
 
     public int noiseColumnSamples() {

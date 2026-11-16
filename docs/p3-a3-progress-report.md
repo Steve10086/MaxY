@@ -197,6 +197,37 @@ single-digit millisecond range. A later scenario-transition window still showed 
 multi-second spike, so this table is not a claim that every H3b transition is clean. The remaining
 `holders=30118/ticketPositions=30118` figure is the view-ticket sparsity debt, not this fallback.
 
+### F3-equivalent full-tick probe
+
+The earlier `serverTick` percentiles measured only `ServerTickEvent.Pre -> Post`. If the server
+thread is blocked inside a tick, that Post event never fires, so the blocking tick is absent from
+the sample. This is why those windows did not match the F3+2 graph.
+
+Vanilla's F3+2 chart uses `MinecraftServer.logFullTickTime` and logs `now - lastTickNanos`, which
+includes the tick body and the wait/stall after it. `MinecraftServerTickIntervalMixin` now samples
+the same point and logs it separately as `[MaxYBenchmark] fullTick`. The probe is diagnostic only.
+
+High-altitude all-air run after the lazy-metadata/cached-surface changes:
+
+| Window | p50 | p90 | p95 | p99 | p99.9 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| static startup | 43.928 ms | 60.063 ms | 210.047 ms | 626.681 ms | 1167.841 ms | 1167.841 ms |
+| static steady | 50.058 ms | 51.184 ms | 57.953 ms | 65.518 ms | 100.463 ms | 100.463 ms |
+| static transition | 50.059 ms | 50.621 ms | 51.070 ms | 51.079 ms | 3452.299 ms | 3452.299 ms |
+
+The steady static window is clean; the transition still contains a single 3.4 s full-tick interval.
+`jcmd Thread.print` caught that remaining interval in
+`SurfaceSystem.buildSurface -> VanillaSectionTargetChunkAccess.getHeight -> getBaseHeight`, i.e.
+surface height lookup still performs a full-column noise scan for each of the 16x16 block columns.
+The next structural fix is to make surface height a bounded/cached section operation or move that
+work off the server thread; the full-tick probe must stay in the gate so this cannot be hidden by
+Post-only percentiles again.
+
+`ColumnMetadata.generate` is now lazy: it allocates the 16x16 storage but does not run
+`getBaseHeight` for every cell at session creation. Surface heights/biomes are computed on first
+request and cached. Feature decoration no longer eagerly unions a 3x3 surface-biome grid; it samples
+the target section Y-band, which removes the per-column metadata height scan from the feature path.
+
 ## Verification
 
 - `gradlew test`: passed.

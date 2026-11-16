@@ -34,6 +34,16 @@ public final class ColumnMetadata {
     private final int maxSection;
     private final int[] surfaceHeights;
     private final Holder<Biome>[] surfaceBiomes;
+    private final boolean[] heightComputed;
+    private final boolean[] biomeComputed;
+    @Nullable
+    private final ServerLevel level;
+    @Nullable
+    private final ChunkGenerator generator;
+    @Nullable
+    private final RandomState randomState;
+    private final int minBlockX;
+    private final int minBlockZ;
 
     public ColumnMetadata(
             long columnKey,
@@ -41,6 +51,22 @@ public final class ColumnMetadata {
             int maxSection,
             int[] surfaceHeights,
             Holder<Biome>[] surfaceBiomes) {
+        this(columnKey, minSection, maxSection, surfaceHeights, surfaceBiomes, null, null, null, 0, 0);
+        java.util.Arrays.fill(this.heightComputed, true);
+        java.util.Arrays.fill(this.biomeComputed, true);
+    }
+
+    private ColumnMetadata(
+            long columnKey,
+            int minSection,
+            int maxSection,
+            int[] surfaceHeights,
+            Holder<Biome>[] surfaceBiomes,
+            @Nullable ServerLevel level,
+            @Nullable ChunkGenerator generator,
+            @Nullable RandomState randomState,
+            int minBlockX,
+            int minBlockZ) {
         if (maxSection <= minSection) {
             throw new IllegalArgumentException("Column section range must not be empty");
         }
@@ -51,8 +77,15 @@ public final class ColumnMetadata {
         this.columnKey = columnKey;
         this.minSection = minSection;
         this.maxSection = maxSection;
-        this.surfaceHeights = surfaceHeights.clone();
-        this.surfaceBiomes = surfaceBiomes.clone();
+        this.surfaceHeights = surfaceHeights;
+        this.surfaceBiomes = surfaceBiomes;
+        this.heightComputed = new boolean[SURFACE_VALUE_COUNT];
+        this.biomeComputed = new boolean[SURFACE_VALUE_COUNT];
+        this.level = level;
+        this.generator = generator;
+        this.randomState = randomState;
+        this.minBlockX = minBlockX;
+        this.minBlockZ = minBlockZ;
     }
 
     public static ColumnMetadata generate(ServerLevel level, ChunkPos columnPos) {
@@ -76,35 +109,18 @@ public final class ColumnMetadata {
         int[] heights = new int[SURFACE_VALUE_COUNT];
         @SuppressWarnings("unchecked")
         Holder<Biome>[] biomes = new Holder[SURFACE_VALUE_COUNT];
-        int minBlockX = columnPos.getMinBlockX();
-        int minBlockZ = columnPos.getMinBlockZ();
-
-        for (int z = 0; z < COLUMN_WIDTH; z++) {
-            for (int x = 0; x < COLUMN_WIDTH; x++) {
-                int index = index(x, z);
-                int blockX = minBlockX + x;
-                int blockZ = minBlockZ + z;
-                int height = generator.getBaseHeight(
-                        blockX,
-                        blockZ,
-                        Heightmap.Types.WORLD_SURFACE_WG,
-                        level,
-                        randomState);
-                heights[index] = height;
-                biomes[index] = generator.getBiomeSource().getNoiseBiome(
-                        QuartPos.fromBlock(blockX),
-                        QuartPos.fromBlock(height),
-                        QuartPos.fromBlock(blockZ),
-                        randomState.sampler());
-            }
-        }
 
         return new ColumnMetadata(
                 columnPos.toLong(),
                 level.getMinSection(),
                 level.getMaxSection(),
                 heights,
-                biomes);
+                biomes,
+                level,
+                generator,
+                randomState,
+                columnPos.getMinBlockX(),
+                columnPos.getMinBlockZ());
     }
 
     public long columnKey() {
@@ -120,12 +136,38 @@ public final class ColumnMetadata {
     }
 
     public int surfaceHeight(int localX, int localZ) {
-        return this.surfaceHeights[index(localX, localZ)];
+        int index = index(localX, localZ);
+        if (!this.heightComputed[index]) {
+            if (this.generator == null || this.level == null || this.randomState == null) {
+                throw new IllegalStateException("Column metadata has no surface sampler");
+            }
+            this.surfaceHeights[index] = this.generator.getBaseHeight(
+                    this.minBlockX + localX,
+                    this.minBlockZ + localZ,
+                    Heightmap.Types.WORLD_SURFACE_WG,
+                    this.level,
+                    this.randomState);
+            this.heightComputed[index] = true;
+        }
+        return this.surfaceHeights[index];
     }
 
     @Nullable
     public Holder<Biome> surfaceBiome(int localX, int localZ) {
-        return this.surfaceBiomes[index(localX, localZ)];
+        int index = index(localX, localZ);
+        if (!this.biomeComputed[index]) {
+            if (this.generator == null || this.randomState == null) {
+                throw new IllegalStateException("Column metadata has no surface sampler");
+            }
+            int height = this.surfaceHeight(localX, localZ);
+            this.surfaceBiomes[index] = this.generator.getBiomeSource().getNoiseBiome(
+                    QuartPos.fromBlock(this.minBlockX + localX),
+                    QuartPos.fromBlock(height),
+                    QuartPos.fromBlock(this.minBlockZ + localZ),
+                    this.randomState.sampler());
+            this.biomeComputed[index] = true;
+        }
+        return this.surfaceBiomes[index];
     }
 
     public int surfaceValueCount() {

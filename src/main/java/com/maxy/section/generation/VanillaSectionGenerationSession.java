@@ -514,7 +514,8 @@ public final class VanillaSectionGenerationSession {
                     this.column,
                     this.sectionY,
                     this.targetSection,
-                    this.finalStateSource);
+                    this.finalStateSource,
+                    this.level);
         }
         return this.reader;
     }
@@ -576,6 +577,47 @@ public final class VanillaSectionGenerationSession {
         int noiseMin = settings.noiseSettings().minY();
         int noiseMax = noiseMin + settings.noiseSettings().height();
         return targetMax > noiseMin && targetMin < noiseMax;
+    }
+
+    /**
+     * Whether the target section can contain the surface. Surface rule evaluation is only useful
+     * around the column's surface height; running vanilla's surface system for every high air
+     * section forces a full-column height scan per block and is not a section-local operation.
+     */
+    public boolean hasSurfaceNearTargetSection() {
+        if (!this.hasNoiseCoverage()) {
+            return false;
+        }
+        int surface = this.surfaceEstimate();
+        int targetMin = SectionPos.sectionToBlockCoord(this.sectionY);
+        int targetMax = targetMin + 16;
+        return surface >= targetMin - 16 && surface < targetMax + 16;
+    }
+
+    /**
+     * A conservative "no surface/carver/feature work here" guard. Noise is still evaluated for
+     * every covered section, but surface rules, carvers and feature placement only have content
+     * within this distance of the column surface.
+     */
+    public boolean isFarAboveSurface() {
+        if (!this.hasNoiseCoverage()) {
+            return false;
+        }
+        int targetMin = SectionPos.sectionToBlockCoord(this.sectionY);
+        return targetMin > this.surfaceEstimate() + 64;
+    }
+
+    private int surfaceEstimate() {
+        int centerX = this.chunk.getPos().getMinBlockX() + 8;
+        int centerZ = this.chunk.getPos().getMinBlockZ() + 8;
+        return this.column.computeIfAbsent(
+                0x4D4158595F535552L,
+                () -> this.generator.getBaseHeight(
+                        centerX,
+                        centerZ,
+                        net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,
+                        this.level,
+                        this.randomState));
     }
 
     private NoiseBasedChunkGenerator noiseGenerator() {

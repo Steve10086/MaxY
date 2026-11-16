@@ -173,6 +173,7 @@ if (-not [string]::IsNullOrWhiteSpace($errText)) {
 $patterns = @(
     '\[MaxYMovementBenchmark\] (WORLD_READY|SCENARIO_START|PLAYER_PREPARE|SETTLE_FLUSH|SETTLE_DONE|SETTLE_TIMEOUT|PLAN_ARM|PLAN_DRAIN_START|PLAN_DRAIN_DONE|WINDOW_START|WINDOW |WINDOW_OPS|WINDOW_STATE|WINDOW_WORST|PLAN_DONE|RESTORE|COMPLETE)',
     '\[MaxYBenchmark\] serverTick',
+    '\[MaxYBenchmark\] fullTick',
     '\[MaxYBenchmark\] sectionQueues',
     "Can't keep up",
     'Running .*ms behind'

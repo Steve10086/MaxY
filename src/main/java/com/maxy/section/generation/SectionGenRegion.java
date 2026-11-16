@@ -4,6 +4,7 @@ import java.util.Objects;
 
 import javax.annotation.Nullable;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
@@ -35,6 +36,7 @@ public final class SectionGenRegion extends WorldGenRegion {
     private final VanillaSectionTargetChunkAccess target;
     private final ChunkGenerator generator;
     private final RandomState randomState;
+    private final Long2ObjectOpenHashMap<Holder<Biome>> biomeCache = new Long2ObjectOpenHashMap<>();
     @Nullable
     private final ChunkAccess neighbour;
 
@@ -95,13 +97,22 @@ public final class SectionGenRegion extends WorldGenRegion {
 
     @Override
     public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
-        return this.generator.getBiomeSource()
+        long key = BlockPos.asLong(quartX, quartY, quartZ);
+        Holder<Biome> cached = this.biomeCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        Holder<Biome> biome = this.generator.getBiomeSource()
                 .getNoiseBiome(quartX, quartY, quartZ, this.randomState.sampler());
+        this.biomeCache.put(key, biome);
+        return biome;
     }
 
     @Override
     public Holder<Biome> getUncachedNoiseBiome(int quartX, int quartY, int quartZ) {
-        return this.getNoiseBiome(quartX, quartY, quartZ);
+        return this.generator.getBiomeSource()
+                .getNoiseBiome(quartX, quartY, quartZ, this.randomState.sampler());
     }
 
     @Override
