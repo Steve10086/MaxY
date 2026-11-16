@@ -78,6 +78,10 @@ empty bucket, leaving the section at noise/carver content or empty. The deferred
 the rebuild to its own column and drops writes aimed at neighbouring sections, so a replay cannot
 overwrite adjacent player edits.
 
+The rebuild path deletes the target section's persisted `maxy_sections` entry, not just its
+in-memory `SectionData`. A memory-only removal let the next load read the old air snapshot back
+from disk, which made the command appear to succeed while the section stayed empty.
+
 `/maxy sections force [<sectionX> <sectionY> <sectionZ>]` likewise defaults to the player's current
 section when coordinates are omitted.
 
@@ -96,18 +100,19 @@ dematerialized section with stored CARVERS-or-later content is.
 
 The 2026-11-16 client log shows rebuild at 12:39:04-12:39:36, then a 63.4 s tick gap at
 12:39:49 that coincides with `Saving and pausing game...`. No exception or MaxY generation error
-accompanies it. Later 2-3 s `Can't keep up` spikes occur around integrated-server saves. The log
-does not establish that rebuild itself causes a sustained TPS collapse; the command now reports
-its synchronous invalidation cost so the next run can separate command work from save/light
-backlog. If the low TPS persists while no save is running, capture a Spark profile rather than
-attributing it from the tick-gap message alone.
+accompanies it. A later screenshot showed `Integrated server @ 3516.3/50.0 ms` while the matching
+log had no `Can't keep up` after the rebuild; that is consistent with a paused/unfocused integrated
+server showing a stale average. The log does not establish that rebuild itself causes a sustained
+TPS collapse; the command now reports its synchronous invalidation cost so the next run can
+separate command work from save/light backlog. If low TPS persists while F3+2 TPS is live (not
+paused), capture a Spark profile rather than attributing it from the tick-gap message alone.
 
 ## Verification
 
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: **138/138 required tests passed** in 5.384 min.
+- GameTest: **138/138 required tests passed** in 5.281 min.
 - The generated-window replacement test now asserts a relative window size, so it verifies
   "replacement does not grow the window" without depending on unrelated entries in the shared
   runtime.

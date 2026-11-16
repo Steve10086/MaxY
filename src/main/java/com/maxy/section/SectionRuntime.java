@@ -589,7 +589,10 @@ public final class SectionRuntime {
             if (this.isSectionMaterialized(sectionPos, column)) {
                 this.dematerializeSection(sectionPos);
             }
-            this.store.remove(sectionPos);
+            if (!this.store.delete(sectionPos)) {
+                this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
+                return false;
+            }
             sectionsOf(chunk)[index] = new LevelChunkSection(
                     this.level.registryAccess().registryOrThrow(Registries.BIOME));
             ColumnSectionIndex indexAtColumn = this.columnSections.get(chunkKey);
@@ -601,7 +604,10 @@ public final class SectionRuntime {
                     .computeIfAbsent(chunkKey, ignored -> new LongOpenHashSet())
                     .add(sectionPos);
         } else {
-            this.store.remove(sectionPos);
+            if (!this.store.delete(sectionPos)) {
+                this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
+                return false;
+            }
         }
 
         boolean requested = this.requestGeneratedAccess(sectionPos, GenerationTrigger.ACCESS);
