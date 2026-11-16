@@ -50,12 +50,22 @@ The production scheduler runner still defers when its `ColumnStore` is absent. S
 contract is intentionally left to the next A3 slice; this slice proves the fresh session and
 its bounded facade independently.
 
+### Single generation trigger accounting
+
+Access-time and active-view generation now enter the same `SectionGenerationDriver` through
+`GenerationTrigger.ACCESS` / `GenerationTrigger.ACTIVE_VIEW`. Repeated access before a request
+settles is counted as a deduplicated request rather than creating a second task.
+
+`generationTriggerCounts()` exposes access requests, active-view requests and deduplicated
+requests. The existing ensureSectionAccess GameTest now verifies the first access creates one
+driver request and the second is deduplicated.
+
 ## Verification
 
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: **137/137 required tests passed** in 5.136 min.
+- GameTest: **137/137 required tests passed** in 5.115 min.
 - The three previous timing-sensitive tests were fixed by waiting on real server ticks and
   target-section state:
   - `fullChunkPacketDoesNotDropPendingMaterialization`
@@ -68,6 +78,7 @@ its bounded facade independently.
 
 - The production scheduler runner still defers when no loaded `ChunkAccess`/`ColumnStore` exists;
   only the fresh session and direct generation path are implemented.
-- The generation trigger is still split between access and active-view requests.
+- Access and active-view are still two entry points, although both are explicit triggers into the
+  same driver. The active-view origin has no direct managed-level GameTest yet.
 - Stage execution is still synchronous on the server thread.
 - Real managed `maxy_tall` acceptance has not been run.

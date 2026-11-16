@@ -553,11 +553,21 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         long sectionPos = SectionPos.asLong(chunkPos.x, 4, chunkPos.z);
         SectionPos target = SectionPos.of(sectionPos);
         long deferralsBefore = runtime.generationScheduler().deferralCount();
+        SectionRuntime.GenerationTriggerCounts triggersBefore = runtime.generationTriggerCounts();
 
         SectionAccessResult first = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
         SectionAccessResult second = runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL);
 
         try {
+            SectionRuntime.GenerationTriggerCounts triggersAfter = runtime.generationTriggerCounts();
+            helper.assertTrue(
+                    triggersAfter.accessRequests() >= triggersBefore.accessRequests() + 1,
+                    "The first access must go through the single access trigger, before="
+                            + triggersBefore + " after=" + triggersAfter);
+            helper.assertTrue(
+                    triggersAfter.deduplicatedRequests() >= triggersBefore.deduplicatedRequests() + 1,
+                    "The repeated access must be counted as a deduplicated generation request, before="
+                            + triggersBefore + " after=" + triggersAfter);
             helper.assertTrue(
                     first.status() == SectionAccessStatus.GENERATION_REQUESTED && !first.isReady(),
                     "Expected a non-ready generation request, got " + first.status());

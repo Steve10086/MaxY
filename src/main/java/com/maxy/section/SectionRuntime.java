@@ -124,6 +124,9 @@ public final class SectionRuntime {
             pendingGeneratedAccess;
     private final ArrayDeque<Long> completedGeneratedAccess;
     private final Object generatedAccessLock = new Object();
+    private long generationAccessRequests;
+    private long generationActiveViewRequests;
+    private long generationDeduplicatedRequests;
     private final Map<Long, Integer> activeCounts;
     private final Long2ObjectOpenHashMap<LinkedHashSet<Long>> activeByChunk;
     private final Long2ObjectOpenHashMap<LinkedHashSet<Long>> blockTickingByChunk;
@@ -149,6 +152,17 @@ public final class SectionRuntime {
         LIGHT_PENDING,
         NO_COLUMN,
         MATERIALIZE_FAILED
+    }
+
+    public enum GenerationTrigger {
+        ACCESS,
+        ACTIVE_VIEW
+    }
+
+    public record GenerationTriggerCounts(
+            long accessRequests,
+            long activeViewRequests,
+            long deduplicatedRequests) {
     }
 
     public record SectionAccessResult(
@@ -495,6 +509,15 @@ public final class SectionRuntime {
         }
     }
 
+    public GenerationTriggerCounts generationTriggerCounts() {
+        synchronized (this.generatedAccessLock) {
+            return new GenerationTriggerCounts(
+                    this.generationAccessRequests,
+                    this.generationActiveViewRequests,
+                    this.generationDeduplicatedRequests);
+        }
+    }
+
     public int pendingGeneratedAccessCount(long sectionPos) {
         synchronized (this.generatedAccessLock) {
             return this.pendingGeneratedAccess.containsKey(sectionPos) ? 1 : 0;
@@ -617,7 +640,8 @@ public final class SectionRuntime {
 
         SectionHolder holder = this.sectionMap.getSection(pos);
         ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
-        if (this.requiresGeneratedAccess(pos, column) && this.requestGeneratedAccess(pos)) {
+        if (this.requiresGeneratedAccess(pos, column)
+                && this.requestGeneratedAccess(pos, GenerationTrigger.ACCESS)) {
             return new SectionAccessResult(
                     SectionAccessStatus.GENERATION_REQUESTED,
                     holder,
@@ -653,7 +677,8 @@ public final class SectionRuntime {
                 ? access.getSection()
                 : null;
         if (section == null || !this.isSectionMaterialized(pos, column)) {
-            if (this.requiresGeneratedAccess(pos, column) && this.requestGeneratedAccess(pos)) {
+            if (this.requiresGeneratedAccess(pos, column)
+                    && this.requestGeneratedAccess(pos, GenerationTrigger.ACCESS)) {
                 return new SectionAccessResult(
                         SectionAccessStatus.GENERATION_REQUESTED,
                         holder,
@@ -690,14 +715,22 @@ public final class SectionRuntime {
         return index >= 0 && sectionsOf(chunk)[index] != null;
     }
 
-    private boolean requestGeneratedAccess(long pos) {
+    private boolean requestGeneratedAccess(long pos, GenerationTrigger trigger) {
+        Objects.requireNonNull(trigger, "trigger");
         if (!this.isSectionYInRange(pos) || this.isGeneratedFeatureSection(pos)) {
             return false;
         }
 
         synchronized (this.generatedAccessLock) {
             if (this.pendingGeneratedAccess.containsKey(pos)) {
+                this.generationDeduplicatedRequests++;
                 return true;
+            }
+
+            if (trigger == GenerationTrigger.ACCESS) {
+                this.generationAccessRequests++;
+            } else {
+                this.generationActiveViewRequests++;
             }
 
             CompletableFuture<SectionGenerationScheduler.RequestResult> future;
@@ -1386,7 +1419,7 @@ public final class SectionRuntime {
         if (active != wasActive) {
             this.queueVisibility(pos, active ? Visibility.TICKING : Visibility.HIDDEN);
             if (active && SectionWorldgenEntry.isManaged(this.level)) {
-                this.requestGeneratedAccess(pos);
+                this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW);
             }
         }
     }
@@ -2787,6 +2820,11 @@ public final class SectionRuntime {
         this.lastTickNanos = 0L;
         this.randomTickCalls = 0L;
         this.randomTickSections = 0L;
+        synchronized (this.generatedAccessLock) {
+            this.generationAccessRequests = 0L;
+            this.generationActiveViewRequests = 0L;
+            this.generationDeduplicatedRequests = 0L;
+        }
     }
 
     private void attachAccess(SectionHolder holder) {
