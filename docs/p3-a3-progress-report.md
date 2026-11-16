@@ -63,12 +63,25 @@ settles is counted as a deduplicated request rather than creating a second task.
 requests. The existing ensureSectionAccess GameTest now verifies the first access creates one
 driver request and the second is deduplicated.
 
+### Section rebuild command
+
+`/maxy sections rebuild <sectionX> <sectionY> <sectionZ>` rebuilds exactly one section for
+in-game validation. It cancels that section's generation request, drops its generated
+window/lifecycle/store state, replaces only that section's live chunk slot with an empty section,
+and requests a fresh FEATURES run through the normal access/driver path. Neighbouring sections and
+the rest of the column are not touched.
+
+This is the intended manual probe for generation-range spillover, repeated-rebuild consistency and
+cross-section seams. It is a debug command under permission level 2. The GameTest
+`rebuildSectionInvalidatesOnlyTheTargetSection` covers the runtime path: the target marker is
+cleared, a fresh request is pending, and a marker in the neighbouring section is preserved.
+
 ## Verification
 
 - `gradlew test`: passed.
 - `gradlew check`: passed.
 - `checkSectionContract`: `new=0 stale=0 tracked=11`.
-- GameTest: **137/137 required tests passed** in 5.107 min.
+- GameTest: **138/138 required tests passed** in 3.103 min.
 - The generated-window replacement test now asserts a relative window size, so it verifies
   "replacement does not grow the window" without depending on unrelated entries in the shared
   runtime.
@@ -85,4 +98,5 @@ driver request and the second is deduplicated.
 - Access and active-view are still two entry points, although both are explicit triggers into the
   same driver. The active-view origin has no direct managed-level GameTest yet.
 - Stage execution is still synchronous on the server thread.
-- Real managed `maxy_tall` acceptance has not been run.
+- Real managed `maxy_tall` acceptance has not been run; the rebuild command is now available for
+  the in-game ensemble, but its output has not been exercised here.

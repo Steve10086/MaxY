@@ -427,6 +427,24 @@ public final class SectionRuntime {
         return this.generatedSections.discardColumn(chunkPos);
     }
 
+    private void discardGeneratedSection(long sectionPos) {
+        this.generatedSections.discard(SectionPos.of(sectionPos));
+        this.generatedSectionLifecycle.remove(sectionPos);
+        this.generatedFeatureSections.remove(sectionPos);
+        long chunkKey = SectionPosKey.chunkKey(sectionPos);
+        LongOpenHashSet positions = this.generatedFeatureSectionsByChunk.get(chunkKey);
+        if (positions != null) {
+            positions.remove(sectionPos);
+            if (positions.isEmpty()) {
+                this.generatedFeatureSectionsByChunk.remove(chunkKey);
+            }
+        }
+        ColumnSectionIndex index = this.columnSections.get(chunkKey);
+        if (index != null) {
+            index.remove(sectionPos);
+        }
+    }
+
     /**
      * Whether this section has already been produced or materialized by P3 FEATURES generation.
      * This record intentionally outlives generated-window eviction, so an evicted generated section
@@ -495,6 +513,50 @@ public final class SectionRuntime {
             long sectionPos,
             SectionStatus targetStatus) {
         return this.generationDriver.request(sectionPos, targetStatus);
+    }
+
+    /**
+     * Rebuilds one section from scratch for in-game validation.
+     *
+     * <p>This is intentionally section-scoped: it cancels the section's generation task, drops
+     * its generated-window/lifecycle/store state, replaces only that section's live chunk slot
+     * with an empty section, and requests a fresh FEATURES run through the normal driver/access
+     * path. It does not touch neighbouring sections or force-load a column.</p>
+     *
+     * @return {@code true} when a fresh generation request was accepted
+     */
+    public boolean rebuildSection(long sectionPos) {
+        if (!this.isSectionYInRange(sectionPos)) {
+            return false;
+        }
+
+        long chunkKey = SectionPosKey.chunkKey(sectionPos);
+        ColumnStore column = this.columns.get(chunkKey);
+        this.cancelGeneratedSection(sectionPos);
+        this.discardGeneratedSection(sectionPos);
+
+        if (column != null) {
+            LevelChunk chunk = column.getChunk();
+            int index = sectionIndex(chunk, SectionPosKey.y(sectionPos));
+            if (index < 0) {
+                return false;
+            }
+            if (this.isSectionMaterialized(sectionPos, column)) {
+                this.dematerializeSection(sectionPos);
+            }
+            this.store.remove(sectionPos);
+            sectionsOf(chunk)[index] = new LevelChunkSection(
+                    this.level.registryAccess().registryOrThrow(Registries.BIOME));
+            ColumnSectionIndex indexAtColumn = this.columnSections.get(chunkKey);
+            if (indexAtColumn != null) {
+                indexAtColumn.remove(sectionPos);
+                indexAtColumn.add(sectionPos);
+            }
+        } else {
+            this.store.remove(sectionPos);
+        }
+
+        return this.requestGeneratedAccess(sectionPos, GenerationTrigger.ACCESS);
     }
 
     public boolean hasPendingGeneratedAccess(long sectionPos) {

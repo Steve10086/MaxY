@@ -294,6 +294,54 @@ public final class SectionRuntimeGenerationActivationGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 200, batch = "p3Lifecycle")
+    public static void rebuildSectionInvalidatesOnlyTheTargetSection(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = runtime(helper);
+        if (runtime == null) {
+            return;
+        }
+        if (!Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+
+        ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 13250);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 6;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos targetMarker = new BlockPos(
+                chunkPos.getMinBlockX() + 1,
+                SectionPos.sectionToBlockCoord(sectionY) + 2,
+                chunkPos.getMinBlockZ() + 3);
+        BlockPos neighbourMarker = targetMarker.below(16);
+        level.setBlock(targetMarker, Blocks.GOLD_BLOCK.defaultBlockState(), 3);
+        level.setBlock(neighbourMarker, Blocks.DIAMOND_BLOCK.defaultBlockState(), 3);
+
+        try {
+            helper.assertTrue(
+                    runtime.rebuildSection(sectionPos),
+                    "The rebuild command path must accept one section request");
+            helper.assertTrue(
+                    runtime.hasPendingGeneratedAccess(sectionPos),
+                    "Rebuild must request a fresh FEATURES generation");
+            helper.assertFalse(
+                    level.getBlockState(targetMarker).is(Blocks.GOLD_BLOCK),
+                    "Rebuild must invalidate the target section's existing blocks");
+            helper.assertTrue(
+                    level.getBlockState(neighbourMarker).is(Blocks.DIAMOND_BLOCK),
+                    "Rebuild must not touch the neighbouring section");
+        } finally {
+            runtime.cancelGeneratedSection(sectionPos);
+            runtime.discardGeneratedSections(chunkPos);
+            runtime.getStore().delete(sectionPos);
+            level.setBlock(neighbourMarker, Blocks.AIR.defaultBlockState(), 3);
+            releaseTestChunk(level, chunkPos);
+        }
+        helper.succeed();
+    }
+
     private static SectionRuntime runtime(GameTestHelper helper) {
         SectionRuntime runtime = SectionRuntime.get(helper.getLevel());
         if (runtime == null) {

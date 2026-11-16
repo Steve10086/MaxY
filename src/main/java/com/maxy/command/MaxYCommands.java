@@ -51,7 +51,12 @@ public final class MaxYCommands {
                                 .then(Commands.argument("x", IntegerArgumentType.integer())
                                         .then(Commands.argument("y", IntegerArgumentType.integer())
                                                 .then(Commands.argument("z", IntegerArgumentType.integer())
-                                                        .executes(MaxYCommands::unforceSection))))))
+                                                        .executes(MaxYCommands::unforceSection)))))
+                        .then(Commands.literal("rebuild")
+                                .then(Commands.argument("x", IntegerArgumentType.integer())
+                                        .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                        .executes(MaxYCommands::rebuildSection))))))
                 .then(Commands.literal("lightscan")
                         .executes(context -> LightScanCommand.execute(context.getSource(), -1))
                         .then(Commands.argument("radius", IntegerArgumentType.integer(0))
@@ -117,6 +122,39 @@ public final class MaxYCommands {
         runtime.removeView(debugViewId(sectionPos));
         source.sendSuccess(() -> Component.literal(
                 "MaxY: removed sparse section view at [" + x + ", " + y + ", " + z + "]."), false);
+        return 1;
+    }
+
+    private static int rebuildSection(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+
+        int x = IntegerArgumentType.getInteger(context, "x");
+        int y = IntegerArgumentType.getInteger(context, "y");
+        int z = IntegerArgumentType.getInteger(context, "z");
+        if (y < level.getMinSection() || y >= level.getMaxSection()) {
+            source.sendFailure(Component.literal(
+                    "MaxY: section Y must be in [" + level.getMinSection() + ", "
+                            + (level.getMaxSection() - 1) + "]."));
+            return 0;
+        }
+
+        long sectionPos = SectionPos.asLong(x, y, z);
+        if (!runtime.rebuildSection(sectionPos)) {
+            source.sendFailure(Component.literal(
+                    "MaxY: could not rebuild section [" + x + ", " + y + ", " + z
+                            + "]; the section is outside the runtime or has no accepted generation request."));
+            return 0;
+        }
+
+        source.sendSuccess(() -> Component.literal(
+                "MaxY: rebuilding section [" + x + ", " + y + ", " + z
+                        + "]. Only this section was invalidated; neighbours are untouched."), false);
         return 1;
     }
 
