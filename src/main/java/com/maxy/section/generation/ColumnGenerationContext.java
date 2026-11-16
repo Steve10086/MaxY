@@ -22,6 +22,14 @@ public final class ColumnGenerationContext {
         return this.featurePlan;
     }
 
+    /**
+     * Drops the cached column feature plan after a section rebuild. Two-dimensional metadata stays
+     * valid; only the plan that depended on the replaced section content is invalidated.
+     */
+    public void resetFeaturePlan() {
+        this.featurePlan.reset();
+    }
+
     public <T> T computeIfAbsent(long key, Supplier<T> supplier) {
         Object existing = this.twoDimensionalData.get(key);
         if (existing != null) {

@@ -185,16 +185,19 @@ public final class MaxYCommands {
         }
 
         long sectionPos = SectionPos.asLong(x, y, z);
+        long started = System.nanoTime();
         if (!runtime.rebuildSection(sectionPos)) {
             source.sendFailure(Component.literal(
                     "MaxY: could not rebuild section [" + x + ", " + y + ", " + z
                             + "]; the section is outside the runtime or has no accepted generation request."));
             return 0;
         }
+        long elapsedMicros = (System.nanoTime() - started) / 1000L;
 
         source.sendSuccess(() -> Component.literal(
                 "MaxY: rebuilding section [" + x + ", " + y + ", " + z
-                        + "]. Only this section was invalidated; neighbours are untouched."), false);
+                        + "] (sync " + String.format(java.util.Locale.ROOT, "%.3f", elapsedMicros / 1000.0D)
+                        + "ms). Only this section was invalidated; neighbours are untouched."), false);
         return 1;
     }
 

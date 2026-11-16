@@ -33,4 +33,13 @@ public final class ColumnFeaturePlanState {
     public synchronized void release() {
         this.running = false;
     }
+
+    /**
+     * Clears both the claim and the completed flag. A section rebuild changes the authoritative
+     * content of the column, so the old plan can no longer be reused for a fresh FEATURES run.
+     */
+    public synchronized void reset() {
+        this.running = false;
+        this.complete = false;
+    }
 }

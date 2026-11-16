@@ -61,9 +61,21 @@ public interface VanillaSectionFinalStateSource {
                 return null;
             }
 
-            LevelChunkSection generated = this.generatedSection(blockX, blockY, blockZ);
-            if (generated != null) {
-                return generated.getBlockState(blockX & 15, blockY & 15, blockZ & 15);
+            SectionPos sectionPos = SectionPos.of(
+                    SectionPos.blockToSectionCoord(blockX),
+                    SectionPos.blockToSectionCoord(blockY),
+                    SectionPos.blockToSectionCoord(blockZ));
+            SectionRuntime runtime = SectionRuntime.get(this.level);
+            if (runtime != null) {
+                LevelChunkSection generated = runtime.getGeneratedSection(sectionPos, MINIMUM_FINAL_STATUS);
+                if (generated != null) {
+                    return generated.getBlockState(blockX & 15, blockY & 15, blockZ & 15);
+                }
+
+                LevelChunkSection stored = runtime.getStoredSection(sectionPos.asLong());
+                if (stored != null) {
+                    return stored.getBlockState(blockX & 15, blockY & 15, blockZ & 15);
+                }
             }
 
             int chunkX = SectionPos.blockToSectionCoord(blockX);
@@ -80,7 +92,12 @@ public interface VanillaSectionFinalStateSource {
         @Override
         public boolean hasFinalSection(SectionPos sectionPos) {
             SectionRuntime runtime = SectionRuntime.get(this.level);
-            return runtime != null && runtime.hasGeneratedSection(sectionPos, MINIMUM_FINAL_STATUS);
+            if (runtime == null) {
+                return false;
+            }
+            long pos = sectionPos.asLong();
+            return runtime.hasGeneratedSection(sectionPos, MINIMUM_FINAL_STATUS)
+                    || runtime.hasStoredSection(pos, MINIMUM_FINAL_STATUS);
         }
 
         @Nullable

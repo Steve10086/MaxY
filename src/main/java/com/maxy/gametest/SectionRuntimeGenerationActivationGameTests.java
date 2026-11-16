@@ -10,6 +10,7 @@ import com.maxy.section.SectionRuntime.SectionAccessResult;
 import com.maxy.section.SectionRuntime.SectionAccessStatus;
 import com.maxy.section.SectionStatus;
 import com.maxy.section.VanillaSectionAccess;
+import com.maxy.section.generation.VanillaColumnGenerationContext;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -319,10 +320,29 @@ public final class SectionRuntimeGenerationActivationGameTests {
         level.setBlock(targetMarker, Blocks.GOLD_BLOCK.defaultBlockState(), 3);
         level.setBlock(neighbourMarker, Blocks.DIAMOND_BLOCK.defaultBlockState(), 3);
 
+        VanillaColumnGenerationContext planContext = runtime.getGenerationColumn(chunkPos.toLong());
+        helper.assertTrue(planContext != null, "Rebuild test requires a generation context");
+        planContext.cache().featurePlan().complete();
+        SectionPos section = SectionPos.of(sectionPos);
+        runtime.deferredWriteBus().publish(section, targetMarker, Blocks.STONE.defaultBlockState());
+        runtime.deferredWriteBus().markCompleted(section);
+        helper.assertTrue(
+                runtime.deferredWriteBus().pendingWriteCount(section) > 0,
+                "The fixture must start with a pending deferred write");
+
         try {
             helper.assertTrue(
                     runtime.rebuildSection(sectionPos),
                     "The rebuild command path must accept one section request");
+            helper.assertFalse(
+                    planContext.cache().featurePlan().isComplete(),
+                    "Rebuild must invalidate the column feature plan");
+            helper.assertFalse(
+                    runtime.deferredWriteBus().isCompleted(section),
+                    "Rebuild must clear the section's completed deferred-write marker");
+            helper.assertTrue(
+                    runtime.deferredWriteBus().pendingWriteCount(section) == 0,
+                    "Rebuild must discard deferred writes from the replaced section");
             helper.assertTrue(
                     runtime.hasPendingGeneratedAccess(sectionPos),
                     "Rebuild must request a fresh FEATURES generation");

@@ -44,12 +44,15 @@ public final class VanillaSectionDeferredWriteBus {
     private final Long2ObjectLinkedOpenHashMap<SectionWrites> lateBySection =
             new Long2ObjectLinkedOpenHashMap<>();
     private final LongSet completedSections = new LongOpenHashSet();
+    private final Long2ObjectLinkedOpenHashMap<LongOpenHashSet> rebuildTargetsByColumn =
+            new Long2ObjectLinkedOpenHashMap<>();
     private int pendingWrites;
     private int deferredWrites;
     private int drainedWrites;
     private int overwrittenWrites;
     private int lateWrites;
     private int lateAppliedWrites;
+    private int rebuildSuppressedWrites;
     private volatile LateWriteListener lateWriteListener;
     private long nextSequence;
 
@@ -78,6 +81,12 @@ public final class VanillaSectionDeferredWriteBus {
         Objects.requireNonNull(state, "state");
         long sectionKey = sectionPos.asLong();
         long posKey = pos.asLong();
+        long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
+        LongOpenHashSet rebuildTargets = this.rebuildTargetsByColumn.get(columnKey);
+        if (rebuildTargets != null && !rebuildTargets.contains(sectionKey)) {
+            this.rebuildSuppressedWrites++;
+            return null;
+        }
         boolean completed = this.completedSections.contains(sectionKey);
         this.deferredWrites++;
         if (completed) {
@@ -155,6 +164,42 @@ public final class VanillaSectionDeferredWriteBus {
         this.completedSections.add(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
     }
 
+    /**
+     * Scopes the next feature plan to one rebuilt section. Writes that the plan would deliver to
+     * other sections are dropped, so a debug rebuild cannot overwrite neighbouring player edits.
+     */
+    public synchronized void beginRebuild(SectionPos sectionPos) {
+        Objects.requireNonNull(sectionPos, "sectionPos");
+        long columnKey = ChunkPos.asLong(sectionPos.x(), sectionPos.z());
+        this.rebuildTargetsByColumn
+                .computeIfAbsent(columnKey, ignored -> new LongOpenHashSet())
+                .add(sectionPos.asLong());
+    }
+
+    public synchronized void endRebuild(SectionPos sectionPos) {
+        Objects.requireNonNull(sectionPos, "sectionPos");
+        long columnKey = ChunkPos.asLong(sectionPos.x(), sectionPos.z());
+        LongOpenHashSet targets = this.rebuildTargetsByColumn.get(columnKey);
+        if (targets == null) {
+            return;
+        }
+        targets.remove(sectionPos.asLong());
+        if (targets.isEmpty()) {
+            this.rebuildTargetsByColumn.remove(columnKey);
+        }
+    }
+
+    public synchronized boolean isRebuildTarget(SectionPos sectionPos) {
+        Objects.requireNonNull(sectionPos, "sectionPos");
+        LongOpenHashSet targets = this.rebuildTargetsByColumn.get(
+                ChunkPos.asLong(sectionPos.x(), sectionPos.z()));
+        return targets != null && targets.contains(sectionPos.asLong());
+    }
+
+    public synchronized int rebuildSuppressedWriteCount() {
+        return this.rebuildSuppressedWrites;
+    }
+
     public synchronized boolean isCompleted(SectionPos sectionPos) {
         return this.completedSections.contains(sectionPos.asLong());
     }
@@ -220,6 +265,36 @@ public final class VanillaSectionDeferredWriteBus {
                 iterator.remove();
             }
         }
+        iterator = this.rebuildTargetsByColumn.keySet().iterator();
+        while (iterator.hasNext()) {
+            if (iterator.nextLong() == columnKey) {
+                iterator.remove();
+            }
+        }
+        this.pendingWrites = 0;
+        for (SectionWrites writes : this.pendingBySection.values()) {
+            this.pendingWrites += writes.size();
+        }
+    }
+
+    /**
+     * Drops all deferred/late writes and the completed marker for one section. A section rebuild
+     * replaces that section's authoritative content, so writes recorded against the old content
+     * must not leak into the replacement.
+     */
+    public synchronized void discardSection(SectionPos sectionPos) {
+        long sectionKey = Objects.requireNonNull(sectionPos, "sectionPos").asLong();
+        this.pendingBySection.remove(sectionKey);
+        this.lateBySection.remove(sectionKey);
+        this.completedSections.remove(sectionKey);
+        long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
+        LongOpenHashSet targets = this.rebuildTargetsByColumn.get(columnKey);
+        if (targets != null) {
+            targets.remove(sectionKey);
+            if (targets.isEmpty()) {
+                this.rebuildTargetsByColumn.remove(columnKey);
+            }
+        }
         this.pendingWrites = 0;
         for (SectionWrites writes : this.pendingBySection.values()) {
             this.pendingWrites += writes.size();
@@ -230,12 +305,14 @@ public final class VanillaSectionDeferredWriteBus {
         this.pendingBySection.clear();
         this.lateBySection.clear();
         this.completedSections.clear();
+        this.rebuildTargetsByColumn.clear();
         this.pendingWrites = 0;
         this.deferredWrites = 0;
         this.drainedWrites = 0;
         this.overwrittenWrites = 0;
         this.lateWrites = 0;
         this.lateAppliedWrites = 0;
+        this.rebuildSuppressedWrites = 0;
         this.nextSequence = 0L;
     }
 

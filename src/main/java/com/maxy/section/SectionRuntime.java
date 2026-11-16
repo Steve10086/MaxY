@@ -117,6 +117,7 @@ public final class SectionRuntime {
     private final GeneratedSectionLifecycle generatedSectionLifecycle;
     private final LongOpenHashSet generatedFeatureSections;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> generatedFeatureSectionsByChunk;
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> pendingRebuildsByChunk;
     private final SectionGenerationPinListener generationPins;
     private final SectionGenerationDriver generationDriver;
     private final Long2IntOpenHashMap generationColumnPins;
@@ -219,6 +220,7 @@ public final class SectionRuntime {
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
         this.generatedFeatureSections = new LongOpenHashSet();
         this.generatedFeatureSectionsByChunk = new Long2ObjectOpenHashMap<>();
+        this.pendingRebuildsByChunk = new Long2ObjectOpenHashMap<>();
         this.generationColumnPins = new Long2IntOpenHashMap();
         this.pendingGeneratedAccess = new Long2ObjectOpenHashMap<>();
         this.completedGeneratedAccess = new ArrayDeque<>();
@@ -402,8 +404,25 @@ public final class SectionRuntime {
                 index.add(pos);
             }
             this.applyPendingLateWrites(pos);
+            this.deferredWriteBus.endRebuild(sectionPos);
+            if (this.consumePendingRebuild(pos)) {
+                this.materializeSection(pos);
+            }
         }
         return published;
+    }
+
+    private boolean consumePendingRebuild(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        LongOpenHashSet pending = this.pendingRebuildsByChunk.get(chunkKey);
+        if (pending == null) {
+            return false;
+        }
+        boolean removed = pending.remove(pos);
+        if (pending.isEmpty()) {
+            this.pendingRebuildsByChunk.remove(chunkKey);
+        }
+        return removed;
     }
 
     @Nullable
@@ -413,6 +432,23 @@ public final class SectionRuntime {
 
     public boolean hasGeneratedSection(SectionPos sectionPos, SectionStatus requiredStatus) {
         return this.generatedSections.containsAtLeast(sectionPos, requiredStatus);
+    }
+
+    /**
+     * Returns the authoritative stored section, if the store holds one. This is intentionally
+     * separate from generated-window content: a loaded column can have dematerialized sections
+     * whose final state lives only in {@link SectionStore}.
+     */
+    @Nullable
+    public LevelChunkSection getStoredSection(long sectionPos) {
+        return storedSection(this.store.get(sectionPos));
+    }
+
+    public boolean hasStoredSection(long sectionPos, SectionStatus requiredStatus) {
+        SectionData data = this.store.get(sectionPos);
+        return data != null
+                && data.getStatus().isOrAfter(requiredStatus)
+                && storedSection(data) != null;
     }
 
     public boolean retainGeneratedSection(SectionPos sectionPos) {
@@ -428,6 +464,7 @@ public final class SectionRuntime {
     }
 
     private void discardGeneratedSection(long sectionPos) {
+        this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
         this.generatedSections.discard(SectionPos.of(sectionPos));
         this.generatedSectionLifecycle.remove(sectionPos);
         this.generatedFeatureSections.remove(sectionPos);
@@ -535,10 +572,18 @@ public final class SectionRuntime {
         this.cancelGeneratedSection(sectionPos);
         this.discardGeneratedSection(sectionPos);
 
+        VanillaColumnGenerationContext generationContext = this.generationColumns.get(chunkKey);
+        if (generationContext != null) {
+            generationContext.cache().resetFeaturePlan();
+        }
+        this.deferredWriteBus.discardSection(SectionPos.of(sectionPos));
+        this.deferredWriteBus.beginRebuild(SectionPos.of(sectionPos));
+
         if (column != null) {
             LevelChunk chunk = column.getChunk();
             int index = sectionIndex(chunk, SectionPosKey.y(sectionPos));
             if (index < 0) {
+                this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
                 return false;
             }
             if (this.isSectionMaterialized(sectionPos, column)) {
@@ -552,11 +597,25 @@ public final class SectionRuntime {
                 indexAtColumn.remove(sectionPos);
                 indexAtColumn.add(sectionPos);
             }
+            this.pendingRebuildsByChunk
+                    .computeIfAbsent(chunkKey, ignored -> new LongOpenHashSet())
+                    .add(sectionPos);
         } else {
             this.store.remove(sectionPos);
         }
 
-        return this.requestGeneratedAccess(sectionPos, GenerationTrigger.ACCESS);
+        boolean requested = this.requestGeneratedAccess(sectionPos, GenerationTrigger.ACCESS);
+        if (!requested) {
+            this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
+            LongOpenHashSet pending = this.pendingRebuildsByChunk.get(chunkKey);
+            if (pending != null) {
+                pending.remove(sectionPos);
+                if (pending.isEmpty()) {
+                    this.pendingRebuildsByChunk.remove(chunkKey);
+                }
+            }
+        }
+        return requested;
     }
 
     public boolean hasPendingGeneratedAccess(long sectionPos) {
@@ -595,6 +654,7 @@ public final class SectionRuntime {
     public boolean cancelGeneratedSection(long sectionPos) {
         boolean cancelled = this.generationDriver.cancel(sectionPos) > 0;
         this.clearPendingGeneratedAccess(sectionPos);
+        this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
         if (!this.generatedSectionLifecycle.isFull(sectionPos)) {
             this.generatedSectionLifecycle.remove(sectionPos);
         }
@@ -1842,6 +1902,7 @@ public final class SectionRuntime {
         if (positions != null) {
             this.generatedFeatureSections.removeAll(positions);
         }
+        this.pendingRebuildsByChunk.remove(chunk.getPos().toLong());
     }
 
     private void markGeneratedFeatureSection(long pos) {
@@ -2205,12 +2266,12 @@ public final class SectionRuntime {
             return null;
         }
 
-        if (data.getSection() != null) {
-            return data.getSection();
-        }
-
         if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
             return vanillaAccess.getSection();
+        }
+
+        if (data.getSection() != null) {
+            return data.getSection();
         }
 
         return null;
@@ -2873,6 +2934,7 @@ public final class SectionRuntime {
         this.generatedSections.clear();
         this.generatedSectionLifecycle.clear();
         this.clearGeneratedFeatureSections();
+        this.pendingRebuildsByChunk.clear();
         this.store.clear();
         this.sectionMap = new SectionMap();
         this.distanceManager = new SectionDistanceManager(this.sectionMap);

@@ -32,4 +32,17 @@ class ColumnFeaturePlanStateTest {
         state.complete();
         assertTrue(state.isComplete());
     }
+
+    @Test
+    void resetInvalidatesACompletedPlanForSectionRebuild() {
+        ColumnFeaturePlanState state = new ColumnFeaturePlanState();
+        assertTrue(state.tryStart());
+        state.complete();
+        assertTrue(state.isComplete());
+
+        state.reset();
+
+        assertFalse(state.isComplete(), "a rebuild must make the old column plan reusable");
+        assertTrue(state.tryStart(), "the rebuilt section must be able to build a fresh plan");
+    }
 }
