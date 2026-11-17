@@ -862,10 +862,7 @@ public final class VanillaSectionGenerationSession {
         return chunkPos -> {
             SectionRuntime runtime = SectionRuntime.get(level);
             if (runtime != null) {
-                ColumnStore column = runtime.getColumnStore(chunkPos.toLong());
-                if (column != null) {
-                    return VanillaSectionStructureIndex.ColumnStructureData.from(column.getChunk());
-                }
+                return runtime.getColumnStructureData(chunkPos);
             }
 
             LevelChunk loaded = level.getChunkSource().getChunkNow(chunkPos.x, chunkPos.z);

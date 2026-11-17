@@ -45,6 +45,7 @@ import com.maxy.section.generation.VanillaSectionGeneratedWindow;
 import com.maxy.section.contract.LoadedSectionSet;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
+import com.maxy.section.generation.VanillaSectionStructureIndex;
 import com.maxy.section.store.ColumnStore;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
@@ -76,6 +77,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -113,6 +115,7 @@ public final class SectionRuntime {
     private final Long2ObjectOpenHashMap<ColumnSectionIndex> columnSections;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> blockEntitiesBySection;
     private final Long2ObjectOpenHashMap<VanillaColumnGenerationContext> generationColumns;
+    private final Long2ObjectOpenHashMap<VanillaSectionStructureIndex.ColumnStructureData> structureColumns;
     private final ColumnMetadataStore columnMetadata;
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
@@ -218,6 +221,7 @@ public final class SectionRuntime {
         this.columnSections = new Long2ObjectOpenHashMap<>();
         this.blockEntitiesBySection = new Long2ObjectOpenHashMap<>();
         this.generationColumns = new Long2ObjectOpenHashMap<>();
+        this.structureColumns = new Long2ObjectOpenHashMap<>();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
         this.generatedSections = new VanillaSectionGeneratedWindow();
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
@@ -368,6 +372,50 @@ public final class SectionRuntime {
     @Nullable
     public ColumnStore getColumnStore(long chunkKey) {
         return this.columns.get(chunkKey);
+    }
+
+    /**
+     * Column-level structure data for a neighbour referenced by STRUCTURE_REFERENCES. Vanilla
+     * generates structure starts for referenced columns before a chunk can resolve its references;
+     * P3's section view does not necessarily include those columns. Load only the structure stages
+     * of the referenced column (never noise/blocks), and cache the immutable data for the section
+     * pipeline. This is column data preparation, not section-stage block creation.
+     */
+    @Nullable
+    public VanillaSectionStructureIndex.ColumnStructureData getColumnStructureData(ChunkPos pos) {
+        long chunkKey = pos.toLong();
+        ColumnStore loaded = this.columns.get(chunkKey);
+        if (loaded != null) {
+            return VanillaSectionStructureIndex.ColumnStructureData.from(loaded.getChunk());
+        }
+
+        VanillaSectionStructureIndex.ColumnStructureData cached = this.structureColumns.get(chunkKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        try {
+            this.initializeColumnMetadata(chunkKey);
+            ChunkAccess chunk = this.level
+                    .getChunkSource()
+                    .getChunk(pos.x, pos.z, ChunkStatus.STRUCTURE_REFERENCES, true);
+            if (chunk == null) {
+                return null;
+            }
+
+            VanillaSectionStructureIndex.ColumnStructureData data =
+                    VanillaSectionStructureIndex.ColumnStructureData.from(chunk);
+            this.structureColumns.put(chunkKey, data);
+            return data;
+        } catch (RuntimeException exception) {
+            // The caller keeps the section deferred and retries after the column becomes
+            // available; do not synthesize empty structure data.
+            MaxYMod.LOGGER.debug(
+                    "Failed to prepare structure column data for {}",
+                    pos,
+                    exception);
+            return null;
+        }
     }
 
     @Nullable
@@ -1588,7 +1636,13 @@ public final class SectionRuntime {
                 && this.tickCount % 100 == 0) {
             MaxYMod.LOGGER.info(
                     "[MaxYBenchmark] sectionQueues tick={} active={} holders={} ticketPositions={} "
-                            + "entityExtract={} reextract={} skyPending={} networkPending={} lightWaiting={}",
+                            + "entityExtract={} reextract={} skyPending={} networkPending={} lightWaiting={} "
+                            + "schedulerQueued={} schedulerPlanning={} schedulerReady={} schedulerCompletion={} "
+                            + "schedulerTasks={} schedulerRunning={} schedulerDeferred={} schedulerDependencies={} "
+                            + "schedulerTicks={} schedulerLastWork={} schedulerTotalWork={} "
+                            + "schedulerRetries={} schedulerDeferrals={} schedulerCompleted={} schedulerFailed={} "
+                            + "schedulerRetryStates={} schedulerDeferralReasons={} "
+                            + "pendingAccess={} pendingUnloads={}",
                     this.tickCount,
                     this.activeCounts.size(),
                     this.sectionMap.size(),
@@ -1597,7 +1651,26 @@ public final class SectionRuntime {
                     this.chunksNeedingReextraction.size(),
                     this.pendingSkyLightChunks.size(),
                     this.pendingSectionNetworkCount(),
-                    this.generatedSectionLifecycle.metrics().lightWaitingSections());
+                    this.generatedSectionLifecycle.metrics().lightWaitingSections(),
+                    this.generationDriver.scheduler().queuedWorkCount(),
+                    this.generationDriver.scheduler().planningWorkCount(),
+                    this.generationDriver.scheduler().readyWorkCount(),
+                    this.generationDriver.scheduler().completionWorkCount(),
+                    this.generationDriver.scheduler().taskCount(),
+                    this.generationDriver.scheduler().runningTaskCount(),
+                    this.generationDriver.scheduler().deferredTaskCount(),
+                    this.generationDriver.scheduler().dependencyCount(),
+                    this.generationDriver.scheduler().tickCalls(),
+                    this.generationDriver.scheduler().lastTickWork(),
+                    this.generationDriver.scheduler().totalTickWork(),
+                    this.generationDriver.scheduler().retryCount(),
+                    this.generationDriver.scheduler().deferralCount(),
+                    this.generationDriver.scheduler().completedTaskCount(),
+                    this.generationDriver.scheduler().failedTaskCount(),
+                    this.generationDriver.scheduler().retrySummary(),
+                    this.generationDriver.scheduler().deferralSummary(),
+                    this.pendingGeneratedAccessCount(),
+                    this.sectionMap.pendingUnloadCount());
         }
     }
 
@@ -2012,6 +2085,7 @@ public final class SectionRuntime {
         this.columnSections.remove(chunkKey);
         this.clearBlockEntityIndex(chunkKey);
         this.generationColumns.remove(chunkKey);
+        this.structureColumns.remove(chunkKey);
         this.columnMetadata.remove(chunkKey);
         this.deferredWriteBus.discardColumn(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
@@ -3046,6 +3120,7 @@ public final class SectionRuntime {
         this.columnSections.clear();
         this.blockEntitiesBySection.clear();
         this.generationColumns.clear();
+        this.structureColumns.clear();
         this.columnMetadata.clear();
         this.deferredWriteBus.clear();
         this.generationDriver.cancelAll();

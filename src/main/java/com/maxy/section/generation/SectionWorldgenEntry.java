@@ -2,6 +2,7 @@ package com.maxy.section.generation;
 
 import java.util.Objects;
 
+import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
 
 import net.minecraft.gametest.framework.GameTestServer;
@@ -27,7 +28,8 @@ public final class SectionWorldgenEntry {
         if (level.getServer() instanceof GameTestServer) {
             return false;
         }
-        return SectionRuntime.get(level) != null
+        return Config.SECTION_LIFECYCLE_ENABLED.get()
+                && SectionRuntime.get(level) != null
                 && kind(level).supported();
     }
 

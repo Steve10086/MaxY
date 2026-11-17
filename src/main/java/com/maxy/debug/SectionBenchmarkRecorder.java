@@ -201,6 +201,11 @@ public final class SectionBenchmarkRecorder {
                 sample.storeSections = stats.storeSections();
                 sample.storeChunks = stats.storeChunks();
                 sample.pendingUnloads = stats.pendingUnloads();
+                sample.schedulerQueued = runtime.generationScheduler().queuedWorkCount();
+                sample.schedulerTasks = runtime.generationScheduler().taskCount();
+                sample.schedulerDeferred = runtime.generationScheduler().deferredTaskCount();
+                sample.schedulerDependencies = runtime.generationScheduler().dependencyCount();
+                sample.pendingAccess = runtime.pendingGeneratedAccessCount();
                 sample.maxyTickNanos = stats.lastTickNanos();
             }
         }
@@ -299,6 +304,8 @@ public final class SectionBenchmarkRecorder {
                 "[MaxYMovementBenchmark] WINDOW_STATE label={} "
                         + "columns={}->{} activeSections={}->{} holders={}->{} tickets={}->{} "
                         + "storeSections={}->{} storeChunks={}->{} pendingUnloads={}->{} "
+                        + "schedulerQueued={}->{} schedulerTasks={}->{} schedulerDeferred={}->{} "
+                        + "schedulerDependencies={}->{} pendingAccess={}->{} "
                         + "chunkLoads={} chunkUnloads={} maxyTickMaxMs={}",
                 windowLabel,
                 first.columns,
@@ -315,6 +322,16 @@ public final class SectionBenchmarkRecorder {
                 last.storeChunks,
                 first.pendingUnloads,
                 last.pendingUnloads,
+                first.schedulerQueued,
+                last.schedulerQueued,
+                first.schedulerTasks,
+                last.schedulerTasks,
+                first.schedulerDeferred,
+                last.schedulerDeferred,
+                first.schedulerDependencies,
+                last.schedulerDependencies,
+                first.pendingAccess,
+                last.pendingAccess,
                 sumChunkLoads(),
                 sumChunkUnloads(),
                 millis(maxMaxyTickNanos()));
@@ -386,7 +403,8 @@ public final class SectionBenchmarkRecorder {
                 + "storeFlushCalls,storeFlushMs,storeDeleteCalls,storeDeleteMs,"
                 + "entityRestoreCalls,entityRestoreMs,entityExtractCalls,entityExtractMs,"
                 + "lightLoadCalls,lightLoadMs,lightUnloadCalls,lightUnloadMs,"
-                + "chunkLoads,chunkUnloads,holders,tickets,activeSections,maxyTickMs"
+                + "chunkLoads,chunkUnloads,holders,tickets,activeSections,"
+                + "schedulerQueued,schedulerTasks,schedulerDeferred,schedulerDependencies,pendingAccess,maxyTickMs"
                 + System.lineSeparator();
         try {
             Path parent = CSV_PATH.getParent();
@@ -448,6 +466,11 @@ public final class SectionBenchmarkRecorder {
                     .append(sample.holders).append(',')
                     .append(sample.tickets).append(',')
                     .append(sample.activeSections).append(',')
+                    .append(sample.schedulerQueued).append(',')
+                    .append(sample.schedulerTasks).append(',')
+                    .append(sample.schedulerDeferred).append(',')
+                    .append(sample.schedulerDependencies).append(',')
+                    .append(sample.pendingAccess).append(',')
                     .append(millis(sample.maxyTickNanos)).append(System.lineSeparator());
         }
 
@@ -521,6 +544,11 @@ public final class SectionBenchmarkRecorder {
         private int storeSections;
         private int storeChunks;
         private int pendingUnloads;
+        private int schedulerQueued;
+        private int schedulerTasks;
+        private int schedulerDeferred;
+        private int schedulerDependencies;
+        private int pendingAccess;
         private long maxyTickNanos;
 
         private TickSample(long tickNanos) {

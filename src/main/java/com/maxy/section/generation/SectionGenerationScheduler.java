@@ -72,6 +72,11 @@ public final class SectionGenerationScheduler {
     private long failedTasks;
     private long deferralCount;
     private long retryCount;
+    private long tickCalls;
+    private long lastTickWork;
+    private long totalTickWork;
+    private final java.util.Map<String, Long> deferralReasons = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, Long> retryStates = new java.util.LinkedHashMap<>();
 
     public SectionGenerationScheduler(
             SectionPyramid pyramid,
@@ -233,6 +238,7 @@ public final class SectionGenerationScheduler {
         }
 
         this.ticks++;
+        this.tickCalls++;
         this.promoteDueDeferredTasks();
         int work = 0;
         while (work < maxWork) {
@@ -269,6 +275,8 @@ public final class SectionGenerationScheduler {
 
             break;
         }
+        this.lastTickWork = work;
+        this.totalTickWork += work;
         return work;
     }
 
@@ -332,6 +340,63 @@ public final class SectionGenerationScheduler {
 
     public synchronized int queuedWorkCount() {
         return this.planningQueue.size() + this.readyQueue.size() + this.completionQueue.size();
+    }
+
+    public synchronized int planningWorkCount() {
+        return this.planningQueue.size();
+    }
+
+    public synchronized int readyWorkCount() {
+        return this.readyQueue.size();
+    }
+
+    public synchronized int completionWorkCount() {
+        return this.completionQueue.size();
+    }
+
+    public synchronized long tickCalls() {
+        return this.tickCalls;
+    }
+
+    public synchronized long lastTickWork() {
+        return this.lastTickWork;
+    }
+
+    public synchronized long totalTickWork() {
+        return this.totalTickWork;
+    }
+
+    public synchronized String deferralSummary() {
+        return summarizeDiagnostics(this.deferralReasons);
+    }
+
+    public synchronized String retrySummary() {
+        return summarizeDiagnostics(this.retryStates);
+    }
+
+    private static void recordDiagnostic(java.util.Map<String, Long> counts, String key) {
+        counts.merge(key == null ? "null" : key, 1L, Long::sum);
+    }
+
+    private static String summarizeDiagnostics(java.util.Map<String, Long> counts) {
+        if (counts.isEmpty()) {
+            return "none";
+        }
+        return counts.entrySet().stream()
+                .sorted(java.util.Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(5)
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(java.util.stream.Collectors.joining(";"));
+    }
+
+    public synchronized int runningTaskCount() {
+        int count = 0;
+        for (Task task : this.tasksById.values()) {
+            if (task.running && !task.retired) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public synchronized int dependencyCount() {
@@ -757,6 +822,9 @@ public final class SectionGenerationScheduler {
             task.retryAtTick = this.ticks + this.retryDelayTicks;
             this.deferredTasks.add(task);
             this.deferralCount++;
+            this.recordDiagnostic(
+                    this.deferralReasons,
+                    String.valueOf(result.deferredStatus()) + ":" + result.deferralReason());
             return;
         }
 
@@ -765,6 +833,9 @@ public final class SectionGenerationScheduler {
             this.deferredTasks.add(task);
             task.deferred = true;
             this.retryCount++;
+            this.recordDiagnostic(
+                    this.retryStates,
+                    task.currentStatus + "->" + task.targetStatus);
             return;
         }
 
