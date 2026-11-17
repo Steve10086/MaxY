@@ -577,6 +577,38 @@ public final class VanillaSectionGenerationSession {
         return this.noiseTargetChunk;
     }
 
+    /**
+     * Surface rules must only run on sections that can contain the column's surface. Running the
+     * vanilla surface system on every section lets its downward scan repaint stone below the
+     * surface, which produces grass/sand/water stacked under the actual terrain.
+     */
+    public boolean surfaceIntersectsTargetSection() {
+        int columnMin = Integer.MAX_VALUE;
+        int columnMax = Integer.MIN_VALUE;
+        for (int z = 0; z < ColumnMetadata.COLUMN_WIDTH; z++) {
+            for (int x = 0; x < ColumnMetadata.COLUMN_WIDTH; x++) {
+                int height = this.column.height(
+                        net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,
+                        net.minecraft.world.level.ChunkPos.getX(this.column.columnKey()) * 16 + x,
+                        net.minecraft.world.level.ChunkPos.getZ(this.column.columnKey()) * 16 + z);
+                if (height < columnMin) {
+                    columnMin = height;
+                }
+                if (height > columnMax) {
+                    columnMax = height;
+                }
+            }
+        }
+        if (columnMin == Integer.MAX_VALUE) {
+            return false;
+        }
+
+        int sectionMin = SectionPos.sectionToBlockCoord(this.sectionY);
+        int sectionMax = sectionMin + 15;
+        int surfaceDepthMargin = 8;
+        return sectionMax >= columnMin - surfaceDepthMargin && sectionMin <= columnMax;
+    }
+
     public boolean hasNoiseCoverage() {
         if (!(this.generator instanceof NoiseBasedChunkGenerator noiseGenerator)) {
             return false;

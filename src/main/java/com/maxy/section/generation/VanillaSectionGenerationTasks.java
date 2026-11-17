@@ -57,7 +57,8 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasNoiseCoverage()) {
+                && session.hasNoiseCoverage()
+                && session.surfaceIntersectsTargetSection()) {
             int before = session.targetWriteCount();
             session.stageInvoker().buildSurface(session.targetChunk());
             session.recordSurfaceWrites(session.targetWriteCount() - before);

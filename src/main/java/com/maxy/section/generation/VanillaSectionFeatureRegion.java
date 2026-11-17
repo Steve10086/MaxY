@@ -453,6 +453,20 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     private void applyBlockEntityAndPostProcessing(BlockPos pos, @Nullable BlockState replaced, BlockState state) {
         if (state.hasBlockEntity()) {
+            // A routed structure/feature write can reach this method while the target facade
+            // still reports air (for example when the write was deferred for another section).
+            // Never register a block entity against air; that leaves a pending entity that
+            // vanilla later rejects with "state air does not allow it".
+            BlockState actual = this.session.targetChunk().getBlockState(pos);
+            if (!actual.equals(state)) {
+                this.session.targetChunk().setBlockState(pos, state, false);
+                actual = this.session.targetChunk().getBlockState(pos);
+            }
+            if (!actual.hasBlockEntity()) {
+                this.session.targetChunk().removeBlockEntity(pos);
+                return;
+            }
+
             BlockEntity blockEntity = ((EntityBlock) state.getBlock()).newBlockEntity(pos, state);
             if (blockEntity != null) {
                 this.session.targetChunk().setBlockEntity(blockEntity);

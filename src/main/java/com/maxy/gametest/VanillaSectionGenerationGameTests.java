@@ -262,6 +262,41 @@ public final class VanillaSectionGenerationGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void deepSectionDoesNotReceiveSurfaceMaterial(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1605, 1600);
+        int surface = generator.getBaseHeight(
+                chunkPos.getMiddleBlockX(),
+                chunkPos.getMiddleBlockZ(),
+                Heightmap.Types.WORLD_SURFACE_WG,
+                level,
+                randomState);
+        int sectionY = SectionPos.blockToSectionCoord(surface) - 3;
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionGenerationResult result =
+                generateWithFinalState(level, column, sectionY, generator, randomState);
+        LevelChunkSection section = result.section();
+        int surfaceMaterials = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    if (state.is(Blocks.GRASS_BLOCK)) {
+                        surfaceMaterials++;
+                    }
+                }
+            }
+        }
+        helper.assertTrue(
+                surfaceMaterials == 0,
+                "Deep section " + sectionY + " below surface " + surface
+                        + " must not receive surface material, got " + surfaceMaterials);
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void columnMetadataHeightmapsMatchGeneratorHeights(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
