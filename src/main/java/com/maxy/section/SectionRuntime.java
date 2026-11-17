@@ -3404,9 +3404,6 @@ public final class SectionRuntime {
                 new VanillaSectionGenerationPipeline().generate(session, effectiveFrom, targetStatus);
         SectionGenerationExecutor.SectionGenerationResult result =
                 mapScheduledDeferral(session, generated.execution());
-        if (session.featuresDeferred()) {
-            this.ensureFeatureDependencySections(session, sectionPos);
-        }
         SectionStatus achieved = lastCompletedStatus(result, effectiveFrom);
         if (achieved.isOrAfter(SectionStatus.CARVERS) && achieved.isBefore(SectionStatus.FULL)) {
             if (!this.generatedSections.publish(
@@ -3422,39 +3419,6 @@ public final class SectionRuntime {
         }
 
         return result;
-    }
-
-    /**
-     * A FEATURES read can need final state from another section of the same column or from a
-     * neighbouring column. Request exactly those missing sections as explicit generated access;
-     * the deferred task then retries against real stored/generated data instead of spinning
-     * forever. The target section itself is never requested again.
-     */
-    private void ensureFeatureDependencySections(
-            VanillaSectionGenerationSession session,
-            long targetSectionPos) {
-        for (SectionPos dependency : session.featureMissingSections()) {
-            long pos = dependency.asLong();
-            if (pos == targetSectionPos
-                    || this.hasGeneratedFeaturesSection(pos)
-                    || this.store.get(pos) != null) {
-                continue;
-            }
-            this.requestGeneratedAccess(pos, GenerationTrigger.ACCESS);
-        }
-
-        for (ChunkPos column : session.featureMissingColumns()) {
-            long pos = SectionPos.asLong(
-                    column.x,
-                    SectionPos.y(targetSectionPos),
-                    column.z);
-            if (pos == targetSectionPos
-                    || this.hasGeneratedFeaturesSection(pos)
-                    || this.store.get(pos) != null) {
-                continue;
-            }
-            this.requestGeneratedAccess(pos, GenerationTrigger.ACCESS);
-        }
     }
 
     private static SectionGenerationExecutor.SectionGenerationResult outOfColumnSectionResult(

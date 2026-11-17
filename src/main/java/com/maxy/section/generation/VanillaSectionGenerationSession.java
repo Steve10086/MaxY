@@ -95,8 +95,6 @@ public final class VanillaSectionGenerationSession {
     @Nullable
     private String featureDeferralReason;
     private int featureMissingDependencyCount;
-    private List<SectionPos> featureMissingSections = List.of();
-    private List<ChunkPos> featureMissingColumns = List.of();
 
     private VanillaSectionGenerationSession(
             ServerLevel level,
@@ -500,14 +498,6 @@ public final class VanillaSectionGenerationSession {
 
     public int featureMissingDependencyCount() {
         return this.featureMissingDependencyCount;
-    }
-
-    public java.util.List<SectionPos> featureMissingSections() {
-        return this.featureMissingSections;
-    }
-
-    public java.util.List<ChunkPos> featureMissingColumns() {
-        return this.featureMissingColumns;
     }
 
     public int postProcessingCount() {
@@ -969,12 +959,6 @@ public final class VanillaSectionGenerationSession {
         this.featuresDeferred = true;
         this.featureDeferralReason = exception.getMessage();
         this.featureMissingDependencyCount = exception.missingDependencyCount();
-        java.util.Set<SectionPos> missingSections = new java.util.LinkedHashSet<>(exception.missingSections());
-        for (net.minecraft.core.BlockPos blockPos : exception.missingBlocks()) {
-            missingSections.add(SectionPos.of(blockPos));
-        }
-        this.featureMissingSections = List.copyOf(missingSections);
-        this.featureMissingColumns = List.copyOf(exception.missingColumns());
     }
 
     public int stageTargetWrites() {
