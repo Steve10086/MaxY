@@ -26,6 +26,7 @@ import net.minecraft.util.StaticCache2D;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -406,6 +407,10 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     }
 
     private BlockState blockAt(int x, int y, int z) {
+        if (this.isOutsideBuildHeight(y)) {
+            return Blocks.AIR.defaultBlockState();
+        }
+
         BlockPos pos = new BlockPos(x, y, z);
         BlockState overlayState = this.overlay.get(pos.asLong());
         if (overlayState != null) {
