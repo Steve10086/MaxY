@@ -32,7 +32,7 @@ public final class ColumnAccessGuard {
             return;
         }
 
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.p3Enabled()) {
             return;
         }
 

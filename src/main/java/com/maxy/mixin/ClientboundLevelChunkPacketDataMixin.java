@@ -51,7 +51,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
         }
 
         if (!Config.SECTION_NETWORK_SYNC_ENABLED.get()
-                || !Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.p3Enabled()
                 || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
             return;
         }
@@ -116,7 +116,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
     private static Map<BlockPos, BlockEntity> maxy$loadedBlockEntities(LevelChunk chunk) {
         if (!(chunk.getLevel() instanceof ServerLevel serverLevel)
                 || !Config.SECTION_NETWORK_SYNC_ENABLED.get()
-                || !Config.SECTION_LIFECYCLE_ENABLED.get()
+                || !Config.p3Enabled()
                 || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
             return chunk.getBlockEntities();
         }
@@ -133,6 +133,9 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private static LevelChunkSection[] maxy$calculateChunkSize(LevelChunk chunk) {
+        if (!maxy$sparsePacketsEnabled()) {
+            return chunk.getSections();
+        }
         return EMPTY_SECTIONS;
     }
 
@@ -142,6 +145,15 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private static LevelChunkSection[] maxy$extractChunkData(LevelChunk chunk) {
+        if (!maxy$sparsePacketsEnabled()) {
+            return chunk.getSections();
+        }
         return EMPTY_SECTIONS;
+    }
+
+    private static boolean maxy$sparsePacketsEnabled() {
+        return Config.SECTION_NETWORK_SYNC_ENABLED.get()
+                && Config.p3Enabled()
+                && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
     }
 }

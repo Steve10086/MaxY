@@ -28,7 +28,7 @@ public final class SectionWorldgenEntry {
         if (level.getServer() instanceof GameTestServer) {
             return false;
         }
-        return Config.SECTION_LIFECYCLE_ENABLED.get()
+        return Config.p3Enabled()
                 && SectionRuntime.get(level) != null
                 && kind(level).supported();
     }

@@ -102,6 +102,9 @@ neoForge {
                         project.findProperty('maxyBenchmarkWindow')?.toString() ?: '200'
                 systemProperty 'maxy.benchmark.csv',
                         project.findProperty('maxyBenchmarkCsv')?.toString() ?: 'logs/maxy-h3b-ticks.csv'
+                if (project.hasProperty('maxyForceVanilla')) {
+                    systemProperty 'maxy.forceVanilla', 'true'
+                }
             }
         }
 

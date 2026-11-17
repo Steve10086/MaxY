@@ -8,6 +8,7 @@ param(
     [int]$CompleteExitTimeoutSeconds = 120,
     [int]$ServerTickWindow = 100,
     [switch]$ServerTickPercentiles,
+    [switch]$ForceVanilla,
     [switch]$ResetWorld
 )
 
@@ -103,6 +104,9 @@ Remove-Item -LiteralPath $ConsoleLog, $ErrorLog, $SummaryLog, $CsvLog -Force -Er
 $command = "gradlew.bat runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
 $command = "$command -PmaxyMovementBenchmark=true"
 $command = "$command -PmaxyBenchmarkCsv=logs/h3b-movement-ticks.csv"
+if ($ForceVanilla) {
+    $command = "$command -PmaxyForceVanilla=true"
+}
 if ($ServerTickPercentiles) {
     $command = "$command -PmaxyBenchmarkPeriodic=true -PmaxyBenchmarkWindow=$ServerTickWindow"
 }

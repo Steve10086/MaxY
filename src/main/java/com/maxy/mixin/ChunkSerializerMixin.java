@@ -5,6 +5,7 @@ import java.util.Set;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.maxy.Config;
 import com.maxy.section.contract.VanillaCompat;
 
 import it.unimi.dsi.fastutil.shorts.ShortList;
@@ -61,12 +62,18 @@ public abstract class ChunkSerializerMixin {
         return MAXY_SUPPRESS_SECTION_PAYLOAD.get();
     }
 
+    @Unique
+    private static boolean maxy$sectionStorageEnabled() {
+        return Config.p3Enabled()
+                && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+    }
+
     @WrapMethod(method = "write")
     private static CompoundTag maxy$writeColumnMetadataOnly(
             ServerLevel level,
             ChunkAccess chunk,
             Operation<CompoundTag> original) {
-        if (!maxy$isLevelChunk(chunk)) {
+        if (!maxy$isLevelChunk(chunk) || !maxy$sectionStorageEnabled()) {
             return original.call(level, chunk);
         }
 
@@ -88,7 +95,8 @@ public abstract class ChunkSerializerMixin {
             ChunkPos pos,
             CompoundTag tag,
             Operation<ProtoChunk> original) {
-        if (ChunkSerializer.getChunkTypeFromTag(tag) != ChunkType.LEVELCHUNK) {
+        if (ChunkSerializer.getChunkTypeFromTag(tag) != ChunkType.LEVELCHUNK
+                || !maxy$sectionStorageEnabled()) {
             return original.call(level, poiManager, regionStorageInfo, pos, tag);
         }
 

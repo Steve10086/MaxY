@@ -1585,7 +1585,7 @@ public final class SectionRuntime {
     }
 
     public void tick() {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.p3Enabled()) {
             return;
         }
 
