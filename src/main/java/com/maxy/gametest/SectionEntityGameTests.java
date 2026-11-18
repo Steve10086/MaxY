@@ -573,6 +573,7 @@ public final class SectionEntityGameTests {
                 helper.assertTrue(
                         runtime.saveSectionsForChunk(chunk) > 0,
                         "Expected saveSectionsForChunk to persist the extracted zombie");
+                runtime.getStore().flush();
                 helper.assertTrue(Files.isRegularFile(file), "Expected the section file at " + file);
 
                 SectionStore store = runtime.getStore();
@@ -627,6 +628,7 @@ public final class SectionEntityGameTests {
 
                 restored.discard();
                 store.delete(sectionPos);
+                runtime.getStore().flush();
                 helper.assertFalse(Files.exists(file), "Expected cleanup to remove the section file");
 
                 materializeDataLevelSection(runtime, sectionPos);
@@ -707,6 +709,7 @@ public final class SectionEntityGameTests {
                 helper.assertTrue(
                         runtime.saveSectionsForChunk(chunk) > 0,
                         "Expected saveSectionsForChunk to persist the extracted zombie");
+                runtime.getStore().flush();
                 helper.assertTrue(Files.isRegularFile(file), "Expected the section file at " + file);
 
                 runtime.onChunkUnload(chunk);
@@ -717,6 +720,7 @@ public final class SectionEntityGameTests {
                 helper.assertTrue(
                         runtime.getColumnStore(chunkKey) == null,
                         "Expected onChunkUnload to drop the loaded column");
+                runtime.getStore().flush();
                 helper.assertTrue(
                         Files.isRegularFile(file),
                         "Expected onChunkUnload to keep the saved section file at " + file);

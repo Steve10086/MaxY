@@ -147,7 +147,10 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
         NoiseBasedChunkGenerator generator = noiseGenerator(level);
         RandomState randomState = randomState(level, generator);
-        int sectionY = chunk.getMaxSection() - 6;
+        // Section-band decoration only reads neighbours for placements inside this section, so use
+        // an underground section: its ore placements read across the section boundary. A section
+        // high in the air places nothing and has nothing to wait for.
+        int sectionY = Math.max(chunk.getMinSection() + 1, 0);
         long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
         SectionPos target = SectionPos.of(sectionPos);
         AtomicReference<VanillaSectionFinalStateSource> finalState =

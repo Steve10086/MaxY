@@ -328,6 +328,102 @@ public final class VanillaSectionGeneratedWindowGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void reservedPositionsAreNeverRejectedOrEvicted(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos chunkPos = unloadedChunk(helper, 12050);
+        VanillaSectionGeneratedWindow window = new VanillaSectionGeneratedWindow(2);
+        LevelChunkSection section = syntheticSection(level);
+        SectionPos first = SectionPos.of(chunkPos, 0);
+        SectionPos second = SectionPos.of(chunkPos, 1);
+        SectionPos stray = SectionPos.of(chunkPos, 2);
+        long[] both = {first.asLong(), second.asLong()};
+
+        helper.assertTrue(window.tryReserve(both), "Expected two slots to be reservable");
+        helper.assertFalse(
+                window.tryReserve(new long[] {stray.asLong()}),
+                "A reservation beyond capacity must be refused");
+        helper.assertFalse(
+                window.publish(stray, section, SectionStatus.CARVERS),
+                "An unreserved publication must not take a reserved slot");
+        helper.assertTrue(window.publish(first, section, SectionStatus.CARVERS), "Expected reserved publish");
+        helper.assertTrue(window.publish(second, section, SectionStatus.CARVERS), "Expected reserved publish");
+        helper.assertTrue(window.protectedSlotCount() == 2, "Expected two protected slots");
+
+        window.unreserve(both);
+        helper.assertTrue(window.protectedSlotCount() == 0, "Expected unreserve to unprotect unpinned entries");
+        helper.assertTrue(window.retain(first), "Expected retain");
+        helper.assertTrue(window.protectedSlotCount() == 1, "A pinned entry stays protected");
+        helper.assertTrue(
+                window.tryReserve(new long[] {stray.asLong()}),
+                "The unpinned entry is evictable, so one more slot can be reserved");
+        helper.assertTrue(
+                window.publish(stray, section, SectionStatus.CARVERS),
+                "A reserved publication evicts an unprotected entry");
+        helper.assertTrue(
+                window.containsAtLeast(first, SectionStatus.CARVERS),
+                "A pinned entry must survive the eviction");
+        helper.assertTrue(window.reservedAbsentCount() == 0, "Expected no outstanding reserved slots");
+        helper.succeed();
+    }
+
+    /**
+     * Vanilla PalettedContainer.copy() keeps the original as the copied palette's resize handler.
+     * Writing many new states into such a copy resized the original and stored wrong palette
+     * indices in the copy. The FEATURES working copy must be fully independent.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void sectionCopyIsIndependentWhenItsPaletteGrows(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        LevelChunkSection original = syntheticSection(level);
+        original.setBlockState(0, 0, 0, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+        LevelChunkSection copy = com.maxy.section.SectionRuntime.copySection(original);
+        java.util.List<net.minecraft.world.level.block.state.BlockState> states = net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                .stream()
+                .map(net.minecraft.world.level.block.Block::defaultBlockState)
+                .limit(300)
+                .toList();
+        for (int i = 0; i < states.size(); i++) {
+            copy.setBlockState(i & 15, (i >> 4) & 15, (i >> 8) & 15, states.get(i));
+        }
+        for (int i = 0; i < states.size(); i++) {
+            helper.assertTrue(copy.getBlockState(i & 15, (i >> 4) & 15, (i >> 8) & 15) == states.get(i),
+                    "Copy lost write " + i + " (" + states.get(i) + ")");
+        }
+        helper.assertTrue(original.getBlockState(0, 0, 0).is(net.minecraft.world.level.block.Blocks.STONE),
+                "The original must keep its own block");
+        helper.assertTrue(original.getBlockState(1, 0, 0).isAir(), "Writes to the copy must not reach the original");
+        helper.succeed();
+    }
+
+    /** Eviction prefers entries no queued request still needs over older demanded ones. */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void evictionKeepsDemandedSnapshots(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos chunkPos = unloadedChunk(helper, 12060);
+        VanillaSectionGeneratedWindow window = new VanillaSectionGeneratedWindow(2);
+        LevelChunkSection section = syntheticSection(level);
+        SectionPos older = SectionPos.of(chunkPos, 0);
+        SectionPos newer = SectionPos.of(chunkPos, 1);
+        SectionPos incoming = SectionPos.of(chunkPos, 2);
+
+        helper.assertTrue(window.publish(older, section, SectionStatus.CARVERS), "Expected publish");
+        helper.assertTrue(window.publish(newer, section, SectionStatus.CARVERS), "Expected publish");
+        window.addDemand(new long[] {older.asLong()}, 1);
+        helper.assertTrue(window.publish(incoming, section, SectionStatus.CARVERS), "Expected publish");
+        helper.assertTrue(window.containsAtLeast(older, SectionStatus.CARVERS),
+                "The demanded entry must survive even though it is older");
+        helper.assertFalse(window.containsAtLeast(newer, SectionStatus.CARVERS),
+                "The undemanded entry must be evicted first");
+
+        window.addDemand(new long[] {older.asLong()}, -1);
+        window.addDemand(new long[] {incoming.asLong()}, 1);
+        helper.assertTrue(window.publish(newer, section, SectionStatus.CARVERS), "Expected publish");
+        helper.assertFalse(window.containsAtLeast(older, SectionStatus.CARVERS),
+                "Once no longer demanded the old entry is evicted");
+        helper.succeed();
+    }
+
     private static LevelChunkSection syntheticSection(ServerLevel level) {
         return new LevelChunkSection(level.registryAccess().registryOrThrow(Registries.BIOME));
     }

@@ -51,4 +51,14 @@ public final class NoiseSectionTargetChunkAccess extends VanillaSectionTargetChu
     public int getHeight() {
         return 16;
     }
+
+    /**
+     * {@code NoiseBasedChunkGenerator.fillFromNoise} clamps its noise range to this accessor, so
+     * the noise facade keeps the section-bounded range even though the shared facade reports the
+     * level range for carver/surface contexts.
+     */
+    @Override
+    public LevelHeightAccessor getHeightAccessorForGeneration() {
+        return this.boundedHeightAccessor();
+    }
 }

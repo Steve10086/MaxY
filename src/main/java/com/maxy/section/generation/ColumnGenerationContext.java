@@ -17,8 +17,9 @@ public final class ColumnGenerationContext {
     private final ColumnMetadata metadata;
     @Nullable
     private final ColumnMetadataProvider metadataProvider;
-    private final Map<Long, Object> twoDimensionalData = new HashMap<>();
-    private final Map<Long, Object> secondaryData = new HashMap<>();
+    // Concurrent: section stages for one column may run on worker threads at the same time.
+    private final Map<Long, Object> twoDimensionalData = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Long, Object> secondaryData = new java.util.concurrent.ConcurrentHashMap<>();
     private final ColumnFeaturePlanState featurePlan = new ColumnFeaturePlanState();
 
     public ColumnGenerationContext(long columnKey) {
@@ -80,18 +81,19 @@ public final class ColumnGenerationContext {
         return column.heightAtWorld(type, worldX, worldZ);
     }
 
+    /**
+     * Atomic per key: sections of one column run on parallel workers and must not all compute the
+     * same column value (the decoration biome set samples ~14k biomes). The supplier must not touch
+     * this context's own maps.
+     */
     public <T> T computeIfAbsent(long key, Supplier<T> supplier) {
         Object existing = this.twoDimensionalData.get(key);
-        if (existing != null) {
-            @SuppressWarnings("unchecked")
-            T value = (T) existing;
-            return value;
+        if (existing == null) {
+            // ConcurrentHashMap.computeIfAbsent: one thread computes, the others wait for it.
+            existing = this.twoDimensionalData.computeIfAbsent(key, ignored -> supplier.get());
         }
-
-        T value = supplier.get();
-        if (value != null) {
-            this.twoDimensionalData.put(key, value);
-        }
+        @SuppressWarnings("unchecked")
+        T value = (T) existing;
         return value;
     }
 

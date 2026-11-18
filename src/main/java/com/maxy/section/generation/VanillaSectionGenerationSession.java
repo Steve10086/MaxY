@@ -95,6 +95,9 @@ public final class VanillaSectionGenerationSession {
     @Nullable
     private String featureDeferralReason;
     private int featureMissingDependencyCount;
+    // Diagnostics only: concrete positions the last deferral was blocked on.
+    private List<Long> deferralMissingSections = List.of();
+    private List<Long> deferralMissingColumns = List.of();
 
     private VanillaSectionGenerationSession(
             ServerLevel level,
@@ -500,6 +503,16 @@ public final class VanillaSectionGenerationSession {
         return this.featureMissingDependencyCount;
     }
 
+    /** Section keys ({@link SectionPos#asLong()}) the last deferral reported as missing. */
+    public List<Long> deferralMissingSections() {
+        return this.deferralMissingSections;
+    }
+
+    /** Column keys ({@link ChunkPos#toLong()}) the last deferral reported as missing. */
+    public List<Long> deferralMissingColumns() {
+        return this.deferralMissingColumns;
+    }
+
     public int postProcessingCount() {
         return this.postProcessing.size();
     }
@@ -568,10 +581,11 @@ public final class VanillaSectionGenerationSession {
             this.preparedNoiseChunk = NoiseChunk.forChunk(
                     this.noiseTargetChunk,
                     this.randomState,
-                    Beardifier.forStructuresInChunk(this.structureManager, this.noiseTargetChunk.getPos()),
+                    this.beardifier(),
                     settings,
                     globalFluidPicker(settings),
                     Blender.empty());
+            PreliminarySurfaceLevels.install(this.preparedNoiseChunk, this.randomState, settings, this.level);
             this.noiseTargetChunk.setNoiseChunk(this.preparedNoiseChunk);
         }
         return this.noiseTargetChunk;
@@ -609,6 +623,18 @@ public final class VanillaSectionGenerationSession {
         return sectionMax >= columnMin - surfaceDepthMargin && sectionMin <= columnMax;
     }
 
+    /**
+     * Raw NOISE-stage profile of the target column, when its metadata carries one.
+     */
+    @Nullable
+    public ColumnNoiseProfile surfaceNoiseProfile() {
+        ColumnMetadata metadata = this.column.metadata();
+        if (metadata == null || metadata.columnKey() != this.chunk.getPos().toLong()) {
+            return null;
+        }
+        return metadata.noiseProfile();
+    }
+
     public boolean hasNoiseCoverage() {
         if (!(this.generator instanceof NoiseBasedChunkGenerator noiseGenerator)) {
             return false;
@@ -627,6 +653,30 @@ public final class VanillaSectionGenerationSession {
         }
         throw new IllegalStateException(
                 "Generator " + this.generator.getClass().getName() + " is not noise-based");
+    }
+
+    /**
+     * Server thread, before NOISE/SURFACE/CARVERS move to a worker: builds the facades and the
+     * section NoiseChunk, whose {@code Beardifier} reads the structure manager.
+     */
+    public void prepareWorkerStages() {
+        // Only the Beardifier must be built here: it reads the StructureManager, which waits for
+        // the server thread. The NoiseChunk itself (density-function wrapping, the expensive part)
+        // is built by the worker on first use, as vanilla builds it inside its worldgen step.
+        if (this.hasNoiseCoverage()) {
+            this.beardifier();
+        }
+        this.stageInvoker();
+    }
+
+    @Nullable
+    private Beardifier preparedBeardifier;
+
+    private Beardifier beardifier() {
+        if (this.preparedBeardifier == null) {
+            this.preparedBeardifier = Beardifier.forStructuresInChunk(this.structureManager, this.chunk.getPos());
+        }
+        return this.preparedBeardifier;
     }
 
     public VanillaSectionTargetChunkAccess prepareCarverTarget() {
@@ -711,11 +761,155 @@ public final class VanillaSectionGenerationSession {
         return index;
     }
 
+    // ponytail: metadata for columns that were never initialized, computed from noise on demand
+    // for beyond-window feature reads; bounded, per random state.
+    private static final java.util.Map<RandomState, java.util.Map<Long, ColumnMetadata>> PROFILE_COLUMNS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final int PROFILE_COLUMN_CAPACITY = 1024;
+
+    /**
+     * NOISE-stage approximation of a block outside the FEATURES dependency window: air, the
+     * default fluid, lava or the default block, from the column's {@link ColumnNoiseProfile}.
+     */
+    public BlockState noiseProfileState(int x, int y, int z) {
+        if (this.level.isOutsideBuildHeight(y)
+                || !(this.generator instanceof NoiseBasedChunkGenerator noiseGenerator)) {
+            return Blocks.AIR.defaultBlockState();
+        }
+        ColumnMetadata metadata = this.profileColumn(ChunkPos.asLong(
+                SectionPos.blockToSectionCoord(x), SectionPos.blockToSectionCoord(z)));
+        ColumnNoiseProfile profile = metadata == null ? null : metadata.noiseProfile();
+        if (profile == null) {
+            return Blocks.AIR.defaultBlockState();
+        }
+        NoiseGeneratorSettings settings = noiseGenerator.generatorSettings().value();
+        return switch (profile.category(x & 15, z & 15, y)) {
+            case ColumnNoiseProfile.AIR -> Blocks.AIR.defaultBlockState();
+            case ColumnNoiseProfile.WATER -> settings.defaultFluid();
+            case ColumnNoiseProfile.LAVA -> Blocks.LAVA.defaultBlockState();
+            default -> settings.defaultBlock();
+        };
+    }
+
+    @Nullable
+    private ColumnMetadata profileColumn(long columnKey) {
+        ChunkPos target = this.chunk.getPos();
+        if (Math.abs(ChunkPos.getX(columnKey) - target.x) > 1 || Math.abs(ChunkPos.getZ(columnKey) - target.z) > 1) {
+            // Outside the feature region's 3x3 columns: read as air, the same in every execution
+            // mode (a worker cannot load or sample arbitrary columns).
+            return null;
+        }
+        ColumnMetadata prefetched = this.prefetchedProfiles.get(columnKey);
+        if (prefetched != null) {
+            return prefetched;
+        }
+        ColumnMetadata own = this.column.metadata();
+        if (own != null && own.columnKey() == columnKey) {
+            return own;
+        }
+        SectionRuntime runtime = SectionRuntime.get(this.level);
+        if (runtime != null && !(this.level.getServer() instanceof GameTestServer)) {
+            try {
+                return runtime.getColumnMetadata(columnKey);
+            } catch (ColumnMetadataUnavailableException ignored) {
+                // Not initialized by the column lifecycle; compute it below.
+            }
+        }
+        java.util.Map<Long, ColumnMetadata> cache = PROFILE_COLUMNS.computeIfAbsent(this.randomState, state ->
+                new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(java.util.Map.Entry<Long, ColumnMetadata> eldest) {
+                        return this.size() > PROFILE_COLUMN_CAPACITY;
+                    }
+                });
+        synchronized (cache) {
+            ColumnMetadata cached = cache.get(columnKey);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        ColumnMetadata generated = ColumnMetadata.generateSurfaceOnly(
+                this.level,
+                new ChunkPos(ChunkPos.getX(columnKey), ChunkPos.getZ(columnKey)),
+                this.generator,
+                this.randomState);
+        synchronized (cache) {
+            cache.put(columnKey, generated);
+        }
+        return generated;
+    }
+
+    private final java.util.Map<Long, ColumnMetadata> prefetchedProfiles = new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean deferFeatureCommit;
+    private boolean featureCommitPending;
+
+    /**
+     * Server thread, before FEATURES placement moves to a worker: resolves everything placement
+     * would otherwise fetch from the live level (structure index, the 3x3 columns' NOISE
+     * profiles) and switches the commit of routed writes to {@link #commitFeatures()}.
+     *
+     * @return false when FEATURES must stay on the server thread (structures not resolved yet,
+     *         non-noise generator)
+     */
+    public boolean prepareFeatureWorker() {
+        if (this.generatorKind() != VanillaSectionGeneratorKind.NOISE || !this.hasNoiseCoverage()) {
+            return false;
+        }
+        if (!this.structureIndex().resolutionComplete()) {
+            return false;
+        }
+        ChunkPos target = this.chunk.getPos();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long key = ChunkPos.asLong(target.x + dx, target.z + dz);
+                ColumnMetadata metadata = this.profileColumn(key);
+                if (metadata != null) {
+                    this.prefetchedProfiles.put(key, metadata);
+                }
+            }
+        }
+        this.deferFeatureCommit = true;
+        return true;
+    }
+
+    public boolean deferFeatureCommit() {
+        return this.deferFeatureCommit;
+    }
+
+    public boolean featureCommitPending() {
+        return this.featureCommitPending;
+    }
+
+    void markFeatureCommitPending() {
+        this.featureCommitPending = true;
+    }
+
+    /**
+     * Server thread: publishes FEATURES' routed writes, applies writes routed in from neighbours
+     * and marks the section complete in the write bus. No-op unless a worker placement left a
+     * commit pending.
+     */
+    public void commitFeatures() {
+        if (!this.featureCommitPending) {
+            return;
+        }
+        this.featureCommitPending = false;
+        VanillaSectionFeatureRegion region = this.featureRegion();
+        region.commitPlacement();
+        region.applyRoutedWrites();
+        this.deferredWriteBus.markCompleted(net.minecraft.core.SectionPos.of(this.chunk.getPos(), this.sectionY));
+    }
+
+    /** Provenance of this session's FEATURES run, or null when FEATURES did not run. */
+    @Nullable
+    public WriteProvenance featureProvenance() {
+        return this.featureRegion == null ? null : this.featureRegion.provenance();
+    }
+
     public VanillaSectionFeatureRegion featureRegion() {
         if (this.featureRegion == null) {
-            int minSection = this.chunk.getMinSection();
-            int maxSection = this.chunk.getMaxSection() - 1;
-            int verticalRadius = Math.max(this.sectionY - minSection, maxSection - this.sectionY);
+            // Section-local writes: the FEATURES write radius of the pyramid, never the column.
+            int verticalRadius = VanillaSectionGenerationPipeline.FEATURE_WRITE_RADIUS.vertical();
             this.featureRegion = new VanillaSectionFeatureRegion(
                     this,
                     Math.max(0, verticalRadius),
@@ -908,6 +1102,7 @@ public final class VanillaSectionGenerationSession {
                     settings,
                     globalFluidPicker(settings),
                     Blender.empty());
+            PreliminarySurfaceLevels.install(this.noiseChunk, this.randomState, settings, this.level);
         }
         return this.noiseChunk;
     }
@@ -945,6 +1140,11 @@ public final class VanillaSectionGenerationSession {
         this.structureMissingDependencyCount = index.missingDependencyCount();
         this.structureWaitingColumnCount = index.waitingColumnCount();
         this.structureMissingStartCount = index.missingStartCount();
+        List<Long> columns = new ArrayList<>();
+        index.waitingColumns().forEach(column -> columns.add(column.toLong()));
+        index.missingStartColumns().forEach(column -> columns.add(column.toLong()));
+        this.deferralMissingSections = List.of();
+        this.deferralMissingColumns = List.copyOf(columns);
     }
 
     public void deferFeatures(VanillaSectionFeatureDependencyException exception) {
@@ -959,6 +1159,13 @@ public final class VanillaSectionGenerationSession {
         this.featuresDeferred = true;
         this.featureDeferralReason = exception.getMessage();
         this.featureMissingDependencyCount = exception.missingDependencyCount();
+        List<Long> sections = new ArrayList<>();
+        exception.missingBlocks().forEach(block -> sections.add(SectionPos.asLong(block)));
+        exception.missingSections().forEach(section -> sections.add(section.asLong()));
+        List<Long> columns = new ArrayList<>();
+        exception.missingColumns().forEach(column -> columns.add(column.toLong()));
+        this.deferralMissingSections = List.copyOf(sections);
+        this.deferralMissingColumns = List.copyOf(columns);
     }
 
     public int stageTargetWrites() {

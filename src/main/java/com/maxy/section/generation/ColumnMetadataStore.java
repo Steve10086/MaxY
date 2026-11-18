@@ -28,13 +28,13 @@ public final class ColumnMetadataStore {
         return this.storage;
     }
 
-    public void put(ColumnMetadata metadata) {
+    public synchronized void put(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
         this.byColumn.put(metadata.columnKey(), metadata);
     }
 
     @Nullable
-    public ColumnMetadata get(long columnKey) {
+    public synchronized ColumnMetadata get(long columnKey) {
         return this.byColumn.get(columnKey);
     }
 
@@ -43,7 +43,7 @@ public final class ColumnMetadataStore {
      * metadata; a column with no persisted record remains absent and its consumers fail closed.
      */
     @Nullable
-    public ColumnMetadata load(long columnKey) {
+    public synchronized ColumnMetadata load(long columnKey) {
         ColumnMetadata existing = this.byColumn.get(columnKey);
         if (existing != null) {
             return existing;
@@ -61,7 +61,7 @@ public final class ColumnMetadataStore {
      * Persists metadata and installs it in memory. Returns false when persistence is unavailable or
      * fails; callers must treat that as a column initialization failure.
      */
-    public boolean save(ColumnMetadata metadata) {
+    public synchronized boolean save(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
         if (this.storage != null && !this.storage.save(metadata)) {
             return false;
@@ -70,20 +70,37 @@ public final class ColumnMetadataStore {
         return true;
     }
 
+    /**
+     * Installs metadata in memory now and writes it on vanilla's IO pool, like vanilla saves
+     * chunks off the generation path. Column generation used to write one compressed file per
+     * column synchronously, which serialized column loading at ~16 columns/s. A lost write is
+     * harmless: missing metadata is regenerated, deterministically, when the column loads again.
+     */
+    public void saveAsync(ColumnMetadata metadata) {
+        Objects.requireNonNull(metadata, "metadata");
+        synchronized (this) {
+            this.byColumn.put(metadata.columnKey(), metadata);
+        }
+        ColumnMetadataStorage storage = this.storage;
+        if (storage != null) {
+            net.minecraft.Util.ioPool().execute(() -> storage.save(metadata));
+        }
+    }
+
     @Nullable
-    public ColumnMetadata remove(long columnKey) {
+    public synchronized ColumnMetadata remove(long columnKey) {
         return this.byColumn.remove(columnKey);
     }
 
-    public boolean contains(long columnKey) {
+    public synchronized boolean contains(long columnKey) {
         return this.byColumn.containsKey(columnKey);
     }
 
-    public int size() {
+    public synchronized int size() {
         return this.byColumn.size();
     }
 
-    public void clear() {
+    public synchronized void clear() {
         this.byColumn.clear();
     }
 }

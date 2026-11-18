@@ -33,6 +33,8 @@ public final class ColumnMetadata {
     private final int maxSection;
     private final Map<Heightmap.Types, int[]> heights;
     private final Holder<Biome>[] surfaceBiomes;
+    @Nullable
+    private final ColumnNoiseProfile noiseProfile;
     private final int minBlockX;
     private final int minBlockZ;
 
@@ -56,6 +58,16 @@ public final class ColumnMetadata {
             int maxSection,
             Map<Heightmap.Types, int[]> heights,
             Holder<Biome>[] surfaceBiomes) {
+        this(columnKey, minSection, maxSection, heights, surfaceBiomes, null);
+    }
+
+    public ColumnMetadata(
+            long columnKey,
+            int minSection,
+            int maxSection,
+            Map<Heightmap.Types, int[]> heights,
+            Holder<Biome>[] surfaceBiomes,
+            @Nullable ColumnNoiseProfile noiseProfile) {
         if (maxSection <= minSection) {
             throw new IllegalArgumentException("Column section range must not be empty");
         }
@@ -80,6 +92,7 @@ public final class ColumnMetadata {
             this.heights.put(entry.getKey(), entry.getValue().clone());
         }
         this.surfaceBiomes = surfaceBiomes.clone();
+        this.noiseProfile = noiseProfile;
         this.minBlockX = ChunkPos.getX(columnKey) * COLUMN_WIDTH;
         this.minBlockZ = ChunkPos.getZ(columnKey) * COLUMN_WIDTH;
     }
@@ -124,20 +137,47 @@ public final class ColumnMetadata {
         return generate(level, columnPos, generator, randomState, false);
     }
 
+    /** Production metadata with an explicit (region-scoped, off-thread) structure manager. */
+    public static ColumnMetadata generate(
+            ServerLevel level,
+            ChunkPos columnPos,
+            ChunkGenerator generator,
+            RandomState randomState,
+            net.minecraft.world.level.StructureManager structureManager) {
+        return generate(level, columnPos, generator, randomState, true, structureManager);
+    }
+
     private static ColumnMetadata generate(
             ServerLevel level,
             ChunkPos columnPos,
             ChunkGenerator generator,
             RandomState randomState,
             boolean allHeightmaps) {
+        return generate(level, columnPos, generator, randomState, allHeightmaps, level.structureManager());
+    }
+
+    private static ColumnMetadata generate(
+            ServerLevel level,
+            ChunkPos columnPos,
+            ChunkGenerator generator,
+            RandomState randomState,
+            boolean allHeightmaps,
+            net.minecraft.world.level.StructureManager structureManager) {
         Objects.requireNonNull(level, "level");
         Objects.requireNonNull(columnPos, "columnPos");
         Objects.requireNonNull(generator, "generator");
         Objects.requireNonNull(randomState, "randomState");
 
         Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
-        if (allHeightmaps && generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
-            heights.putAll(ColumnHeightmapSampler.sample(level, columnPos, noiseGenerator, randomState));
+        ColumnNoiseProfile noiseProfile = null;
+        if (generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
+            // One shared noise pass yields every heightmap and the raw NOISE-stage profile used
+            // by section SURFACE. It is also far cheaper than 256 getBaseHeight calls, so the
+            // surface-only fixture variant uses it as well.
+            ColumnHeightmapSampler.Result sampled =
+                    ColumnHeightmapSampler.sample(level, columnPos, noiseGenerator, randomState, structureManager);
+            heights.putAll(sampled.heights());
+            noiseProfile = sampled.noiseProfile();
         } else {
             int[] surface = new int[SURFACE_VALUE_COUNT];
             for (int z = 0; z < COLUMN_WIDTH; z++) {
@@ -200,7 +240,8 @@ public final class ColumnMetadata {
                 level.getMinSection(),
                 level.getMaxSection(),
                 heights,
-                biomes);
+                biomes,
+                noiseProfile);
     }
 
     public long columnKey() {
@@ -261,6 +302,15 @@ public final class ColumnMetadata {
 
     public Holder<Biome>[] surfaceBiomes() {
         return this.surfaceBiomes.clone();
+    }
+
+    /**
+     * Raw {@code NOISE}-stage column profile, or {@code null} for non-noise generators and for
+     * records persisted before the profile existed.
+     */
+    @Nullable
+    public ColumnNoiseProfile noiseProfile() {
+        return this.noiseProfile;
     }
 
     public int surfaceValueCount() {

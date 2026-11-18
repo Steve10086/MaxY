@@ -8,6 +8,7 @@ import com.maxy.section.SectionStatus;
 import com.maxy.section.generation.ColumnMetadata;
 import com.maxy.section.generation.SectionGenerationTask;
 import com.maxy.section.generation.VanillaSectionFinalStateSource;
+import com.maxy.section.generation.VanillaSectionTargetChunkAccess;
 import com.maxy.section.generation.VanillaSectionGenerationAdapter;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
@@ -294,6 +295,337 @@ public final class VanillaSectionGenerationGameTests {
                 surfaceMaterials == 0,
                 "Deep section " + sectionY + " below surface " + surface
                         + " must not receive surface material, got " + surfaceMaterials);
+        helper.succeed();
+    }
+
+    /**
+     * Opt-in timing smoke (-Dmaxy.sectionBench=true, gradle -PmaxySectionBench): runs every
+     * section of a 3x3 block of fresh columns through CARVERS and logs GenerationTimings.
+     */
+    @GameTest(template = "empty", timeoutTicks = 6000)
+    public static void sectionPipelineTimingBench(GameTestHelper helper) {
+        if (!Boolean.getBoolean("maxy.sectionBench")) {
+            helper.succeed();
+            return;
+        }
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        com.maxy.section.generation.GenerationTimings.reset();
+        long start = System.nanoTime();
+        int sections = 0;
+        int size = Integer.getInteger("maxy.sectionBench.size", 3);
+        for (int cx = 0; cx < size; cx++) {
+            for (int cz = 0; cz < size; cz++) {
+                ChunkPos chunkPos = new ChunkPos(5000 + cx, 5000 + cz);
+                for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+                    ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+                    VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                            level, column, sectionY, generator, randomState, VanillaSectionFinalStateSource.unavailable());
+                    new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.CARVERS);
+                    sections++;
+                }
+            }
+        }
+        java.util.List<String> lines = new java.util.ArrayList<>(
+                com.maxy.section.generation.GenerationTimings.report(level.getSectionsCount()));
+        lines.add(String.format("MaxY section bench: %d sections in %.1f ms", sections, (System.nanoTime() - start) / 1e6));
+        com.maxy.MaxYMod.LOGGER.info("MaxY section bench:\n  {}", String.join("\n  ", lines));
+        helper.succeed();
+    }
+
+    /**
+     * Carver tunnels are traced once per column and replayed per section. Every section must be
+     * identical to vanilla tracing, whichever section recorded the column (reverse order here).
+     */
+    @GameTest(template = "empty", timeoutTicks = 1200)
+    public static void carverReplayMatchesVanillaTracing(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        String failure = null;
+        int carvedAir = 0;
+        try {
+            for (ChunkPos chunkPos : new ChunkPos[] {new ChunkPos(1670, 1600), new ChunkPos(1710, 1650), new ChunkPos(2210, 1490)}) {
+                java.util.Map<Integer, LevelChunkSection> vanilla = new java.util.HashMap<>();
+                com.maxy.section.generation.CarverReplay.setEnabled(false);
+                for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+                    vanilla.put(sectionY, carversOnly(level, generator, randomState, chunkPos, sectionY));
+                }
+                com.maxy.section.generation.CarverReplay.setEnabled(true);
+                for (int sectionY = level.getMaxSection() - 1; sectionY >= level.getMinSection() && failure == null; sectionY--) {
+                    LevelChunkSection replayed = carversOnly(level, generator, randomState, chunkPos, sectionY);
+                    LevelChunkSection expected = vanilla.get(sectionY);
+                    if (expected == null || replayed == null) {
+                        continue;
+                    }
+                    for (int i = 0; i < 4096 && failure == null; i++) {
+                        int x = i & 15;
+                        int y = (i >> 8) & 15;
+                        int z = (i >> 4) & 15;
+                        if (expected.getBlockState(x, y, z) != replayed.getBlockState(x, y, z)) {
+                            failure = chunkPos + " section " + sectionY + " local " + x + "," + y + "," + z + ": "
+                                    + expected.getBlockState(x, y, z) + " vs " + replayed.getBlockState(x, y, z);
+                        }
+                        if (expected.getBlockState(x, y, z).isAir() || expected.getBlockState(x, y, z).is(Blocks.CAVE_AIR)) {
+                            carvedAir++;
+                        }
+                    }
+                }
+            }
+        } finally {
+            com.maxy.section.generation.CarverReplay.setEnabled(true);
+        }
+        helper.assertTrue(failure == null, "Carver replay differs: " + failure);
+        helper.assertTrue(carvedAir > 0, "Expected the test columns to contain air/caves");
+        helper.succeed();
+    }
+
+    @javax.annotation.Nullable
+    private static LevelChunkSection carversOnly(
+            ServerLevel level, NoiseBasedChunkGenerator generator, RandomState randomState, ChunkPos chunkPos, int sectionY) {
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, VanillaSectionFinalStateSource.unavailable());
+        if (!session.hasNoiseCoverage()) {
+            return null;
+        }
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.CARVERS);
+        return session.targetSection();
+    }
+
+    /**
+     * The SURFACE loop starts at the section top with replayed state instead of scanning from the
+     * surface. Every section of a column must come out identical to the full scan.
+     */
+    @GameTest(template = "empty", timeoutTicks = 600)
+    public static void seededSurfaceLoopMatchesFullScan(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        String failure = null;
+        try {
+            for (ChunkPos chunkPos : new ChunkPos[] {new ChunkPos(1660, 1600), new ChunkPos(1700, 1640), new ChunkPos(2100, 1500)}) {
+                for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection() && failure == null; sectionY++) {
+                    VanillaSectionTargetChunkAccess.setSurfaceLoopSkipEnabled(false);
+                    com.maxy.section.generation.VanillaSectionColumnReader.setSkipBelowTargetRules(false);
+                    LevelChunkSection full = surfaceOnly(level, generator, randomState, chunkPos, sectionY);
+                    VanillaSectionTargetChunkAccess.setSurfaceLoopSkipEnabled(true);
+                    com.maxy.section.generation.VanillaSectionColumnReader.setSkipBelowTargetRules(true);
+                    LevelChunkSection seeded = surfaceOnly(level, generator, randomState, chunkPos, sectionY);
+                    for (int i = 0; i < 4096 && failure == null && full != null; i++) {
+                        int x = i & 15;
+                        int y = (i >> 8) & 15;
+                        int z = (i >> 4) & 15;
+                        if (full.getBlockState(x, y, z) != seeded.getBlockState(x, y, z)) {
+                            failure = chunkPos + " section " + sectionY + " local " + x + "," + y + "," + z + ": "
+                                    + full.getBlockState(x, y, z) + " vs " + seeded.getBlockState(x, y, z);
+                        }
+                    }
+                }
+            }
+        } finally {
+            VanillaSectionTargetChunkAccess.setSurfaceLoopSkipEnabled(true);
+            com.maxy.section.generation.VanillaSectionColumnReader.setSkipBelowTargetRules(true);
+        }
+        helper.assertTrue(failure == null, "Seeded surface loop differs: " + failure);
+        helper.succeed();
+    }
+
+    @javax.annotation.Nullable
+    private static LevelChunkSection surfaceOnly(
+            ServerLevel level, NoiseBasedChunkGenerator generator, RandomState randomState, ChunkPos chunkPos, int sectionY) {
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFinalStateSource finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                column.getPos(), column.getMinSection(), column.getMaxSection(), sectionY);
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, finalState);
+        if (!session.hasNoiseCoverage()) {
+            return null;
+        }
+        if (session.surfaceNoiseProfile() == null) {
+            throw new IllegalStateException("No NOISE profile: the seeded loop would never be exercised");
+        }
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.SURFACE);
+        return session.targetSection();
+    }
+
+    /**
+     * A section NoiseChunk used to scan the preliminary surface only inside its own 16 blocks, so
+     * deep sections reported their own top as the surface (grass/dirt on cave floors) and higher
+     * sections reported none (soil cut at the boundary). It must match a whole-chunk NoiseChunk.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void sectionNoiseChunkUsesFullHeightPreliminarySurface(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        NoiseGeneratorSettings settings = generator.generatorSettings().value();
+        ChunkPos chunkPos = new ChunkPos(1640, 1600);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        net.minecraft.world.level.levelgen.NoiseChunk whole = net.minecraft.world.level.levelgen.NoiseChunk.forChunk(
+                column,
+                randomState,
+                net.minecraft.world.level.levelgen.Beardifier.forStructuresInChunk(level.structureManager(), chunkPos),
+                settings,
+                (x, y, z) -> new net.minecraft.world.level.levelgen.Aquifer.FluidStatus(
+                        settings.seaLevel(), settings.defaultFluid()),
+                Blender.empty());
+
+        String failure = null;
+        for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection() && failure == null; sectionY += 3) {
+            VanillaSectionFinalStateSource finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                    column.getPos(), column.getMinSection(), column.getMaxSection(), sectionY);
+            VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                    level, column, sectionY, generator, randomState, finalState);
+            if (!session.hasNoiseCoverage()) {
+                continue;
+            }
+            net.minecraft.world.level.levelgen.NoiseChunk sectionNoise =
+                    session.prepareNoiseTargetChunk().getOrCreateNoiseChunk(ignored -> null);
+            for (int offset = 0; offset < 16; offset += 4) {
+                int x = chunkPos.getMinBlockX() + offset;
+                int z = chunkPos.getMinBlockZ() + 15 - offset;
+                int expected = whole.preliminarySurfaceLevel(x, z);
+                int actual = sectionNoise.preliminarySurfaceLevel(x, z);
+                if (expected != actual) {
+                    failure = "section " + sectionY + " at " + x + "," + z + ": expected " + expected + " got " + actual;
+                    break;
+                }
+            }
+        }
+        helper.assertTrue(failure == null, "Preliminary surface mismatch: " + failure);
+        helper.succeed();
+    }
+
+    /**
+     * Generated block entities stay on the section facade until materialization. Forwarding them
+     * to the column made a loaded LevelChunk reject them (its slot is still air) and a fresh
+     * column drop them; the runtime now carries them as NBT to materialization.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void generatedBlockEntitiesStayOnTheSectionFacade(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        int sectionY = 2;
+        ProtoChunk column = newColumn(level, new ChunkPos(1630, 1600), level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(level, column, sectionY);
+        BlockPos pos = new BlockPos(column.getPos().getMinBlockX() + 3, SectionPos.sectionToBlockCoord(sectionY) + 5,
+                column.getPos().getMinBlockZ() + 7);
+        net.minecraft.world.level.block.entity.ChestBlockEntity chest =
+                new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, Blocks.CHEST.defaultBlockState());
+
+        session.targetChunk().setBlockEntity(chest);
+
+        helper.assertTrue(session.targetChunk().getBlockEntity(pos) == chest,
+                "The facade must return the block entity it was given");
+        helper.assertTrue(session.targetChunk().generatedBlockEntities().contains(chest),
+                "The facade must report the generated block entity");
+        helper.assertTrue(column.getBlockEntity(pos) == null,
+                "A generated block entity must not be forwarded to the column");
+        session.targetChunk().removeBlockEntity(pos);
+        helper.assertTrue(session.targetChunk().generatedBlockEntities().isEmpty(),
+                "Removing must clear the facade entry");
+        helper.succeed();
+    }
+
+    /**
+     * Deepslate below y=0 is surface-rule output ({@code verticalGradient("deepslate", 0, 8)}). A
+     * section far below the column surface must still run SURFACE against the raw NOISE profile,
+     * otherwise it keeps plain stone.
+     */
+    @GameTest(template = "empty", timeoutTicks = 400)
+    public static void deepSectionReceivesDeepslateFromSurfaceRules(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1605, 1600);
+        int sectionY = -1;
+        if (SectionPos.sectionToBlockCoord(sectionY) < level.getMinBuildHeight()) {
+            helper.succeed();
+            return;
+        }
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFinalStateSource finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                column.getPos(), column.getMinSection(), column.getMaxSection(), sectionY);
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, finalState);
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.SURFACE);
+
+        LevelChunkSection section = session.targetSection();
+        int stone = 0;
+        int deepslate = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    if (state.is(Blocks.STONE)) {
+                        stone++;
+                    } else if (state.is(Blocks.DEEPSLATE)) {
+                        deepslate++;
+                    }
+                }
+            }
+        }
+        helper.assertTrue(
+                deepslate > 0 && stone == 0,
+                "Expected section " + sectionY + " below y=0 to be deepslate after SURFACE, got stone="
+                        + stone + " deepslate=" + deepslate
+                        + " surfaceWrites=" + session.surfaceWriteCount());
+        helper.succeed();
+    }
+
+    /**
+     * Carvers must resolve {@code lavaLevel = aboveBottom(8)} and the cave Y range against the level,
+     * not the 16-block target section. With a section-sized context every carved block in the
+     * bottom eight layers of every section became lava.
+     */
+    @GameTest(template = "empty", timeoutTicks = 600)
+    public static void carversPlaceLavaOnlyBelowLevelLavaLevel(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        int lavaLevel = level.getMinBuildHeight() + 8;
+        int carvedTotal = 0;
+        int lavaAboveLevel = 0;
+        String firstFailure = null;
+        ChunkPos[] chunks = new ChunkPos[] {new ChunkPos(1605, 1600), new ChunkPos(1612, 1604)};
+        for (ChunkPos chunkPos : chunks) {
+            for (int sectionY = 0; sectionY <= 4; sectionY++) {
+                ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+                VanillaSectionFinalStateSource finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                        column.getPos(), column.getMinSection(), column.getMaxSection(), sectionY);
+                VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                        level, column, sectionY, generator, randomState, finalState);
+                VanillaSectionGenerationPipeline pipeline = new VanillaSectionGenerationPipeline();
+                pipeline.generate(session, SectionStatus.EMPTY, SectionStatus.SURFACE);
+                LevelChunkSection section = session.targetSection();
+                BlockState[] before = new BlockState[4096];
+                for (int index = 0; index < 4096; index++) {
+                    before[index] = section.getBlockState(index & 15, index >> 8, (index >> 4) & 15);
+                }
+                pipeline.generate(session, SectionStatus.SURFACE, SectionStatus.CARVERS);
+                int minY = SectionPos.sectionToBlockCoord(sectionY);
+                for (int index = 0; index < 4096; index++) {
+                    int localY = index >> 8;
+                    BlockState after = section.getBlockState(index & 15, localY, (index >> 4) & 15);
+                    if (after == before[index]) {
+                        continue;
+                    }
+                    carvedTotal++;
+                    if (after.is(Blocks.LAVA) && minY + localY > lavaLevel) {
+                        lavaAboveLevel++;
+                        if (firstFailure == null) {
+                            firstFailure = chunkPos + " y=" + (minY + localY);
+                        }
+                    }
+                }
+            }
+        }
+        MaxYMod.LOGGER.info("[MaxYGameTest] carver lava check: carved={} lavaAboveLevel={}", carvedTotal, lavaAboveLevel);
+        helper.assertTrue(
+                lavaAboveLevel == 0,
+                "Carvers placed " + lavaAboveLevel + " lava blocks above lavaLevel " + lavaLevel
+                        + " (first at " + firstFailure + ", carved=" + carvedTotal + ")");
         helper.succeed();
     }
 

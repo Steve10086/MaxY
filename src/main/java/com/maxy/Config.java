@@ -42,6 +42,35 @@ public class Config {
             .comment("Per-tick time budget in milliseconds for section lifecycle work.")
             .defineInRange("sectionTickBudgetMs", 5, 1, 50);
 
+    public static final ModConfigSpec.IntValue SECTION_GENERATION_BUDGET_MS = BUILDER
+            .comment("Per-tick time budget in milliseconds for scheduled section generation. One scheduler "
+                    + "batch always runs; further batches run while work remains and the budget allows. "
+                    + "0 keeps the old single fixed batch per tick.")
+            .defineInRange("sectionGenerationBudgetMs", 20, 0, 45);
+
+    public static final ModConfigSpec.BooleanValue SECTION_GENERATION_WORKERS = BUILDER
+            .comment("Run the NOISE, SURFACE, CARVERS and FEATURES-placement section stages on the "
+                    + "background worldgen executor (Util.backgroundExecutor), as vanilla does for chunk "
+                    + "steps. Structure stages, FEATURES commit and publication stay on the server thread.")
+            .define("sectionGenerationWorkers", true);
+
+    public static final ModConfigSpec.IntValue SECTION_GENERATION_MAX_IN_FLIGHT = BUILDER
+            .comment("Maximum section stages running on worker threads at once. 0 = 8 x available processors.")
+            .defineInRange("sectionGenerationMaxInFlight", 0, 0, 1024);
+
+    public static final ModConfigSpec.IntValue SECTION_GENERATION_WINDOW_CAPACITY = BUILDER
+            .comment("Generated sections (CARVERS snapshots and finished FEATURES results) kept per level "
+                    + "before they are installed or no longer needed. Too small for the view distance and "
+                    + "neighbouring CARVERS get evicted and regenerated. Roughly 4-12 KB per entry.")
+            .defineInRange("sectionGenerationWindowCapacity", 8192, 512, 131072);
+
+    public static final ModConfigSpec.IntValue MANAGED_COLUMN_LOAD_CONCURRENCY = BUILDER
+            .comment("Player chunk loads vanilla lets be pending at once in a P3-managed dimension (vanilla: 4). "
+                    + "A slot is released when the chunk becomes entity-ticking; managed columns carry no "
+                    + "block generation, so a higher limit keeps column loading from pacing section generation. "
+                    + "Other dimensions keep vanilla's limit.")
+            .defineInRange("managedColumnLoadConcurrency", 32, 4, 256);
+
     public static final ModConfigSpec.BooleanValue SECTION_BLOCK_MATERIALIZATION_ENABLED = BUILDER
             .comment("Demo switch: move block data of inactive sections out of LevelChunk into SectionStore, "
                     + "and materialize it back when the section becomes active.")

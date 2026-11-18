@@ -59,6 +59,25 @@ public final class MaxYCommands {
                                         .then(Commands.argument("y", IntegerArgumentType.integer())
                                                 .then(Commands.argument("z", IntegerArgumentType.integer())
                                                         .executes(MaxYCommands::rebuildSection))))))
+                .then(Commands.literal("gen")
+                        .then(Commands.literal("dump").executes(MaxYCommands::generationDump))
+                        .then(Commands.literal("bench")
+                                .then(Commands.argument("radius", IntegerArgumentType.integer(1, 32))
+                                        .then(Commands.argument("offsetChunks", IntegerArgumentType.integer())
+                                                .executes(MaxYCommands::generationBench))))
+                        .then(Commands.literal("report").executes(context -> {
+                            int dump = generationDump(context);
+                            return generationTiming(context) + dump;
+                        }))
+                        .then(Commands.literal("timing")
+                                .executes(MaxYCommands::generationTiming)
+                                .then(Commands.literal("reset").executes(context -> {
+                                    com.maxy.section.generation.GenerationTimings.reset();
+                                    com.maxy.section.generation.ChunkStatusTimeline.reset();
+                                    context.getSource().sendSuccess(
+                                            () -> Component.literal("MaxY: generation timing reset."), false);
+                                    return 1;
+                                }))))
                 .then(Commands.literal("lightscan")
                         .executes(context -> LightScanCommand.execute(context.getSource(), -1))
                         .then(Commands.argument("radius", IntegerArgumentType.integer(0))
@@ -248,6 +267,68 @@ public final class MaxYCommands {
                     "  [" + sectionPos.x() + ", " + sectionPos.y() + ", " + sectionPos.z() + "]"), false);
         }
 
+        return 1;
+    }
+
+    private static int generationDump(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        SectionRuntime runtime = SectionRuntime.get(source.getLevel());
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+
+        List<String> lines = runtime.generationDiagnostics();
+        MaxYMod.LOGGER.info("MaxY generation dump:\n  {}", String.join("\n  ", lines));
+        for (String line : lines) {
+            source.sendSuccess(() -> Component.literal(line), false);
+        }
+        source.sendSuccess(() -> Component.literal("MaxY: full dump written to the server log."), false);
+        return 1;
+    }
+
+    /**
+     * Generates a fresh square of chunks to FULL through the level's normal chunk pipeline (vanilla
+     * when run with -Dmaxy.forceVanilla=true) and reports {@link com.maxy.section.generation.GenerationTimings}.
+     */
+    private static int generationBench(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        int radius = IntegerArgumentType.getInteger(context, "radius");
+        int offset = IntegerArgumentType.getInteger(context, "offsetChunks");
+        com.maxy.section.generation.GenerationTimings.reset();
+        long start = System.nanoTime();
+        int chunks = 0;
+        for (int x = offset - radius; x <= offset + radius; x++) {
+            for (int z = offset - radius; z <= offset + radius; z++) {
+                level.getChunk(x, z);
+                chunks++;
+            }
+        }
+        double elapsedMs = (System.nanoTime() - start) / 1e6;
+        List<String> lines = new ArrayList<>(com.maxy.section.generation.GenerationTimings.report(level.getSectionsCount()));
+        lines.add(String.format("MaxY gen bench done: %d chunks in %.1f ms (%.2f ms/chunk wall, p3=%s)",
+                chunks, elapsedMs, elapsedMs / chunks, com.maxy.Config.p3Enabled()));
+        MaxYMod.LOGGER.info("MaxY gen bench:\n  {}", String.join("\n  ", lines));
+        for (String line : lines) {
+            source.sendSuccess(() -> Component.literal(line), false);
+        }
+        return 1;
+    }
+
+    private static int generationTiming(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        List<String> lines = new ArrayList<>(com.maxy.section.generation.GenerationTimings.report(
+                source.getLevel().getSectionsCount()));
+        lines.addAll(com.maxy.section.generation.ChunkStatusTimeline.report());
+        SectionRuntime runtime = SectionRuntime.get(source.getLevel());
+        if (runtime != null) {
+            lines.add(runtime.generationProgress());
+        }
+        MaxYMod.LOGGER.info("MaxY generation timing:\n  {}", String.join("\n  ", lines));
+        for (String line : lines) {
+            source.sendSuccess(() -> Component.literal(line), false);
+        }
         return 1;
     }
 

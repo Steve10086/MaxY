@@ -3,6 +3,8 @@ package com.maxy.section.generation;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.StructureManager;
@@ -10,6 +12,8 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 
@@ -44,12 +48,39 @@ public final class SectionGeneratorStageInvoker {
     }
 
     public void buildSurface(VanillaSectionTargetChunkAccess target) {
+        this.buildSurface(target, null);
+    }
+
+    /**
+     * Runs the generator's own {@code buildSurface}. With a raw NOISE profile the target facade
+     * serves vanilla the column as it was after NOISE, so stone depth, water height and stone-run
+     * bottoms match a whole-chunk surface pass; without one (non-noise generator, legacy
+     * metadata) out-of-section reads fall back to the old final-state/air behaviour.
+     */
+    public void buildSurface(VanillaSectionTargetChunkAccess target, @Nullable ColumnNoiseProfile profile) {
         SectionGenRegion region = new SectionGenRegion(
                 this.level,
                 this.generator,
                 this.randomState,
                 target);
-        this.generator.buildSurface(region, this.structureManager, this.randomState, target);
+        boolean profiled = profile != null
+                && this.generator instanceof NoiseBasedChunkGenerator noiseGenerator
+                && this.beginSurfacePass(target, profile, noiseGenerator.generatorSettings().value());
+        try {
+            this.generator.buildSurface(region, this.structureManager, this.randomState, target);
+        } finally {
+            if (profiled) {
+                target.endSurfacePass();
+            }
+        }
+    }
+
+    private boolean beginSurfacePass(
+            VanillaSectionTargetChunkAccess target,
+            ColumnNoiseProfile profile,
+            NoiseGeneratorSettings settings) {
+        target.beginSurfacePass(profile, settings.defaultBlock(), settings.defaultFluid());
+        return true;
     }
 
     public CompletableFuture<ChunkAccess> fillFromNoise(NoiseSectionTargetChunkAccess target) {
@@ -63,7 +94,8 @@ public final class SectionGeneratorStageInvoker {
     public void applyCarvers(VanillaSectionTargetChunkAccess target) {
         CarverBiomeChunk neighbour = new CarverBiomeChunk(
                 target.getPos(),
-                this.level.registryAccess().registryOrThrow(Registries.BIOME));
+                this.level.registryAccess().registryOrThrow(Registries.BIOME),
+                this.randomState);
         SectionGenRegion region = new SectionGenRegion(
                 this.level,
                 this.generator,
@@ -71,14 +103,22 @@ public final class SectionGeneratorStageInvoker {
                 target,
                 ChunkStatus.CARVERS,
                 neighbour);
-        this.generator.applyCarvers(
-                region,
-                this.level.getSeed(),
+        CarverReplay.begin(
                 this.randomState,
-                this.level.getBiomeManager(),
-                this.structureManager,
-                target,
-                GenerationStep.Carving.AIR);
+                target.getPos().toLong(),
+                net.minecraft.core.SectionPos.sectionToBlockCoord(target.getSectionYFromSectionIndex(0)));
+        try {
+            this.generator.applyCarvers(
+                    region,
+                    this.level.getSeed(),
+                    this.randomState,
+                    this.level.getBiomeManager(),
+                    this.structureManager,
+                    target,
+                    GenerationStep.Carving.AIR);
+        } finally {
+            CarverReplay.end();
+        }
     }
 
     public void applyBiomeDecoration(VanillaSectionTargetChunkAccess target) {

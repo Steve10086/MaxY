@@ -788,6 +788,51 @@ class SectionDistanceManagerTest {
         assertTrue(manager.hasTicket(otherColumn, SectionTicketType.ACCESS));
     }
 
+    @Test
+    void incrementalLevelsMatchBruteForceUnderRandomTicketChurn() {
+        SectionMap map = new SectionMap();
+        SectionDistanceManager manager = new SectionDistanceManager(map);
+        java.util.Random random = new java.util.Random(1234L);
+        java.util.Map<Long, Integer> sources = new java.util.HashMap<>();
+        for (int step = 0; step < 400; step++) {
+            long pos = key(random.nextInt(9) - 4, random.nextInt(9) - 4, random.nextInt(9) - 4);
+            if (sources.containsKey(pos) && random.nextBoolean()) {
+                manager.removeTicket(pos);
+                sources.remove(pos);
+            } else if (!sources.containsKey(pos)) {
+                int level = 28 + random.nextInt(10);
+                manager.addTicket(pos, level);
+                sources.put(pos, level);
+            }
+            if (random.nextInt(4) == 0) {
+                manager.runAllUpdates();
+                for (int x = -8; x <= 8; x++) {
+                    for (int y = -8; y <= 8; y++) {
+                        for (int z = -8; z <= 8; z++) {
+                            long at = key(x, y, z);
+                            int expected = Integer.MAX_VALUE;
+                            for (java.util.Map.Entry<Long, Integer> source : sources.entrySet()) {
+                                int propagated = source.getValue()
+                                        + SectionPosKey.chebyshevDistance(source.getKey(), at);
+                                if (propagated <= SectionLevel.FULL_SECTION_LEVEL) {
+                                    expected = Math.min(expected, propagated);
+                                }
+                            }
+                            if (expected == Integer.MAX_VALUE) {
+                                expected = sources.getOrDefault(at, SectionLevel.MAX_LEVEL + 1);
+                            }
+                            assertEquals(expected, manager.getLevel(at), "level at " + x + "," + y + "," + z);
+                            SectionHolder holder = map.getSection(at);
+                            boolean loaded = sources.containsKey(at) && expected <= SectionLevel.FULL_SECTION_LEVEL;
+                            assertEquals(loaded, holder != null && holder.getTicketLevel() == expected,
+                                    "holder at " + x + "," + y + "," + z);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static long key(int x, int y, int z) {
         return SectionPosKey.asLong(x, y, z);
     }

@@ -67,6 +67,16 @@ neoForge {
                         project.findProperty('maxyCommandFailure')?.toString() ?: ''
                 systemProperty 'maxy.command.timeoutTicks',
                         project.findProperty('maxyCommandTimeoutTicks')?.toString() ?: '2400'
+                if (project.hasProperty('maxyForceVanilla')) {
+                    systemProperty 'maxy.forceVanilla', 'true'
+                }
+                systemProperty 'maxy.command.delayTicks',
+                        project.findProperty('maxyCommandDelayTicks')?.toString() ?: '60'
+                systemProperty 'maxy.command.stepTicks',
+                        project.findProperty('maxyCommandStepTicks')?.toString() ?: '20'
+                if (project.hasProperty('maxyJfr')) {
+                    jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
+                }
             } else if (project.hasProperty('maxyQuickPlayWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyQuickPlayWorld').toString()
                 systemProperty 'maxy.autotest', 'true'
@@ -120,6 +130,13 @@ neoForge {
         gameTestServer {
             type = "gameTestServer"
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            if (project.hasProperty('maxySectionBench')) {
+                systemProperty 'maxy.sectionBench', 'true'
+                systemProperty 'maxy.sectionBench.size', project.property('maxySectionBench').toString() ?: '3'
+            }
+            if (project.hasProperty('maxyJfr')) {
+                jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
+            }
         }
 
         data {

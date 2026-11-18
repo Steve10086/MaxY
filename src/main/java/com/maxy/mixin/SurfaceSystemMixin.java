@@ -1,0 +1,54 @@
+package com.maxy.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.maxy.section.generation.VanillaSectionTargetChunkAccess;
+
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.SurfaceSystem;
+
+/**
+ * Section SURFACE passes start vanilla's per-column loop at the target section's top instead of
+ * the surface, and seed the loop's stone-depth / water-height state with the values the skipped
+ * blocks would have produced (see {@link VanillaSectionTargetChunkAccess#surfaceLoopHeight}).
+ * Vanilla's loop body and rule evaluation run unchanged; whole-chunk generation is untouched.
+ *
+ * <p>Slots 24 and 25 are the loop's {@code stoneDepthAbove} and {@code waterHeight} locals in
+ * 1.21.1's {@code buildSurface}; ordinal 0 is their initialisation right before the loop.</p>
+ */
+@Mixin(SurfaceSystem.class)
+public abstract class SurfaceSystemMixin {
+    @WrapOperation(
+            method = "buildSurface",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getHeight(Lnet/minecraft/world/level/levelgen/Heightmap$Types;II)I",
+                    ordinal = 1))
+    private int maxy$sectionLoopStart(
+            ChunkAccess chunk,
+            Heightmap.Types type,
+            int localX,
+            int localZ,
+            Operation<Integer> original) {
+        int height = original.call(chunk, type, localX, localZ);
+        return chunk instanceof VanillaSectionTargetChunkAccess target
+                ? target.surfaceLoopHeight(localX, localZ, height)
+                : height;
+    }
+
+    @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 0), index = 24)
+    private int maxy$seedStoneDepthAbove(int value, @Local(argsOnly = true) ChunkAccess chunk) {
+        return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededStoneAbove(value) : value;
+    }
+
+    @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 0), index = 25)
+    private int maxy$seedWaterHeight(int value, @Local(argsOnly = true) ChunkAccess chunk) {
+        return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededWaterHeight(value) : value;
+    }
+}

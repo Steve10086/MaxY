@@ -50,6 +50,13 @@ public final class SectionGenerationDriver {
         return this.scheduler.request(sectionPos, targetStatus);
     }
 
+    public CompletableFuture<SectionGenerationScheduler.RequestResult> request(
+            long sectionPos,
+            com.maxy.section.SectionStatus targetStatus,
+            boolean urgent) {
+        return this.scheduler.request(sectionPos, targetStatus, urgent);
+    }
+
     public int tick(int maxWork) {
         return this.scheduler.tick(maxWork);
     }

@@ -16,6 +16,7 @@ import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -62,7 +63,30 @@ public final class VanillaSectionDeferredWriteBus {
     }
 
     public void publish(SectionPos sectionPos, BlockPos pos, BlockState state) {
-        DeferredWrite late = this.publishInternal(sectionPos, pos, state);
+        this.publish(sectionPos, pos, state, null);
+    }
+
+    /**
+     * Publishes a write for another section. {@code blockEntity} is the full-metadata NBT of the
+     * block entity the feature configured at {@code pos} (spawner mob, loot table, ...), installed
+     * with the block when the owning section applies the write.
+     */
+    public void publish(SectionPos sectionPos, BlockPos pos, BlockState state, @Nullable CompoundTag blockEntity) {
+        this.publish(sectionPos, pos, state, blockEntity, Long.MIN_VALUE);
+    }
+
+    /**
+     * Publishes a write routed from {@code sourceSection}. When two sources write the same block
+     * the one with the higher {@link WriteProvenance#sourceCode} is kept, independent of arrival
+     * order.
+     */
+    public void publish(
+            SectionPos sectionPos,
+            BlockPos pos,
+            BlockState state,
+            @Nullable CompoundTag blockEntity,
+            long sourceSection) {
+        DeferredWrite late = this.publishInternal(sectionPos, pos, state, blockEntity, sourceSection);
         if (late != null) {
             LateWriteListener listener = this.lateWriteListener;
             if (listener != null) {
@@ -75,7 +99,9 @@ public final class VanillaSectionDeferredWriteBus {
     private synchronized DeferredWrite publishInternal(
             SectionPos sectionPos,
             BlockPos pos,
-            BlockState state) {
+            BlockState state,
+            @Nullable CompoundTag blockEntity,
+            long sourceSection) {
         Objects.requireNonNull(sectionPos, "sectionPos");
         Objects.requireNonNull(pos, "pos");
         Objects.requireNonNull(state, "state");
@@ -95,7 +121,14 @@ public final class VanillaSectionDeferredWriteBus {
         SectionWrites target = completed
                 ? this.lateBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites())
                 : this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
-        DeferredWrite write = new DeferredWrite(pos.immutable(), state, ++this.nextSequence);
+        DeferredWrite write = new DeferredWrite(pos.immutable(), state, ++this.nextSequence, blockEntity, sourceSection);
+        DeferredWrite existing = target.get(posKey);
+        if (existing != null
+                && WriteProvenance.sourceCode(existing.source(), sectionKey)
+                        > WriteProvenance.sourceCode(sourceSection, sectionKey)) {
+            this.overwrittenWrites++;
+            return null;
+        }
         if (target.put(posKey, write) != null) {
             this.overwrittenWrites++;
         } else if (!completed) {
@@ -254,27 +287,22 @@ public final class VanillaSectionDeferredWriteBus {
         return countBySection(this.lateBySection);
     }
 
-    public synchronized void discardColumn(ChunkPos chunkPos) {
-        long columnKey = chunkPos.toLong();
-        discardColumn(this.pendingBySection, columnKey);
-        discardColumn(this.lateBySection, columnKey);
-        LongIterator iterator = this.completedSections.iterator();
-        while (iterator.hasNext()) {
-            long sectionKey = iterator.nextLong();
-            if (ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)) == columnKey) {
-                iterator.remove();
+    /**
+     * Drops a column's ledger entries. Looks up the column's sections by Y in
+     * {@code [minSection - 1, maxSection]} (feature writes reach one section past the build range)
+     * instead of walking every tracked section of the level.
+     */
+    public synchronized void discardColumn(ChunkPos chunkPos, int minSection, int maxSection) {
+        for (int y = minSection - 1; y <= maxSection; y++) {
+            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+            SectionWrites pending = this.pendingBySection.remove(sectionKey);
+            if (pending != null) {
+                this.pendingWrites -= pending.size();
             }
+            this.lateBySection.remove(sectionKey);
+            this.completedSections.remove(sectionKey);
         }
-        iterator = this.rebuildTargetsByColumn.keySet().iterator();
-        while (iterator.hasNext()) {
-            if (iterator.nextLong() == columnKey) {
-                iterator.remove();
-            }
-        }
-        this.pendingWrites = 0;
-        for (SectionWrites writes : this.pendingBySection.values()) {
-            this.pendingWrites += writes.size();
-        }
+        this.rebuildTargetsByColumn.remove(chunkPos.toLong());
     }
 
     /**
@@ -284,7 +312,10 @@ public final class VanillaSectionDeferredWriteBus {
      */
     public synchronized void discardSection(SectionPos sectionPos) {
         long sectionKey = Objects.requireNonNull(sectionPos, "sectionPos").asLong();
-        this.pendingBySection.remove(sectionKey);
+        SectionWrites pending = this.pendingBySection.remove(sectionKey);
+        if (pending != null) {
+            this.pendingWrites -= pending.size();
+        }
         this.lateBySection.remove(sectionKey);
         this.completedSections.remove(sectionKey);
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
@@ -294,10 +325,6 @@ public final class VanillaSectionDeferredWriteBus {
             if (targets.isEmpty()) {
                 this.rebuildTargetsByColumn.remove(columnKey);
             }
-        }
-        this.pendingWrites = 0;
-        for (SectionWrites writes : this.pendingBySection.values()) {
-            this.pendingWrites += writes.size();
         }
     }
 
@@ -316,18 +343,6 @@ public final class VanillaSectionDeferredWriteBus {
         this.nextSequence = 0L;
     }
 
-    private static void discardColumn(
-            Long2ObjectLinkedOpenHashMap<SectionWrites> writesBySection,
-            long columnKey) {
-        LongIterator iterator = writesBySection.keySet().iterator();
-        while (iterator.hasNext()) {
-            long sectionKey = iterator.nextLong();
-            if (ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)) == columnKey) {
-                iterator.remove();
-            }
-        }
-    }
-
     private static Map<Long, Integer> countBySection(
             Long2ObjectLinkedOpenHashMap<SectionWrites> writesBySection) {
         Map<Long, Integer> counts = new LinkedHashMap<>();
@@ -337,7 +352,20 @@ public final class VanillaSectionDeferredWriteBus {
         return Collections.unmodifiableMap(counts);
     }
 
-    public record DeferredWrite(BlockPos pos, BlockState state, long sequence) {
+    public record DeferredWrite(
+            BlockPos pos,
+            BlockState state,
+            long sequence,
+            @Nullable CompoundTag blockEntity,
+            long source) {
+        public DeferredWrite(BlockPos pos, BlockState state, long sequence) {
+            this(pos, state, sequence, null, Long.MIN_VALUE);
+        }
+
+        public DeferredWrite(BlockPos pos, BlockState state, long sequence, @Nullable CompoundTag blockEntity) {
+            this(pos, state, sequence, blockEntity, Long.MIN_VALUE);
+        }
+
         public DeferredWrite {
             Objects.requireNonNull(pos, "pos");
             Objects.requireNonNull(state, "state");
@@ -350,6 +378,11 @@ public final class VanillaSectionDeferredWriteBus {
 
         private DeferredWrite put(long posKey, DeferredWrite write) {
             return this.writes.put(posKey, write);
+        }
+
+        @Nullable
+        private DeferredWrite get(long posKey) {
+            return this.writes.get(posKey);
         }
 
         private int size() {

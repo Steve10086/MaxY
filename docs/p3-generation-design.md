@@ -641,6 +641,37 @@ adapter because its mixins change `RandomState`, noise-router, `featuresPerStep`
 `NoiseChunk` behavior. Until that adapter is proven, those generators are unsupported for P3, not
 silently column-generated.
 
+### 5.6 Section-band FEATURES and P3-B (2026-11-17)
+
+FEATURES is section-local and deterministic: a section's result depends only on its own CARVERS
+state and its 3x3x3 neighbours' CARVERS snapshots, never on generation order.
+
+- **Placement**: the column's vanilla `PlacedFeature.placeWithBiomeCheck` still runs per section;
+  `PlacedFeatureMixin` wraps only the `ConfiguredFeature.place` call in `placeWithContext`'s
+  lambda, placing top-level positions inside the section's 16 blocks, each with its own random
+  derived from (decoration seed, step, feature index, position index). Placement modifiers and other
+  mods' injections into `placeWithContext` run unchanged. Nested placements are not filtered.
+- **Structures**: vanilla `StructureStart.placeInChunk` with the section box; `StructureStartMixin`
+  lets only the owning section (bottom of the structure box, clamped) run `Structure.afterPlace`,
+  with the column box.
+- **Reads**: target section working state; 3x3x3 window from the generated window's CARVERS
+  snapshot (missing -> defer); outside the window, the column's NOISE profile.
+- **Writes**: within +-1 section/chunk; routed writes are applied after the section's own features,
+  own writes win, between neighbours a fixed source priority decides (`WriteProvenance`).
+- **Preliminary surface**: `NoiseChunkMixin` widens vanilla's scan bounds instead of replacing the
+  method.
+
+P3-B validation items introduced by this:
+
+- features whose behaviour depends on other features placed nearby (attachments to trees, etc.) do
+  not see neighbouring sections' features;
+- tall features rooted near a section top are clipped above +1 section;
+- `Structure.afterPlace` overrides receive the column box once per column, from the owning section;
+- NOISE/SURFACE/CARVERS of different sections of one column run in parallel on worker threads;
+  mods caching per `ChunkPos` (not per `ChunkAccess`) in those stages must be validated;
+- generators overriding `applyBiomeDecoration` need the opt-in section-aware interface; there is no
+  column-plan adapter.
+
 ### 5.3 High-risk API boundaries
 
 - Passing a partial-column `ChunkAccess`/`WorldGenRegion` to a mod that expects a complete column

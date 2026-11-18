@@ -46,7 +46,13 @@ public final class ColumnMetadataStorage {
     private static final String MAX_SECTION_TAG = "max_section";
     private static final String HEIGHTMAPS_TAG = "heightmaps";
     private static final String BIOMES_TAG = "surface_biomes";
-    private static final int FORMAT_VERSION = 1;
+    private static final String NOISE_PROFILE_TAG = "noise_profile";
+    private static final String NOISE_PROFILE_MIN_Y_TAG = "min_y";
+    private static final String NOISE_PROFILE_OFFSETS_TAG = "offsets";
+    private static final String NOISE_PROFILE_TOPS_TAG = "tops";
+    private static final String NOISE_PROFILE_CATEGORIES_TAG = "categories";
+    /** Version 2 adds the optional raw NOISE-stage profile used by section SURFACE. */
+    private static final int FORMAT_VERSION = 2;
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private final Path root;
@@ -130,12 +136,29 @@ public final class ColumnMetadataStorage {
                 biomes[index] = holder.get();
             }
 
+            ColumnNoiseProfile noiseProfile = null;
+            if (tag.contains(NOISE_PROFILE_TAG, Tag.TAG_COMPOUND)) {
+                CompoundTag profileTag = tag.getCompound(NOISE_PROFILE_TAG);
+                try {
+                    noiseProfile = new ColumnNoiseProfile(
+                            profileTag.getInt(NOISE_PROFILE_MIN_Y_TAG),
+                            profileTag.getIntArray(NOISE_PROFILE_OFFSETS_TAG),
+                            profileTag.getIntArray(NOISE_PROFILE_TOPS_TAG),
+                            profileTag.getByteArray(NOISE_PROFILE_CATEGORIES_TAG));
+                } catch (IllegalArgumentException exception) {
+                    // A damaged profile is dropped, not fatal: the column lifecycle regenerates
+                    // metadata whose profile is missing (SectionRuntime.initializeColumnMetadata).
+                    LOGGER.warn("Ignoring invalid MaxY noise profile in {}: {}", file, exception.getMessage());
+                }
+            }
+
             return Optional.of(new ColumnMetadata(
                     columnKey,
                     tag.getInt(MIN_SECTION_TAG),
                     tag.getInt(MAX_SECTION_TAG),
                     heights,
-                    biomes));
+                    biomes,
+                    noiseProfile));
         } catch (Exception exception) {
             LOGGER.error("Failed to load MaxY column metadata {} from {}", columnKey, file, exception);
             return Optional.empty();
@@ -180,6 +203,16 @@ public final class ColumnMetadataStorage {
                 }
             }
             tag.put(BIOMES_TAG, biomeList);
+
+            ColumnNoiseProfile noiseProfile = metadata.noiseProfile();
+            if (noiseProfile != null) {
+                CompoundTag profileTag = new CompoundTag();
+                profileTag.putInt(NOISE_PROFILE_MIN_Y_TAG, noiseProfile.minY());
+                profileTag.putIntArray(NOISE_PROFILE_OFFSETS_TAG, noiseProfile.offsetsView());
+                profileTag.putIntArray(NOISE_PROFILE_TOPS_TAG, noiseProfile.topsView());
+                profileTag.putByteArray(NOISE_PROFILE_CATEGORIES_TAG, noiseProfile.categoriesView());
+                tag.put(NOISE_PROFILE_TAG, profileTag);
+            }
 
             Path parent = file.getParent();
             Files.createDirectories(parent);

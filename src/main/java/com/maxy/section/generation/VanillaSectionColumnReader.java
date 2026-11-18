@@ -2,9 +2,12 @@ package com.maxy.section.generation;
 
 import java.util.Objects;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -35,6 +38,9 @@ public final class VanillaSectionColumnReader {
     private int neighbourSectionReads;
     private int finalStateReads;
     private int baseNoiseFallbackReads;
+    private int surfaceProfileReads;
+    @Nullable
+    private SurfacePass surfacePass;
 
     public VanillaSectionColumnReader(
             ChunkAccess chunk,
@@ -97,6 +103,12 @@ public final class VanillaSectionColumnReader {
         return this.targetMinY;
     }
 
+    @Nullable
+    public ColumnNoiseProfile surfaceProfile() {
+        SurfacePass pass = this.surfacePass;
+        return pass == null ? null : pass.profile;
+    }
+
     public int targetMaxY() {
         return this.targetMaxY;
     }
@@ -109,12 +121,61 @@ public final class VanillaSectionColumnReader {
         return this.chunk.getMaxBuildHeight();
     }
 
+    /**
+     * Build height of the level that owns the column. Unlike {@link #worldMinY()} this never
+     * collapses to the target section for a fresh, section-bounded {@code ProtoChunk}. Vanilla
+     * {@code WorldGenerationContext} anchors ({@code aboveBottom}, {@code bottom}, carver
+     * {@code lavaLevel}, cave Y ranges) must resolve against this range, not the section.
+     */
+    public int levelMinY() {
+        return this.worldHeight.getMinBuildHeight();
+    }
+
+    public int levelHeight() {
+        return this.worldHeight.getHeight();
+    }
+
+    public LevelHeightAccessor levelHeightAccessor() {
+        return LevelHeightAccessor.create(this.levelMinY(), this.levelHeight());
+    }
+
     public LevelChunkSection targetSection() {
         return this.targetSection;
     }
 
     public boolean isTargetY(int y) {
         return y >= this.targetMinY && y < this.targetMaxY;
+    }
+
+    /**
+     * Starts a SURFACE pass. Until {@link #endSurfacePass()} every read outside the target section
+     * but inside this column returns the raw {@code NOISE}-stage block from the column profile,
+     * which is what vanilla {@code SurfaceSystem.buildSurface} observes for a whole chunk.
+     *
+     * <p>Final state, live neighbour sections and the air fallback are all wrong for SURFACE:
+     * final state is post-surface/post-carver (carved air resets the stone depth), and air above
+     * the section resets {@code stoneDepthAbove}/{@code waterHeight} at every section top, which
+     * paints surface material under the terrain and leaves sea floors as stone.</p>
+     *
+     * <p>Solids above the target section are returned as a non-default solid so vanilla does not
+     * evaluate the rule chain for blocks whose writes would be discarded anyway; that does not
+     * change any value it accumulates (stone depth, water height, run bottom) because those only
+     * test air/fluid/solid. Below the target section the default block is returned unchanged, so
+     * the eroded-badlands pillar check ({@code is(defaultBlock)}) still stops at real stone.</p>
+     */
+    public void beginSurfacePass(ColumnNoiseProfile profile, BlockState defaultBlock, BlockState defaultFluid) {
+        this.surfacePass = new SurfacePass(
+                Objects.requireNonNull(profile, "profile"),
+                Objects.requireNonNull(defaultBlock, "defaultBlock"),
+                Objects.requireNonNull(defaultFluid, "defaultFluid"));
+    }
+
+    public void endSurfacePass() {
+        this.surfacePass = null;
+    }
+
+    public boolean inSurfacePass() {
+        return this.surfacePass != null;
     }
 
     public BlockState getBlockState(BlockPos pos) {
@@ -124,6 +185,14 @@ public final class VanillaSectionColumnReader {
                     SectionPos.sectionRelative(pos.getX()),
                     SectionPos.sectionRelative(y),
                     SectionPos.sectionRelative(pos.getZ()));
+        }
+
+        SurfacePass pass = this.surfacePass;
+        if (pass != null
+                && SectionPos.blockToSectionCoord(pos.getX()) == this.chunk.getPos().x
+                && SectionPos.blockToSectionCoord(pos.getZ()) == this.chunk.getPos().z) {
+            this.surfaceProfileReads++;
+            return pass.state(pos.getX() & 15, y, pos.getZ() & 15, y >= this.targetMaxY);
         }
 
         BlockState finalState = this.finalStateSource.getBlockState(pos.getX(), y, pos.getZ());
@@ -144,7 +213,7 @@ public final class VanillaSectionColumnReader {
         }
 
         this.baseNoiseFallbackReads++;
-        return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        return Blocks.AIR.defaultBlockState();
     }
 
     public FluidState getFluidState(BlockPos pos) {
@@ -175,6 +244,49 @@ public final class VanillaSectionColumnReader {
 
     public int baseNoiseFallbackReads() {
         return this.baseNoiseFallbackReads;
+    }
+
+    public int surfaceProfileReads() {
+        return this.surfaceProfileReads;
+    }
+
+    // Test switch: GameTests compare against evaluating rules below the target too.
+    private static volatile boolean skipBelowTargetRules = true;
+
+    public static void setSkipBelowTargetRules(boolean skip) {
+        skipBelowTargetRules = skip;
+    }
+
+    private static final class SurfacePass {
+        private final ColumnNoiseProfile profile;
+        private final BlockState defaultBlock;
+        private final BlockState defaultFluid;
+        private final BlockState skippedSolid;
+
+        private SurfacePass(ColumnNoiseProfile profile, BlockState defaultBlock, BlockState defaultFluid) {
+            this.profile = profile;
+            this.defaultBlock = defaultBlock;
+            this.defaultFluid = defaultFluid.getFluidState().isEmpty()
+                    ? Blocks.WATER.defaultBlockState()
+                    : defaultFluid;
+            this.skippedSolid = defaultBlock.is(Blocks.BEDROCK)
+                    ? Blocks.STONE.defaultBlockState()
+                    : Blocks.BEDROCK.defaultBlockState();
+        }
+
+        private BlockState state(int localX, int y, int localZ, boolean aboveTarget) {
+            return switch (this.profile.category(localX, localZ, y)) {
+                case ColumnNoiseProfile.AIR -> Blocks.AIR.defaultBlockState();
+                case ColumnNoiseProfile.WATER -> this.defaultFluid;
+                case ColumnNoiseProfile.LAVA -> Blocks.LAVA.defaultBlockState();
+                // Outside the target a surface rule's result is discarded, so neither side may
+                // read as the default block (that is what triggers rule evaluation). Below the
+                // target the blocks only feed the stone-run scan, which treats any solid alike.
+                case ColumnNoiseProfile.DEFAULT_SOLID ->
+                        aboveTarget || skipBelowTargetRules ? this.skippedSolid : this.defaultBlock;
+                default -> this.skippedSolid;
+            };
+        }
     }
 
 }

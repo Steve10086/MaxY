@@ -72,6 +72,9 @@ public final class SectionGenRegion extends WorldGenRegion {
 
     @Override
     public ChunkAccess getChunk(int chunkX, int chunkZ) {
+        if (this.neighbour instanceof CarverBiomeChunk carverBiomes) {
+            carverBiomes.select(chunkX, chunkZ);
+        }
         return this.neighbour == null ? this.target : this.neighbour;
     }
 
@@ -103,9 +106,37 @@ public final class SectionGenRegion extends WorldGenRegion {
             return cached;
         }
 
-        Holder<Biome> biome = this.generator.getBiomeSource()
-                .getNoiseBiome(quartX, quartY, quartZ, this.randomState.sampler());
+        Holder<Biome> biome = sharedBiome(this.generator, this.randomState, quartX, quartY, quartZ, key);
         this.biomeCache.put(key, biome);
+        return biome;
+    }
+
+    // ponytail: one bounded LRU per random state shared by all section regions (and worker
+    // threads). Vanilla samples each chunk's biomes once at BIOMES; per-section regions used to
+    // re-sample every quart from the biome source for each section.
+    private static final int SHARED_BIOME_CAPACITY = 1 << 18;
+    private static final java.util.Map<RandomState, java.util.Map<Long, Holder<Biome>>> SHARED_BIOMES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    /** Shared, lock-free quart biome lookup (see SHARED_BIOMES). */
+    static Holder<Biome> sharedBiome(ChunkGenerator generator, RandomState randomState, int quartX, int quartY, int quartZ) {
+        return sharedBiome(generator, randomState, quartX, quartY, quartZ, BlockPos.asLong(quartX, quartY, quartZ));
+    }
+
+    private static Holder<Biome> sharedBiome(
+            ChunkGenerator generator, RandomState randomState, int quartX, int quartY, int quartZ, long key) {
+        java.util.Map<Long, Holder<Biome>> cache = SHARED_BIOMES.computeIfAbsent(randomState, state ->
+                new java.util.concurrent.ConcurrentHashMap<>());
+        Holder<Biome> cached = cache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Holder<Biome> biome = generator.getBiomeSource().getNoiseBiome(quartX, quartY, quartZ, randomState.sampler());
+        if (cache.size() > SHARED_BIOME_CAPACITY) {
+            // ponytail: wholesale clear instead of LRU, so lookups stay lock-free for the workers.
+            cache.clear();
+        }
+        cache.put(key, biome);
         return biome;
     }
 
@@ -120,14 +151,21 @@ public final class SectionGenRegion extends WorldGenRegion {
         return this.target.getHeight(type, x & 15, z & 15);
     }
 
+    /**
+     * The region is the {@code WorldGenerationContext} source for {@code buildSurface}
+     * ({@code bedrock_floor = bottom()..aboveBottom(5)} and every other {@code aboveBottom}
+     * anchor). It reports the level height, never the section or the temporary surface scan
+     * window of the target facade; otherwise a fresh section-bounded column puts bedrock at the
+     * bottom of every surface section.
+     */
     @Override
     public int getMinBuildHeight() {
-        return this.target.getMinBuildHeight();
+        return this.target.levelMinY();
     }
 
     @Override
     public int getHeight() {
-        return this.target.getHeight();
+        return this.target.levelHeight();
     }
 
     @Override

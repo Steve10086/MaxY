@@ -36,6 +36,15 @@ import net.minecraft.world.level.material.FluidState;
  * directly.</p>
  */
 public class VanillaSectionTargetChunkAccess extends ProtoChunk {
+    /**
+     * How far below the target section a SURFACE pass keeps walking the raw column. Vanilla only
+     * needs the stone run below a block for {@code stoneDepthBelow} (CEILING checks), whose
+     * thresholds are {@code 1 + surfaceDepth} (at most ~8 in vanilla). Past this window the run is
+     * reported as unbounded, which yields the same rule result as long as the threshold is below
+     * the window. Keeping the window small bounds the per-section surface cost.
+     */
+    public static final int SURFACE_SCAN_BELOW_TARGET = 16;
+
     private final VanillaSectionColumnReader reader;
     private final ChunkAccess columnSource;
     private final Consumer<BlockPos> postProcessing;
@@ -47,6 +56,8 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     private NoiseChunk preparedNoiseChunk;
     @Nullable
     private SectionViewFactory sectionViewFactory;
+    private boolean surfacePass;
+    private int surfaceScanMinY;
 
     public VanillaSectionTargetChunkAccess(
             VanillaSectionColumnReader reader,
@@ -72,6 +83,75 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
 
     public int discardedWrites() {
         return this.discardedWrites;
+    }
+
+    /**
+     * Enters a SURFACE pass backed by the column's raw NOISE profile. While active, reads outside
+     * the target section come from the profile (see
+     * {@link VanillaSectionColumnReader#beginSurfacePass}) and {@link #getMinBuildHeight()} reports
+     * the bottom of the bounded surface scan window instead of the level bottom, so vanilla's
+     * per-column loop stops {@link #SURFACE_SCAN_BELOW_TARGET} blocks under the target section.
+     */
+    public void beginSurfacePass(ColumnNoiseProfile profile, BlockState defaultBlock, BlockState defaultFluid) {
+        this.reader.beginSurfacePass(profile, defaultBlock, defaultFluid);
+        this.surfaceScanMinY = Math.max(
+                this.reader.levelMinY(),
+                this.reader.targetMinY() - SURFACE_SCAN_BELOW_TARGET);
+        this.surfacePass = true;
+    }
+
+    // Test switch: GameTests compare the seeded loop against the full vanilla scan.
+    private static volatile boolean surfaceLoopSkipEnabled = true;
+    private boolean surfaceStateSeeded;
+
+    public static void setSurfaceLoopSkipEnabled(boolean enabled) {
+        surfaceLoopSkipEnabled = enabled;
+    }
+
+    private int seededStoneAbove;
+    private int seededWaterHeight;
+
+    /**
+     * {@code SurfaceSystemMixin} hook for vanilla's loop start ({@code WORLD_SURFACE_WG + 1}). In a
+     * profiled SURFACE pass the loop starts at this section's top instead of the surface; the state
+     * vanilla would have accumulated over the skipped blocks is replayed from the NOISE profile and
+     * seeded into the loop by {@link #seededStoneAbove} / {@link #seededWaterHeight}. Blocks above
+     * the target are never rewritten (they read as skipped solids), so the result is identical
+     * while a section's cost no longer grows with its depth below the surface.
+     */
+    public int surfaceLoopHeight(int localX, int localZ, int vanillaHeight) {
+        this.surfaceStateSeeded = false;
+        ColumnNoiseProfile profile = this.reader.surfaceProfile();
+        int targetMax = this.reader.targetMaxY();
+        if (!surfaceLoopSkipEnabled || !this.surfacePass || profile == null || vanillaHeight + 1 <= targetMax) {
+            return vanillaHeight;
+        }
+        long state = profile.surfaceScanState(localX, localZ, vanillaHeight + 1, targetMax);
+        this.seededStoneAbove = (int) (state >>> 32);
+        this.seededWaterHeight = (int) state;
+        this.surfaceStateSeeded = true;
+        return targetMax - 2;
+    }
+
+    public int seededStoneAbove(int vanillaInitial) {
+        return this.surfaceStateSeeded ? this.seededStoneAbove : vanillaInitial;
+    }
+
+    public int seededWaterHeight(int vanillaInitial) {
+        return this.surfaceStateSeeded ? this.seededWaterHeight : vanillaInitial;
+    }
+
+    public void endSurfacePass() {
+        this.surfacePass = false;
+        this.reader.endSurfacePass();
+    }
+
+    public int levelMinY() {
+        return this.reader.levelMinY();
+    }
+
+    public int levelHeight() {
+        return this.reader.levelHeight();
     }
 
     public void setPreparedNoiseChunk(NoiseChunk noiseChunk) {
@@ -145,6 +225,9 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
 
     @Override
     public int getMinBuildHeight() {
+        if (this.surfacePass) {
+            return this.surfaceScanMinY;
+        }
         return this.reader.worldMinY();
     }
 
@@ -178,8 +261,22 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
         return this.reader.targetSectionY() + sectionIndex;
     }
 
+    /**
+     * Vanilla stages build their {@code WorldGenerationContext} from this accessor
+     * ({@code CarvingContext}, surface block-column write guard). It must describe the level, not
+     * the target section: a 16-block accessor makes {@code CarvingContext.getMinGenY()} the section
+     * bottom and {@code getGenDepth()} 16, so caves only carve the bottom eight layers of every
+     * section and all of them fall under {@code lavaLevel = aboveBottom(8)}, i.e. a lava band in
+     * every section. Writes outside the target section are still discarded by
+     * {@link #setBlockState}, so widening the accessor does not widen the write range.
+     */
     @Override
     public LevelHeightAccessor getHeightAccessorForGeneration() {
+        return this.reader.levelHeightAccessor();
+    }
+
+    /** Section-bounded accessor; only the noise facade uses it to clamp {@code fillFromNoise}. */
+    protected LevelHeightAccessor boundedHeightAccessor() {
         return this.levelHeightAccessor;
     }
 
@@ -200,10 +297,17 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
         this.carvingMask = mask;
     }
 
+    /**
+     * Generated block entities stay on this facade (its own {@code ProtoChunk} map), never on the
+     * live column: the generated section is not part of the {@code LevelChunk} until it is
+     * materialized, so the live chunk still reports air there and rejects the entity ("state air
+     * does not allow it"), and a fresh column's throwaway ProtoChunk would drop it. The runtime
+     * carries them as NBT to materialization (see {@link #generatedBlockEntities()}).
+     */
     @Override
     public void setBlockEntity(BlockEntity blockEntity) {
         if (this.reader.isTargetY(blockEntity.getBlockPos().getY())) {
-            this.columnSource.setBlockEntity(blockEntity);
+            super.setBlockEntity(blockEntity);
         }
     }
 
@@ -211,9 +315,14 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     @Nullable
     public BlockEntity getBlockEntity(BlockPos pos) {
         if (this.reader.isTargetY(pos.getY())) {
-            return this.columnSource.getBlockEntity(pos);
+            return super.getBlockEntity(pos);
         }
         return null;
+    }
+
+    /** Block entities generated into the target section during this session. */
+    public java.util.List<BlockEntity> generatedBlockEntities() {
+        return java.util.List.copyOf(this.blockEntities.values());
     }
 
     @Override
@@ -223,7 +332,7 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     @Override
     public void removeBlockEntity(BlockPos pos) {
         if (this.reader.isTargetY(pos.getY())) {
-            this.columnSource.removeBlockEntity(pos);
+            super.removeBlockEntity(pos);
         }
     }
 }

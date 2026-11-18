@@ -33,8 +33,15 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
-            SectionRuntime.ensureColumnMetadataForGeneration(context.level(), chunk.getPos());
-            cir.setReturnValue(CompletableFuture.completedFuture(chunk));
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 3);
+            // Same region-scoped structure access vanilla's generateNoise hands to fillFromNoise.
+            net.minecraft.server.level.WorldGenRegion region =
+                    new net.minecraft.server.level.WorldGenRegion(context.level(), cache, step, chunk);
+            cir.setReturnValue(SectionRuntime.prepareColumnMetadataForGeneration(
+                            context.level(),
+                            chunk.getPos(),
+                            context.level().structureManager().forWorldGenRegion(region))
+                    .thenApply(ignored -> chunk));
         }
     }
 
@@ -46,6 +53,7 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 4);
             cir.setReturnValue(CompletableFuture.completedFuture(chunk));
         }
     }
@@ -58,6 +66,7 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 5);
             cir.setReturnValue(CompletableFuture.completedFuture(chunk));
         }
     }
@@ -70,7 +79,126 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 6);
             cir.setReturnValue(CompletableFuture.completedFuture(chunk));
         }
+    }
+
+    @Inject(method = "generateStructureStarts", at = @At("HEAD"))
+    private static void maxy$timeline0(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 0);
+    }
+
+    @Inject(method = "generateStructureReferences", at = @At("HEAD"))
+    private static void maxy$timeline1(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 1);
+    }
+
+    @Inject(method = "generateBiomes", at = @At("HEAD"))
+    private static void maxy$timeline2(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 2);
+    }
+
+    @Inject(method = "generateNoise", at = @At("HEAD"))
+    private static void maxy$timeline3(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        if (!SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 3);
+        }
+    }
+
+    @Inject(method = "generateSurface", at = @At("HEAD"))
+    private static void maxy$timeline4(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        if (!SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 4);
+        }
+    }
+
+    @Inject(method = "generateCarvers", at = @At("HEAD"))
+    private static void maxy$timeline5(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        if (!SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 5);
+        }
+    }
+
+    @Inject(method = "generateFeatures", at = @At("HEAD"))
+    private static void maxy$timeline6(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        if (!SectionWorldgenEntry.isManaged(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 6);
+        }
+    }
+
+    @Inject(method = "initializeLight", at = @At("HEAD"))
+    private static void maxy$timeline7(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 7);
+    }
+
+    @Inject(method = "light", at = @At("HEAD"))
+    private static void maxy$timeline8(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 8);
+    }
+
+    @Inject(method = "generateSpawn", at = @At("HEAD"))
+    private static void maxy$timeline9(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 9);
+    }
+
+    @Inject(method = "full", at = @At("HEAD"))
+    private static void maxy$timeline10(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 10);
     }
 }

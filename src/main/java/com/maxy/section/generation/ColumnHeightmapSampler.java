@@ -6,6 +6,7 @@ import java.util.Map;
 import com.maxy.mixin.NoiseChunkAccessor;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -22,7 +23,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 
 /**
- * Samples all column heightmaps from one shared noise chunk.
+ * Samples all column heightmaps and the raw {@code NOISE}-stage column profile from one shared
+ * noise chunk.
  *
  * <p>This mirrors the block-scan loop in vanilla {@code NoiseBasedChunkGenerator.doFill}, but
  * updates only the six 16x16 heightmap grids; it does not allocate sections or write blocks. It
@@ -35,11 +37,42 @@ final class ColumnHeightmapSampler {
     private ColumnHeightmapSampler() {
     }
 
-    static Map<Heightmap.Types, int[]> sample(
+    record Result(Map<Heightmap.Types, int[]> heights, ColumnNoiseProfile noiseProfile) {
+    }
+
+    static Result sample(
             ServerLevel level,
             ChunkPos columnPos,
             NoiseBasedChunkGenerator generator,
             RandomState randomState) {
+        return sample(level, columnPos, generator, randomState, level.structureManager());
+    }
+
+    /**
+     * {@code structureManager} feeds the Beardifier. Off the server thread it must be region
+     * scoped ({@code StructureManager.forWorldGenRegion}), as in vanilla's {@code doFill}: the
+     * level's own manager loads chunks through the server thread.
+     */
+    static Result sample(
+            ServerLevel level,
+            ChunkPos columnPos,
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            net.minecraft.world.level.StructureManager structureManager) {
+        long start = System.nanoTime();
+        try {
+            return sampleTimed(level, columnPos, generator, randomState, structureManager);
+        } finally {
+            GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.COLUMN_METADATA, start);
+        }
+    }
+
+    private static Result sampleTimed(
+            ServerLevel level,
+            ChunkPos columnPos,
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            net.minecraft.world.level.StructureManager structureManager) {
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
         LevelHeightAccessor heightAccessor =
                 LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
@@ -60,7 +93,7 @@ final class ColumnHeightmapSampler {
                 columnPos.getMinBlockX(),
                 columnPos.getMinBlockZ(),
                 noiseSettings,
-                Beardifier.forStructuresInChunk(level.structureManager(), columnPos),
+                Beardifier.forStructuresInChunk(structureManager, columnPos),
                 settings,
                 fluidPicker(settings),
                 Blender.empty());
@@ -72,6 +105,9 @@ final class ColumnHeightmapSampler {
             java.util.Arrays.fill(values, level.getMinBuildHeight());
             heights.put(type, values);
         }
+
+        BlockState defaultBlock = settings.defaultBlock();
+        ColumnNoiseProfile.Builder profile = new ColumnNoiseProfile.Builder(noiseSettings.minY());
 
         accessor.maxy$initializeForFirstCellX();
 
@@ -96,8 +132,9 @@ final class ColumnHeightmapSampler {
 
                                 BlockState state = accessor.maxy$getInterpolatedState();
                                 if (state == null) {
-                                    state = settings.defaultBlock();
+                                    state = defaultBlock;
                                 }
+                                profile.accept(localX, localZ, blockY, category(state, defaultBlock));
                                 if (state.isAir()) {
                                     continue;
                                 }
@@ -119,7 +156,19 @@ final class ColumnHeightmapSampler {
             accessor.maxy$swapSlices();
         }
         accessor.maxy$stopInterpolation();
-        return heights;
+        return new Result(heights, profile.build());
+    }
+
+    static byte category(BlockState state, BlockState defaultBlock) {
+        if (state.isAir()) {
+            return ColumnNoiseProfile.AIR;
+        }
+        if (!state.getFluidState().isEmpty()) {
+            return state.getFluidState().is(FluidTags.LAVA)
+                    ? ColumnNoiseProfile.LAVA
+                    : ColumnNoiseProfile.WATER;
+        }
+        return state == defaultBlock ? ColumnNoiseProfile.DEFAULT_SOLID : ColumnNoiseProfile.OTHER_SOLID;
     }
 
     private static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {

@@ -6,7 +6,9 @@ import javax.annotation.Nullable;
 
 import com.maxy.section.SectionStatus;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
@@ -26,12 +28,26 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * window is full of pinned entries the publication is rejected and counted. A pin protects an
  * entry from eviction and from column discard while a feature dependency is being read; releasing
  * the last pin removes an entry that was discarded meanwhile.</p>
+ *
+ * <p>Reservations: the scheduler reserves every position an admitted request will publish before
+ * the request creates any task. A position is <em>protected</em> while it is reserved, or present
+ * and pinned; protected positions are never evicted. Admission keeps
+ * {@code protectedSlots <= capacity}, so a reserved position always finds a slot (by evicting an
+ * unprotected entry) and its publication cannot be rejected. Unreserved publications (tests,
+ * direct runtime calls) only use capacity outside outstanding reservations.</p>
  */
 public final class VanillaSectionGeneratedWindow {
     public static final int DEFAULT_CAPACITY = 4096;
 
     private final int capacity;
     private final Long2ObjectLinkedOpenHashMap<Entry> sections = new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2IntOpenHashMap reservations = new Long2IntOpenHashMap();
+    private final Long2IntOpenHashMap demand = new Long2IntOpenHashMap();
+    private long evictedDemanded;
+    /** Positions that are reserved, or present and pinned. Maintained incrementally. */
+    private int protectedSlots;
+    /** Reserved positions with no entry yet: slots promised to future publications. */
+    private int reservedAbsent;
     private long published;
     private long replaced;
     private long evicted;
@@ -72,21 +88,149 @@ public final class VanillaSectionGeneratedWindow {
         long key = sectionPos.asLong();
         Entry existing = this.sections.get(key);
         if (existing != null) {
-            existing.section = section;
-            existing.status = status;
+            if (status == SectionStatus.CARVERS && existing.status.isAfter(SectionStatus.CARVERS)) {
+                // A dependency regenerated this section's CARVERS state after it already reached
+                // FEATURES: keep the features, only (re)store the CARVERS snapshot neighbours read.
+                existing.carvers = section;
+            } else {
+                if (status.isAfter(SectionStatus.CARVERS)
+                        && existing.status == SectionStatus.CARVERS
+                        && existing.section != section) {
+                    existing.carvers = existing.section;
+                }
+                existing.section = section;
+                existing.status = status;
+            }
             this.replaced++;
             return true;
         }
 
-        this.evictOldestUnpinned();
-        if (this.sections.size() >= this.capacity) {
+        boolean reserved = this.reservations.get(key) > 0;
+        // An unreserved entry must leave room for every reserved position still to be published.
+        int limit = reserved ? this.capacity : this.capacity - this.reservedAbsent;
+        this.evictOldestUnprotected(limit);
+        if (this.sections.size() >= limit) {
             this.rejected++;
             return false;
         }
 
         this.sections.put(key, new Entry(section, status));
+        if (reserved) {
+            this.reservedAbsent--;
+        }
         this.published++;
         return true;
+    }
+
+    /**
+     * Reserves window slots for every distinct position in {@code positions}, all or nothing.
+     * A position costs a slot only when it is not already protected (reserved, or present and
+     * pinned). Each successful call must be paired with {@link #unreserve(long[])}.
+     *
+     * @return {@code false} when the reservation would push protected slots over capacity
+     */
+    public synchronized boolean tryReserve(long[] positions) {
+        Objects.requireNonNull(positions, "positions");
+        LongOpenHashSet distinct = new LongOpenHashSet(positions);
+        int cost = 0;
+        for (long key : distinct) {
+            if (!this.isProtected(key)) {
+                cost++;
+            }
+        }
+        if (this.protectedSlots + cost > this.capacity) {
+            return false;
+        }
+        for (long key : distinct) {
+            boolean before = this.isProtected(key);
+            if (this.reservations.addTo(key, 1) == 0 && !this.sections.containsKey(key)) {
+                this.reservedAbsent++;
+            }
+            // Eviction walks insertion order; a reused entry moves to the back so snapshots that
+            // keep being needed are not the first ones evicted (otherwise this is a FIFO).
+            if (this.sections.containsKey(key)) {
+                this.sections.getAndMoveToLast(key);
+            }
+            this.adjustProtected(before, key);
+        }
+        return true;
+    }
+
+    /** Releases one reservation of every distinct position in {@code positions}. */
+    public synchronized void unreserve(long[] positions) {
+        Objects.requireNonNull(positions, "positions");
+        for (long key : new LongOpenHashSet(positions)) {
+            int count = this.reservations.get(key);
+            if (count <= 0) {
+                continue;
+            }
+            boolean before = this.isProtected(key);
+            if (count == 1) {
+                this.reservations.remove(key);
+                if (!this.sections.containsKey(key)) {
+                    this.reservedAbsent--;
+                }
+            } else {
+                this.reservations.put(key, count - 1);
+            }
+            this.adjustProtected(before, key);
+        }
+    }
+
+    /**
+     * Diagnostics: entry counts by {@code status/protection} (R = reserved, P = pinned,
+     * D = discard pending, - = unprotected), plus {@code absent/R} for reserved positions without
+     * an entry. Reserved positions are added to {@code reservedOut}.
+     */
+    public synchronized java.util.Map<String, Integer> census(it.unimi.dsi.fastutil.longs.LongCollection reservedOut) {
+        java.util.Map<String, Integer> counts = new java.util.TreeMap<>();
+        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<Entry> mapEntry : this.sections.long2ObjectEntrySet()) {
+            Entry entry = mapEntry.getValue();
+            boolean reserved = this.reservations.get(mapEntry.getLongKey()) > 0;
+            String protection = (reserved ? "R" : "") + (entry.pins > 0 ? "P" : "") + (entry.discardPending ? "D" : "");
+            counts.merge(entry.status + "/" + (protection.isEmpty() ? "-" : protection), 1, Integer::sum);
+        }
+        for (long key : this.reservations.keySet()) {
+            reservedOut.add(key);
+            if (!this.sections.containsKey(key)) {
+                counts.merge("absent/R", 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    public synchronized int protectedSlotCount() {
+        return this.protectedSlots;
+    }
+
+    public synchronized int reservedPositionCount() {
+        return this.reservations.size();
+    }
+
+    public synchronized int reservedAbsentCount() {
+        return this.reservedAbsent;
+    }
+
+    private boolean isProtected(long key) {
+        if (this.reservations.get(key) > 0) {
+            return true;
+        }
+        Entry entry = this.sections.get(key);
+        return entry != null && entry.pins > 0;
+    }
+
+    private void adjustProtected(boolean before, long key) {
+        boolean after = this.isProtected(key);
+        if (before != after) {
+            this.protectedSlots += after ? 1 : -1;
+        }
+    }
+
+    /** Bookkeeping after an entry left the map: a still-reserved position is absent again. */
+    private void noteRemoved(long key) {
+        if (this.reservations.get(key) > 0) {
+            this.reservedAbsent++;
+        }
     }
 
     /**
@@ -99,6 +243,22 @@ public final class VanillaSectionGeneratedWindow {
         Objects.requireNonNull(requiredStatus, "requiredStatus");
         Entry entry = this.sections.get(sectionPos.asLong());
         return entry != null && entry.status.isOrAfter(requiredStatus) ? entry.section : null;
+    }
+
+    /**
+     * The section's CARVERS-stage blocks, the deterministic input FEATURES of neighbouring
+     * sections read. It stays available after the section itself advanced to FEATURES.
+     */
+    @Nullable
+    public synchronized LevelChunkSection getCarversSection(SectionPos sectionPos) {
+        Entry entry = this.sections.get(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
+        if (entry == null) {
+            return null;
+        }
+        if (entry.carvers != null) {
+            return entry.carvers;
+        }
+        return entry.status == SectionStatus.CARVERS ? entry.section : null;
     }
 
     public synchronized boolean containsAtLeast(SectionPos sectionPos, SectionStatus requiredStatus) {
@@ -120,7 +280,10 @@ public final class VanillaSectionGeneratedWindow {
         if (entry == null) {
             return false;
         }
+        long key = sectionPos.asLong();
+        boolean before = this.isProtected(key);
         entry.pins++;
+        this.adjustProtected(before, key);
         this.retained++;
         return true;
     }
@@ -136,12 +299,15 @@ public final class VanillaSectionGeneratedWindow {
             return false;
         }
 
+        boolean before = this.isProtected(key);
         entry.pins--;
         this.released++;
         if (entry.pins == 0 && entry.discardPending) {
             this.sections.remove(key);
+            this.noteRemoved(key);
             this.discarded++;
         }
+        this.adjustProtected(before, key);
         return true;
     }
 
@@ -159,6 +325,7 @@ public final class VanillaSectionGeneratedWindow {
         }
         if (entry.pins == 0) {
             this.sections.remove(key);
+            this.noteRemoved(key);
             this.discarded++;
             return 1;
         }
@@ -186,6 +353,7 @@ public final class VanillaSectionGeneratedWindow {
             Entry entry = this.sections.get(key);
             if (entry.pins == 0) {
                 iterator.remove();
+                this.noteRemoved(key);
                 this.discarded++;
                 removed++;
             } else {
@@ -223,6 +391,7 @@ public final class VanillaSectionGeneratedWindow {
 
             if (entry.pins == 0) {
                 iterator.remove();
+                this.noteRemoved(key);
                 this.discarded++;
                 removed++;
             } else {
@@ -237,6 +406,11 @@ public final class VanillaSectionGeneratedWindow {
      */
     public synchronized void clear() {
         this.sections.clear();
+        this.reservations.clear();
+        this.demand.clear();
+        this.evictedDemanded = 0L;
+        this.protectedSlots = 0;
+        this.reservedAbsent = 0;
         this.published = 0L;
         this.replaced = 0L;
         this.evicted = 0L;
@@ -293,20 +467,50 @@ public final class VanillaSectionGeneratedWindow {
                 this.released);
     }
 
-    private void evictOldestUnpinned() {
-        if (this.sections.size() < this.capacity) {
+    private void evictOldestUnprotected(int limit) {
+        if (this.sections.size() < limit) {
             return;
         }
 
+        // First pass: entries no queued request still needs. A CARVERS snapshot whose interested
+        // FEATURES requests were all admitted already is dead weight; one that a queued request
+        // will reserve later would just be regenerated if evicted now.
         LongIterator iterator = this.sections.keySet().iterator();
-        while (iterator.hasNext() && this.sections.size() >= this.capacity) {
+        while (iterator.hasNext() && this.sections.size() >= limit) {
             long key = iterator.nextLong();
-            Entry entry = this.sections.get(key);
-            if (entry != null && entry.pins == 0) {
+            if (!this.isProtected(key) && this.demand.get(key) <= 0) {
                 iterator.remove();
                 this.evicted++;
             }
         }
+        // Then the oldest demanded ones: demand is a preference, never a pin, so admission can
+        // always make room.
+        iterator = this.sections.keySet().iterator();
+        while (iterator.hasNext() && this.sections.size() >= limit) {
+            long key = iterator.nextLong();
+            if (!this.isProtected(key)) {
+                iterator.remove();
+                this.evicted++;
+                this.evictedDemanded++;
+            }
+        }
+    }
+
+    /**
+     * Adds {@code delta} to the queued-request demand of each distinct position: positions that
+     * requests still waiting for admission will reserve. Used only to order eviction.
+     */
+    public synchronized void addDemand(long[] positions, int delta) {
+        for (long key : new LongOpenHashSet(positions)) {
+            int value = this.demand.addTo(key, delta) + delta;
+            if (value <= 0) {
+                this.demand.remove(key);
+            }
+        }
+    }
+
+    public synchronized long evictedDemandedCount() {
+        return this.evictedDemanded;
     }
 
     public record Metrics(
@@ -325,6 +529,8 @@ public final class VanillaSectionGeneratedWindow {
 
     private static final class Entry {
         private LevelChunkSection section;
+        @Nullable
+        private LevelChunkSection carvers;
         private SectionStatus status;
         private int pins;
         private boolean discardPending;

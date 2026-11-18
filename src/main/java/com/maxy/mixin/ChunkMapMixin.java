@@ -19,6 +19,16 @@ public abstract class ChunkMapMixin {
     @Final
     ServerLevel level;
 
+    // Section files are written on an async IO worker; a flushing save (save-all flush, server
+    // stop) must leave them on disk, as vanilla's own flush does for region files.
+    @org.spongepowered.asm.mixin.injection.Inject(method = "saveAllChunks", at = @org.spongepowered.asm.mixin.injection.At("TAIL"))
+    private void maxy$flushSectionWrites(boolean flush, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        SectionRuntime runtime = flush ? SectionRuntime.get(this.level) : null;
+        if (runtime != null && !runtime.getStore().flush()) {
+            com.maxy.MaxYMod.LOGGER.error("MaxY: some section writes for {} could not be flushed", this.level.dimension().location());
+        }
+    }
+
     @WrapMethod(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z")
     private boolean maxy$saveWithSectionFlush(ChunkAccess chunk, Operation<Boolean> original) {
         boolean saved = original.call(chunk);

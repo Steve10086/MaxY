@@ -18,11 +18,15 @@ public final class MaxYCommandRunner {
     private static final String SUCCESS = System.getProperty("maxy.command.success", "");
     private static final String FAILURE = System.getProperty("maxy.command.failure", "");
     private static final int TIMEOUT_TICKS = Integer.getInteger("maxy.command.timeoutTicks", 2400);
-    private static final int START_DELAY_TICKS = 60;
+    private static final int START_DELAY_TICKS = Integer.getInteger("maxy.command.delayTicks", 60);
     private static final int RESULT_DELAY_TICKS = 40;
+    // "a|b|c" sends each command STEP_TICKS apart (e.g. teleport, wait, report).
+    private static final String[] COMMANDS = COMMAND.split(java.util.regex.Pattern.quote("|"));
+    private static final int STEP_TICKS = Integer.getInteger("maxy.command.stepTicks", 20);
 
     private static int ticks;
     private static boolean sent;
+    private static int sentCount;
     private static boolean done;
     private static int stopAtTick;
     private static String result = "TIMEOUT";
@@ -48,13 +52,15 @@ public final class MaxYCommandRunner {
             }
             return;
         }
-        if (!sent && ticks >= START_DELAY_TICKS) {
-            sent = true;
-            MaxYMod.LOGGER.info("[MaxYCommand] SEND command={}", COMMAND);
-            mc.player.connection.sendCommand(COMMAND);
+        if (!sent && ticks >= START_DELAY_TICKS + sentCount * STEP_TICKS) {
+            String command = COMMANDS[sentCount].trim();
+            sentCount++;
+            sent = sentCount == COMMANDS.length;
+            MaxYMod.LOGGER.info("[MaxYCommand] SEND command={}", command);
+            mc.player.connection.sendCommand(command);
         }
 
-        if (sent && ticks - START_DELAY_TICKS >= TIMEOUT_TICKS) {
+        if (sent && ticks - START_DELAY_TICKS - (COMMANDS.length - 1) * STEP_TICKS >= TIMEOUT_TICKS) {
             finish(mc, "TIMEOUT");
         }
     }

@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.ints.IntSet;
 
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionStatus;
+import javax.annotation.Nullable;
 import com.maxy.section.generation.SectionGenerationExecutor;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus;
 import com.maxy.section.generation.VanillaSectionFeatureDecoration;
@@ -116,7 +117,7 @@ public final class VanillaSectionFeatureGenerationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 200)
-    public static void featureBiomesIncludeTargetSectionOfThreeByThreeNeighbourhood(GameTestHelper helper) {
+    public static void featureBiomesCoverNoiseRangeOfThreeByThreeNeighbourhood(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         var biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
         Holder<Biome> lowBiome = biomeRegistry.getHolderOrThrow(Biomes.THE_VOID);
@@ -139,23 +140,29 @@ public final class VanillaSectionFeatureGenerationGameTests {
         VanillaSectionFeatureDecoration decoration = new VanillaSectionFeatureDecoration(
                 session, session.structureIndex(), session.featureRegion(), false);
 
+        int samplesBefore = source.sampleCount();
         Set<Holder<Biome>> biomes = decoration.decorationBiomes();
-        helper.assertTrue(biomes.contains(lowBiome), "Expected the target Y-band biome in the decoration set");
-        // Column metadata owns one 16x16 surface-biome grid; the feature decoration then samples
-        // the target section over the 3x3 neighbourhood.
-        int expectedSamples = 16 * 16 + 3 * 3 * 16 * 16;
-        helper.assertTrue(
-                source.sampleCount() == expectedSamples,
-                "Expected target-section 3x3 sampling of " + expectedSamples
-                        + " biome samples, got " + source.sampleCount());
+        helper.assertTrue(biomes.contains(lowBiome), "Expected the target band biome in the decoration set");
+        // Section-band placement: every placed origin lies in this section and passes vanilla's
+        // biome filter there, so the set covers the band (+1 quart for the biome zoom) across the
+        // 3x3 chunks. The high band starts at this section's band in the +x neighbour.
+        helper.assertTrue(biomes.contains(highBiome), "Expected the band biome of the 3x3 neighbourhood");
+        int bandSamples = source.sampleCount() - samplesBefore;
+        helper.assertTrue(bandSamples <= 12 * 12 * 6,
+                "Expected at most the band's 12x12x6 quarts, got " + bandSamples + " samples");
 
         int samplesAfterFirstScan = source.sampleCount();
-        Set<Holder<Biome>> cached = decoration.decorationBiomes();
-        helper.assertTrue(cached == biomes, "Expected the decoration biome set to be cached per column");
-        helper.assertTrue(
-                source.sampleCount() == samplesAfterFirstScan,
-                "Expected the cached decoration biome set to avoid rescanning the 3x3 columns, got "
+        decoration.decorationBiomes();
+        helper.assertTrue(source.sampleCount() == samplesAfterFirstScan,
+                "Expected the shared quart cache to serve a repeat, got "
                         + (source.sampleCount() - samplesAfterFirstScan) + " extra samples");
+
+        VanillaSectionGenerationSession deep = VanillaSectionGenerationSession.create(
+                level, newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight()), 0, generator, randomState);
+        Set<Holder<Biome>> deepBiomes = new VanillaSectionFeatureDecoration(
+                deep, deep.structureIndex(), deep.featureRegion(), false).decorationBiomes();
+        helper.assertFalse(deepBiomes.contains(highBiome),
+                "A section far below the high band can place none of its features and must not iterate them");
         helper.succeed();
     }
 
@@ -352,6 +359,92 @@ public final class VanillaSectionFeatureGenerationGameTests {
                 index.referencesForStructure(structure).contains(outsidePos.toLong()),
                 "Expected the out-of-radius chunk reference to be preserved");
         helper.succeed();
+    }
+
+    /**
+     * Route B determinism: a section's FEATURES result depends only on its own CARVERS state and
+     * its 3x3x3 neighbours' CARVERS snapshots. Changing every block outside that window (what a
+     * different generation order or a different set of loaded sections would show) and running
+     * again must give the identical section, block for block.
+     */
+    @GameTest(template = "empty", timeoutTicks = 1200)
+    public static void sectionFeaturesAreDeterministicAndIgnoreBlocksOutsideTheWindow(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = new ChunkPos(1650, 1600);
+        int surfaceY = generator.getBaseHeight(
+                chunkPos.getMiddleBlockX(), chunkPos.getMiddleBlockZ(),
+                Heightmap.Types.WORLD_SURFACE_WG, level, randomState);
+        int[] sections = {Math.max(level.getMinSection() + 1, 0), SectionPos.blockToSectionCoord(surfaceY)};
+        String failure = null;
+        for (int sectionY : sections) {
+            LevelChunkSection first = generateFeatures(level, generator, randomState, chunkPos, sectionY, false);
+            LevelChunkSection again = generateFeatures(level, generator, randomState, chunkPos, sectionY, false);
+            LevelChunkSection altered = generateFeatures(level, generator, randomState, chunkPos, sectionY, true);
+            failure = firstDifference(first, again, "repeat run, section " + sectionY);
+            if (failure == null) {
+                failure = firstDifference(first, altered, "outside-window change, section " + sectionY);
+            }
+            if (failure != null) {
+                break;
+            }
+        }
+        helper.assertTrue(failure == null, "Non-deterministic FEATURES: " + failure);
+        helper.succeed();
+    }
+
+    private static LevelChunkSection generateFeatures(
+            ServerLevel level,
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            ChunkPos chunkPos,
+            int sectionY,
+            boolean alterOutsideWindow) {
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFinalStateFixtures.CompleteRegion finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                chunkPos, column.getMinSection(), column.getMaxSection(), sectionY);
+        if (alterOutsideWindow) {
+            for (int dy : new int[] {-2, 2}) {
+                int alteredY = SectionPos.sectionToBlockCoord(sectionY + dy);
+                if (alteredY < level.getMinBuildHeight() || alteredY >= level.getMaxBuildHeight()) {
+                    continue;
+                }
+                for (int y = alteredY; y < alteredY + 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            finalState.withBlock(
+                                    new BlockPos(chunkPos.getMinBlockX() + x, y, chunkPos.getMinBlockZ() + z),
+                                    ((x + y + z) & 1) == 0 ? Blocks.AIR.defaultBlockState() : Blocks.OBSIDIAN.defaultBlockState());
+                        }
+                    }
+                }
+            }
+        }
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, finalState);
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.FEATURES);
+        if (session.featuresDeferred()) {
+            throw new IllegalStateException("FEATURES deferred for section " + sectionY + ": "
+                    + session.featureDeferralReason());
+        }
+        return session.targetSection();
+    }
+
+    @Nullable
+    private static String firstDifference(LevelChunkSection expected, LevelChunkSection actual, String label) {
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState a = expected.getBlockState(x, y, z);
+                    BlockState b = actual.getBlockState(x, y, z);
+                    if (a != b) {
+                        return label + " at local " + x + "," + y + "," + z + ": " + a + " vs " + b;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     @GameTest(template = "empty", timeoutTicks = 100)

@@ -16,7 +16,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(SectionDistanceManager.class)
 public abstract class SectionDistanceManagerBenchmarkMixin {
     @Shadow
-    private Set<Long> dirty;
+    @org.spongepowered.asm.mixin.Final
+    private it.unimi.dsi.fastutil.longs.LongOpenHashSet touched;
 
     @Unique
     private long maxy$benchmarkStartNanos;
@@ -29,7 +30,7 @@ public abstract class SectionDistanceManagerBenchmarkMixin {
 
         SectionBenchmarkRecorder.recordCall(Phase.RUN_ALL_UPDATES_INVOKED);
         this.maxy$benchmarkStartNanos = 0L;
-        if (!this.dirty.isEmpty()) {
+        if (!this.touched.isEmpty()) {
             this.maxy$benchmarkStartNanos = System.nanoTime();
         }
     }

@@ -37,7 +37,9 @@ The exact-class restriction for flat/debug is deliberate: their vanilla `fillFro
 
 ### FEATURES ownership boundary
 
-The exact vanilla noise/flat generators do not override `applyBiomeDecoration`; P3's section-owned feature placement is the compatible implementation for them. A generator subclass that overrides `applyBiomeDecoration` carries a different, column-level feature contract. Running the P3 clone for it would silently ignore that override, and running both would double-place features. Such subclasses are therefore rejected by `VanillaSectionGenerationAdapter.requireSupported` until the P3-B feature-ownership adapter can convert a generator-owned column plan into section-owned writes.
+The exact vanilla noise/flat generators do not override `applyBiomeDecoration`; P3's section-owned feature placement is the compatible implementation for them. A generator subclass that overrides `applyBiomeDecoration` carries a different, column-level feature contract. Running the P3 clone for it would silently ignore that override, and running both would double-place features. Such subclasses are therefore rejected by `VanillaSectionGenerationAdapter.requireSupported`.
+
+> 2026-11-17 (P3-A3, section-band decoration): the column feature plan was removed; every section now decorates only its own Y band (see `p3-generation-design.md` 5.6). A generator-owned `applyBiomeDecoration` decorates a whole column in one call, which contradicts section locality, so the planned column-plan-to-section adapter is dropped. Such generators can only be supported through the opt-in section-aware interface (design.md 5.2); unadapted ones stay unsupported.
 
 This is an explicit fail-closed boundary, not a fallback: the unsupported generator never receives a MaxY runtime and never falls back to vanilla column generation.
 
@@ -74,6 +76,6 @@ A1 is closed for the supported vanilla generator families: worldgen entry, NOISE
 
 Residual items are dependencies on later tasks or acceptance work, not A1 implementation gaps:
 
-- **P3-B**: generator subclasses that override `applyBiomeDecoration` need the column-feature-plan-to-section-apply adapter and an explicit capability contract.
+- **P3-B**: generator subclasses that override `applyBiomeDecoration` need an explicit section-aware capability (opt-in interface); the column-plan adapter is no longer an option (see the 2026-11-17 note above).
 - **Real-dimension acceptance**: the managed `maxy_tall` worldgen path still needs the ensemble/in-game test; GameTest's flat level is a deliberately non-managed fixture.
 - **Noise FEATURES**: exact vanilla noise/flat use P3's section-owned placement; this is the supported A1 behavior. A generator-owned feature override is the P3-B item above.

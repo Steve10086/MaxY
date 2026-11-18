@@ -192,6 +192,7 @@ public final class VanillaSectionGenerationPipeline {
                 new VanillaSectionGenerationContextFactory(session));
         if (targetStatus == SectionStatus.FEATURES
                 && !session.featuresDeferred()
+                && !session.featureCommitPending()
                 && result.completedStatuses().contains(SectionStatus.FEATURES)) {
             session.deferredWriteBus().markCompleted(
                     net.minecraft.core.SectionPos.of(session.chunk().getPos(), session.sectionY()));

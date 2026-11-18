@@ -57,11 +57,19 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasNoiseCoverage()
-                && session.surfaceIntersectsTargetSection()) {
-            int before = session.targetWriteCount();
-            session.stageInvoker().buildSurface(session.targetChunk());
-            session.recordSurfaceWrites(session.targetWriteCount() - before);
+                && session.hasNoiseCoverage()) {
+            // With the raw NOISE profile every noise-covered section runs the surface rules, as
+            // vanilla does for the whole column: deepslate (absolute 0..8), bedrock_floor,
+            // badlands bands and sea floors far below the column's surface are all surface-rule
+            // output. The old "intersects the surface" gate is only a fallback for metadata
+            // without a profile, where out-of-section reads are air and would repaint every
+            // section top.
+            ColumnNoiseProfile profile = session.surfaceNoiseProfile();
+            if (profile != null || session.surfaceIntersectsTargetSection()) {
+                int before = session.targetWriteCount();
+                session.stageInvoker().buildSurface(session.targetChunk(), profile);
+                session.recordSurfaceWrites(session.targetWriteCount() - before);
+            }
         }
         return CompletableFuture.completedFuture(session.access());
     }
@@ -90,29 +98,10 @@ public final class VanillaSectionGenerationTasks {
                 && !session.hasNoiseCoverage()) {
             return CompletableFuture.completedFuture(session.access());
         }
+        // Every section decorates itself: the column's features are evaluated and only the
+        // positions inside this section are placed (SectionDecorationContext). There is no column
+        // feature plan and no section ever places another section's features.
         VanillaSectionFeatureRegion region = session.featureRegion();
-        ColumnFeaturePlanState plan = session.column().featurePlan();
-        if (plan.isComplete()) {
-            try {
-                region.beginPlacement();
-                region.commitPlacement();
-            } catch (RuntimeException | Error exception) {
-                region.rollbackPlacement();
-                throw exception;
-            }
-            return CompletableFuture.completedFuture(session.access());
-        }
-
-        if (!plan.tryStart()) {
-            session.deferFeatures(VanillaSectionFeatureDependencyException.forDependencies(
-                    "another section is building the column feature plan",
-                    java.util.List.of(),
-                    java.util.List.of(net.minecraft.core.SectionPos.of(
-                            session.chunk().getPos(),
-                            session.sectionY()))));
-            return CompletableFuture.completedFuture(session.access());
-        }
-
         try {
             region.beginPlacement();
             VanillaSectionStructureIndex structures = session.structureIndex();
@@ -126,16 +115,22 @@ public final class VanillaSectionGenerationTasks {
             session.recordStructurePlacements(
                     decoration.structureIntersections(),
                     decoration.structurePlacements());
-            region.commitPlacement();
-            plan.complete();
+            if (!session.deferFeatureCommit()) {
+                region.commitPlacement();
+            }
         } catch (VanillaSectionFeatureDependencyException exception) {
             region.rollbackPlacement();
-            plan.release();
             session.deferFeatures(exception);
+            return CompletableFuture.completedFuture(session.access());
         } catch (RuntimeException | Error exception) {
             region.rollbackPlacement();
-            plan.release();
             throw exception;
+        }
+        if (session.deferFeatureCommit()) {
+            // Worker placement: the server thread commits (session.commitFeatures()).
+            session.markFeatureCommitPending();
+        } else {
+            region.applyRoutedWrites();
         }
         return CompletableFuture.completedFuture(session.access());
     }

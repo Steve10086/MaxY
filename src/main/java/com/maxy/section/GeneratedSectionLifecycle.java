@@ -8,7 +8,10 @@ import javax.annotation.Nullable;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 /**
  * Explicit post-FEATURES exposure lifecycle for generated sections.
@@ -63,7 +66,17 @@ public final class GeneratedSectionLifecycle {
     }
 
     private final Long2ObjectLinkedOpenHashMap<Entry> entries = new Long2ObjectLinkedOpenHashMap<>();
+    // Indexes so per-tick light polling and column unload do not walk every generated section.
+    private final LongLinkedOpenHashSet lightWaiting = new LongLinkedOpenHashSet();
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> byColumn = new Long2ObjectOpenHashMap<>();
     private long fullTransitions;
+
+    private void track(long pos, Entry entry) {
+        if (this.entries.put(pos, entry) == null) {
+            this.byColumn.computeIfAbsent(SectionPosKey.chunkKey(pos), ignored -> new LongOpenHashSet()).add(pos);
+        }
+        this.lightWaiting.remove(pos);
+    }
 
     /**
      * Starts tracking a generated section at FEATURES. Repeated calls keep the existing stage.
@@ -72,7 +85,7 @@ public final class GeneratedSectionLifecycle {
         Entry entry = this.entries.get(pos);
         if (entry == null) {
             entry = new Entry();
-            this.entries.put(pos, entry);
+            this.track(pos, entry);
         }
 
         return entry.stage;
@@ -83,7 +96,7 @@ public final class GeneratedSectionLifecycle {
      * position.
      */
     public synchronized Stage restart(long pos) {
-        this.entries.put(pos, new Entry());
+        this.track(pos, new Entry());
         return Stage.FEATURES;
     }
 
@@ -129,6 +142,11 @@ public final class GeneratedSectionLifecycle {
 
         entry.stage = next;
         entry.trace.add(next);
+        if (next == Stage.LIGHT) {
+            this.lightWaiting.add(pos);
+        } else if (expected == Stage.LIGHT) {
+            this.lightWaiting.remove(pos);
+        }
         if (next == Stage.FULL) {
             this.fullTransitions++;
         }
@@ -144,49 +162,45 @@ public final class GeneratedSectionLifecycle {
         return entry == null ? List.of() : List.copyOf(entry.trace);
     }
 
+    /** Sections waiting at LIGHT, in the order they reached it. */
     public synchronized LongArrayList lightWaitingPositions() {
-        LongArrayList positions = new LongArrayList();
-        LongIterator iterator = this.entries.keySet().iterator();
-        while (iterator.hasNext()) {
-            long pos = iterator.nextLong();
-            if (this.entries.get(pos).stage == Stage.LIGHT) {
-                positions.add(pos);
-            }
-        }
-
-        return positions;
+        return new LongArrayList(this.lightWaiting);
     }
 
     public synchronized boolean hasLightWaitingSections() {
-        for (Entry entry : this.entries.values()) {
-            if (entry.stage == Stage.LIGHT) {
-                return true;
-            }
-        }
-
-        return false;
+        return !this.lightWaiting.isEmpty();
     }
 
     public synchronized int remove(long pos) {
-        return this.entries.remove(pos) == null ? 0 : 1;
+        if (this.entries.remove(pos) == null) {
+            return 0;
+        }
+        this.lightWaiting.remove(pos);
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        LongOpenHashSet column = this.byColumn.get(chunkKey);
+        if (column != null && column.remove(pos) && column.isEmpty()) {
+            this.byColumn.remove(chunkKey);
+        }
+        return 1;
     }
 
     public synchronized int discardColumn(long chunkKey) {
-        int removed = 0;
-        LongIterator iterator = this.entries.keySet().iterator();
-        while (iterator.hasNext()) {
-            long pos = iterator.nextLong();
-            if (SectionPosKey.chunkKey(pos) == chunkKey) {
-                iterator.remove();
-                removed++;
-            }
+        LongOpenHashSet column = this.byColumn.remove(chunkKey);
+        if (column == null) {
+            return 0;
         }
-
-        return removed;
+        for (LongIterator iterator = column.iterator(); iterator.hasNext();) {
+            long pos = iterator.nextLong();
+            this.entries.remove(pos);
+            this.lightWaiting.remove(pos);
+        }
+        return column.size();
     }
 
     public synchronized void clear() {
         this.entries.clear();
+        this.lightWaiting.clear();
+        this.byColumn.clear();
         this.fullTransitions = 0L;
     }
 

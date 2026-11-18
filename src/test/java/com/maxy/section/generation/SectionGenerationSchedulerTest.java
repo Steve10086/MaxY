@@ -363,6 +363,129 @@ class SectionGenerationSchedulerTest {
         assertEquals(pins.columnPins, pins.columnReleases);
     }
 
+    @Test
+    void newlyReadyLaterStageRunsBeforeQueuedEarlierStages() {
+        long far = SectionPosKey.asLong(10, 0, 0);
+        long farNeighbour = SectionPosKey.asLong(11, 0, 0);
+        TestRunner runner = new TestRunner(run -> CompletableFuture.completedFuture(success(run)));
+        SectionGenerationScheduler scheduler = scheduler(featurePyramid(1), runner, new RecordingPins(), 100);
+
+        scheduler.request(FIRST_TARGET, SectionStatus.FEATURES);
+        scheduler.request(far, SectionStatus.FEATURES);
+        scheduler.drain();
+
+        // FIFO ran the first target's FEATURES only after the second request's 26 CARVERS.
+        assertTrue(runner.firstIndex(FIRST_TARGET, SectionStatus.FEATURES)
+                        < runner.firstIndex(farNeighbour, SectionStatus.CARVERS),
+                "A request's next stage must run as soon as it is ready, ahead of queued earlier stages");
+    }
+
+    @Test
+    void requestWaitsForWindowSlotsAndIsAdmittedWhenTheyFree() {
+        long far = SectionPosKey.asLong(10, 0, 0);
+        TestRunner runner = new TestRunner(run -> CompletableFuture.completedFuture(success(run)));
+        // featurePyramid(1): FEATURES at the center plus CARVERS on the 3x3x3 cube = 27 slots.
+        SlotPins pins = new SlotPins(27);
+        SectionGenerationScheduler scheduler = scheduler(featurePyramid(1), runner, pins, 100);
+
+        CompletableFuture<SectionGenerationScheduler.RequestResult> first =
+                scheduler.request(FIRST_TARGET, SectionStatus.FEATURES);
+        CompletableFuture<SectionGenerationScheduler.RequestResult> second =
+                scheduler.request(far, SectionStatus.FEATURES);
+        assertEquals(1, scheduler.pendingAdmissionCount(), "The second request must wait for slots");
+        assertEquals(0, runner.count(far, SectionStatus.NOISE), "An unadmitted request creates no work");
+
+        scheduler.drain();
+        scheduler.drain();
+
+        assertTrue(first.isDone() && !first.isCompletedExceptionally());
+        assertTrue(second.isDone() && !second.isCompletedExceptionally());
+        assertEquals(SectionStatus.FEATURES, second.join().achievedStatus());
+        assertEquals(27, pins.maxProtected, "Reservations must never exceed capacity");
+        assertEquals(0, pins.reserved.size(), "Every reservation must be released");
+        assertEquals(0, scheduler.pendingAdmissionCount());
+    }
+
+    @Test
+    void cancelledPendingRequestIsDroppedWithoutWork() {
+        long far = SectionPosKey.asLong(10, 0, 0);
+        CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> held = new CompletableFuture<>();
+        TestRunner runner = new TestRunner(run -> run.sectionPos() == FIRST_TARGET
+                && run.targetStatus() == SectionStatus.FEATURES
+                ? held
+                : CompletableFuture.completedFuture(success(run)));
+        SlotPins pins = new SlotPins(27);
+        SectionGenerationScheduler scheduler = scheduler(featurePyramid(1), runner, pins, 100);
+
+        scheduler.request(FIRST_TARGET, SectionStatus.FEATURES);
+        CompletableFuture<SectionGenerationScheduler.RequestResult> second =
+                scheduler.request(far, SectionStatus.FEATURES);
+        scheduler.drain();
+        second.cancel(false);
+        scheduler.cancel(FIRST_TARGET);
+        scheduler.drain();
+
+        assertEquals(0, runner.count(far, SectionStatus.NOISE));
+        assertEquals(0, scheduler.pendingAdmissionCount());
+        assertEquals(0, pins.reserved.size());
+    }
+
+    private static final class SlotPins implements SectionGenerationPinListener {
+        private final int capacity;
+        private final Map<Long, Integer> reserved = new HashMap<>();
+        private int maxProtected;
+
+        private SlotPins(int capacity) {
+            this.capacity = capacity;
+        }
+
+        @Override
+        public void pinColumn(long chunkKey) {
+        }
+
+        @Override
+        public void releaseColumn(long chunkKey) {
+        }
+
+        @Override
+        public void pinSection(long sectionPos) {
+        }
+
+        @Override
+        public void releaseSection(long sectionPos) {
+        }
+
+        @Override
+        public boolean occupiesWindowSlot(long sectionPos, SectionStatus status) {
+            return status.isOrAfter(SectionStatus.CARVERS);
+        }
+
+        @Override
+        public boolean tryReserveSections(long[] positions) {
+            int cost = 0;
+            for (long position : positions) {
+                if (!this.reserved.containsKey(position)) {
+                    cost++;
+                }
+            }
+            if (this.reserved.size() + cost > this.capacity) {
+                return false;
+            }
+            for (long position : positions) {
+                this.reserved.merge(position, 1, Integer::sum);
+            }
+            this.maxProtected = Math.max(this.maxProtected, this.reserved.size());
+            return true;
+        }
+
+        @Override
+        public void releaseReservedSections(long[] positions) {
+            for (long position : positions) {
+                this.reserved.computeIfPresent(position, (key, count) -> count == 1 ? null : count - 1);
+            }
+        }
+    }
+
     private static SectionGenerationScheduler scheduler(
             SectionPyramid pyramid,
             SectionGenerationStageRunner runner,

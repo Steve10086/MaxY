@@ -259,6 +259,7 @@ public final class SectionStorageGameTests {
             SectionData dataB = createData(posB, Blocks.DIRT, biomes);
             helper.assertTrue(storage.save(posA, dataA), "Expected section A to save");
             helper.assertTrue(storage.save(posB, dataB), "Expected section B to save");
+            storage.flush();
             helper.assertTrue(Files.isRegularFile(fileA), "Expected section A file to exist");
             helper.assertTrue(Files.isRegularFile(fileB), "Expected section B file to exist");
 
@@ -295,6 +296,7 @@ public final class SectionStorageGameTests {
             helper.assertTrue(
                     loadedAWithMissingSibling.getSection().getBlockState(1, 1, 1).is(Blocks.STONE),
                     "Section A content changed while the sibling Y file was missing");
+            storage.flush();
             helper.assertFalse(
                     Files.exists(fileB),
                     "Loading section A recreated or read the sibling Y file");
@@ -312,6 +314,7 @@ public final class SectionStorageGameTests {
                     "Expected section A to contain the overwritten gravel");
 
             helper.assertTrue(storage.save(posB, dataB), "Expected section B to save again");
+            storage.flush();
             helper.assertTrue(Files.isRegularFile(fileB), "Expected section B file to be recreated");
             helper.assertTrue(storage.flush(), "Expected storage flush to succeed");
 
@@ -345,6 +348,7 @@ public final class SectionStorageGameTests {
 
             helper.assertTrue(store.delete(posA), "Expected SectionStore.delete to remove section A");
             helper.assertTrue(store.load(posA) == null, "Expected deleted section A to be absent");
+            storage.flush();
             helper.assertFalse(Files.exists(fileA), "Expected the section A file to be deleted");
             helper.assertTrue(store.delete(posA), "Deleting a missing section should succeed");
         } finally {
@@ -378,6 +382,7 @@ public final class SectionStorageGameTests {
             SectionData empty = new SectionData(pos, SectionStatus.EMPTY);
             helper.assertTrue(empty.isEmpty(), "Expected a fresh section to be empty");
             helper.assertTrue(storage.save(pos, empty), "Expected an empty section to save");
+            storage.flush();
             helper.assertTrue(Files.isRegularFile(file), "Expected the empty section file to exist");
 
             SectionData loaded = storage.load(pos).orElse(null);
@@ -400,6 +405,7 @@ public final class SectionStorageGameTests {
             helper.assertTrue(loaded.isEmpty(), "Expected the loaded section to stay empty");
 
             helper.assertTrue(storage.delete(pos), "Expected the empty section to delete");
+            storage.flush();
             helper.assertFalse(Files.exists(file), "Expected the empty section file to be removed");
             helper.assertTrue(storage.load(pos).isEmpty(), "Expected the deleted section to load as empty");
 
@@ -411,9 +417,50 @@ public final class SectionStorageGameTests {
             dirtyEmpty.markDirty();
             store.put(dirtyEmpty);
             helper.assertTrue(store.save(pos), "Expected SectionStore.save to persist a dirty empty section");
+            storage.flush();
             helper.assertTrue(Files.isRegularFile(file), "Expected SectionStore.save to create the file");
             helper.assertTrue(store.delete(pos), "Expected SectionStore.delete to remove the empty section");
             helper.assertTrue(storage.load(pos).isEmpty(), "Expected the section to stay deleted");
+        } finally {
+            deleteRecursively(temp);
+        }
+
+        helper.succeed();
+    }
+
+    /**
+     * Writes go through an async IO worker: loads must see the newest queued write (or delete)
+     * before it reaches disk, and after flush the file must hold exactly that newest version.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void pendingWritesAreReadBeforeTheyReachDisk(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        Path temp = createTempDirectory(helper);
+        if (temp == null) {
+            return;
+        }
+
+        try {
+            SectionStorage storage = new SectionStorage(temp, EMPTY_DIMENSION, biomes, level.registryAccess());
+            long pos = SectionPos.asLong(2, 3, 4);
+            storage.save(pos, createData(pos, Blocks.STONE, biomes));
+            storage.save(pos, createData(pos, Blocks.GRAVEL, biomes));
+            SectionData newest = storage.load(pos).orElse(null);
+            helper.assertTrue(newest != null && newest.getSection().getBlockState(1, 1, 1).is(Blocks.GRAVEL),
+                    "A load must see the newest queued write");
+
+            storage.delete(pos);
+            helper.assertTrue(storage.load(pos).isEmpty(), "A load must see a queued delete");
+
+            storage.save(pos, createData(pos, Blocks.DIRT, biomes));
+            helper.assertTrue(storage.flush(), "Expected flush to write every queued section");
+            helper.assertTrue(storage.pendingWriteCount() == 0, "Expected nothing pending after flush");
+
+            SectionStorage reopened = new SectionStorage(temp, EMPTY_DIMENSION, biomes, level.registryAccess());
+            SectionData onDisk = reopened.load(pos).orElse(null);
+            helper.assertTrue(onDisk != null && onDisk.getSection().getBlockState(1, 1, 1).is(Blocks.DIRT),
+                    "After flush the file must hold the newest write");
         } finally {
             deleteRecursively(temp);
         }

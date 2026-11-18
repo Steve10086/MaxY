@@ -33,6 +33,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @VanillaCompat
 @Mixin(LevelChunk.class)
 public abstract class LevelChunkMixin {
+    // Diagnostics: vanilla's FULL task body starts here on the main thread.
+    @Inject(method = "setFullStatus", at = @At("HEAD"))
+    private void maxy$timelineMainStart(java.util.function.Supplier<?> status, CallbackInfo ci) {
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (chunk.getLevel() instanceof ServerLevel level) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(
+                    level, chunk.getPos(), com.maxy.section.generation.ChunkStatusTimeline.MAIN_START);
+        }
+    }
+
     @Inject(method = "replaceWithPacketData", at = @At("HEAD"), cancellable = true)
     private void maxy$replaceWithMaskedPacketData(
             FriendlyByteBuf buffer,

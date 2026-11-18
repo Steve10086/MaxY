@@ -35,6 +35,9 @@ import com.maxy.section.generation.SectionGenerationDriver;
 import com.maxy.section.generation.SectionGenerationExecutor;
 import com.maxy.section.generation.SectionGenerationPinListener;
 import com.maxy.section.generation.SectionGenerationRun;
+import com.maxy.section.generation.WriteProvenance;
+import com.maxy.section.generation.GenerationDeadlockReport;
+import com.maxy.section.generation.GenerationTimings;
 import com.maxy.section.generation.SectionGenerationScheduler;
 import com.maxy.section.generation.SectionWorldgenEntry;
 import com.maxy.section.generation.VanillaColumnGenerationContext;
@@ -52,6 +55,7 @@ import com.maxy.section.store.SectionStorage;
 import com.maxy.section.store.SectionStore;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
@@ -59,6 +63,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortList;
+import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
@@ -76,6 +81,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.entity.Visibility;
@@ -92,6 +100,15 @@ public final class SectionRuntime {
     private static final int PLAYER_VIEW_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.FULL);
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
     private static final int GENERATION_SCHEDULER_WORK_PER_TICK = 16;
+    /**
+     * Only freshly generated sections are batched per column. Every packet is a full
+     * {@code ClientboundLevelChunkWithLightPacket} carrying the whole column's light and the client
+     * re-meshes the column plus neighbours for each one, so a column that is still generating sends
+     * once it collected {@code max(1, viewDistance / 2)} generated sections ("tickets"), once it
+     * has no generation request left, or after {@link #NETWORK_MAX_DELAY_TICKS}. Every other change
+     * (stored sections loading, unloading, block changes) is sent on the next flush.
+     */
+    private static final int NETWORK_MAX_DELAY_TICKS = 20;
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
     private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Set<Long>> SECTION_MATERIALIZE_GUARD = ThreadLocal.withInitial(HashSet::new);
@@ -116,9 +133,39 @@ public final class SectionRuntime {
     private final Long2ObjectOpenHashMap<LongOpenHashSet> blockEntitiesBySection;
     private final Long2ObjectOpenHashMap<VanillaColumnGenerationContext> generationColumns;
     private final Long2ObjectOpenHashMap<VanillaSectionStructureIndex.ColumnStructureData> structureColumns;
+    // Neighbour columns with an outstanding STRUCTURE_REFERENCES request (server thread only).
+    private final LongOpenHashSet structureColumnRequests = new LongOpenHashSet();
+    private static final net.minecraft.server.level.TicketType<ChunkPos> STRUCTURE_COLUMN_TICKET =
+            net.minecraft.server.level.TicketType.create(
+                    "maxy_structure_column", java.util.Comparator.comparingLong(ChunkPos::toLong));
     private final ColumnMetadataStore columnMetadata;
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
+    // Diagnostics only (/maxy gen dump): what each section's last deferral was blocked on.
+    private final Long2ObjectOpenHashMap<GenerationDeadlockReport.Deferral> generationDeferrals =
+            new Long2ObjectOpenHashMap<>();
+    // Block entity NBT produced by FEATURES, installed when the generated section materializes.
+    private final Long2ObjectOpenHashMap<Map<BlockPos, CompoundTag>> generatedBlockEntities =
+            new Long2ObjectOpenHashMap<>();
+    // ponytail: kept in memory until the column unloads; a routed write arriving after a reload
+    // is applied without the priority check (rare: the source neighbour generated much later).
+    private final Long2ObjectOpenHashMap<WriteProvenance> writeProvenance = new Long2ObjectOpenHashMap<>();
+    // FEATURES results pinned in the window from request completion until the section is FULL in
+    // its chunk. The request's reservation ends when its future completes, but materialization
+    // runs later; without this pin a full window evicted finished sections before they were
+    // installed, throwing the work away and regenerating them.
+    private final LongOpenHashSet awaitingMaterialization = new LongOpenHashSet();
+    // Columns whose metadata was (re)created off the server thread; their cached generation
+    // context is dropped at the next tick.
+    // Diagnostics: when each column's vanilla NOISE step started (COLUMN_LATENCY).
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> columnNoiseStart =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<Long> staleGenerationColumns =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    // Server-thread halves of worker-run stages (FEATURES + publication). Drained inside the
+    // generation budget in tickGeneration, unlike server tasks, which run unbounded between ticks.
+    private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> generationFinishes =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final GeneratedSectionLifecycle generatedSectionLifecycle;
     private final LongOpenHashSet generatedFeatureSections;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> generatedFeatureSectionsByChunk;
@@ -144,6 +191,8 @@ public final class SectionRuntime {
     private final Map<UUID, Entity> pendingEntityActivations;
     private final Long2ObjectOpenHashMap<LongOpenHashSet> pendingNetworkSections;
     private final LongSet pendingNetworkFullChunks;
+    private final Long2LongOpenHashMap pendingNetworkFirstTick = new Long2LongOpenHashMap();
+    private final Long2IntOpenHashMap pendingNetworkTickets = new Long2IntOpenHashMap();
     private final LongSet accessTouchedThisTick = new LongOpenHashSet();
     private final ThreadLocal<int[]> randomTickSectionYs = ThreadLocal.withInitial(() -> new int[0]);
     private long tickCount;
@@ -223,7 +272,7 @@ public final class SectionRuntime {
         this.generationColumns = new Long2ObjectOpenHashMap<>();
         this.structureColumns = new Long2ObjectOpenHashMap<>();
         this.deferredWriteBus = new VanillaSectionDeferredWriteBus();
-        this.generatedSections = new VanillaSectionGeneratedWindow();
+        this.generatedSections = new VanillaSectionGeneratedWindow(Config.SECTION_GENERATION_WINDOW_CAPACITY.get());
         this.generatedSectionLifecycle = new GeneratedSectionLifecycle();
         this.generatedFeatureSections = new LongOpenHashSet();
         this.generatedFeatureSectionsByChunk = new Long2ObjectOpenHashMap<>();
@@ -326,6 +375,28 @@ public final class SectionRuntime {
 
     public static void onLevelLoad(ServerLevel level) {
         RUNTIMES.computeIfAbsent(level, key -> new SectionRuntime(level));
+        if (SectionWorldgenEntry.isManaged(level)) {
+            raisePlayerTicketThrottle(level, Config.MANAGED_COLUMN_LOAD_CONCURRENCY.get());
+        }
+    }
+
+    /**
+     * Vanilla's {@code DistanceManager} lets only 4 player chunk loads be pending at once, each
+     * slot released when its chunk becomes entity-ticking. For a managed dimension that throttle,
+     * not section generation, paced column loading (~16 columns/s, generation idle). Only the
+     * limit changes; vanilla's queue, ordering and release logic are untouched, and other
+     * dimensions keep 4.
+     */
+    private static void raisePlayerTicketThrottle(ServerLevel level, int maxTasks) {
+        net.minecraft.server.level.DistanceManager distanceManager =
+                ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) level.getChunkSource()).maxy$distanceManager();
+        net.minecraft.server.level.ChunkTaskPriorityQueueSorter throttler =
+                ((com.maxy.mixin.TicketThrottlerAccessor) distanceManager).maxy$ticketThrottler();
+        for (net.minecraft.server.level.ChunkTaskPriorityQueue<?> queue :
+                ((com.maxy.mixin.ChunkTaskPriorityQueueSorterAccessor) throttler).maxy$queues().values()) {
+            ((com.maxy.mixin.ChunkTaskPriorityQueueAccessor) queue).maxy$setMaxTasks(maxTasks);
+        }
+        MaxYMod.LOGGER.info("MaxY: player chunk-load throttle for {} raised to {}", level.dimension().location(), maxTasks);
     }
 
     public static void onLevelUnload(ServerLevel level) {
@@ -394,28 +465,41 @@ public final class SectionRuntime {
             return cached;
         }
 
-        try {
-            this.initializeColumnMetadata(chunkKey);
-            ChunkAccess chunk = this.level
-                    .getChunkSource()
-                    .getChunk(pos.x, pos.z, ChunkStatus.STRUCTURE_REFERENCES, true);
-            if (chunk == null) {
-                return null;
-            }
+        this.requestStructureColumn(pos);
+        // The caller keeps the section deferred; it is retried when the request completes.
+        return null;
+    }
 
-            VanillaSectionStructureIndex.ColumnStructureData data =
-                    VanillaSectionStructureIndex.ColumnStructureData.from(chunk);
-            this.structureColumns.put(chunkKey, data);
-            return data;
-        } catch (RuntimeException exception) {
-            // The caller keeps the section deferred and retries after the column becomes
-            // available; do not synthesize empty structure data.
-            MaxYMod.LOGGER.debug(
-                    "Failed to prepare structure column data for {}",
-                    pos,
-                    exception);
-            return null;
+    /**
+     * Brings a neighbour column to STRUCTURE_REFERENCES without blocking the server thread.
+     * A blocking getChunk here waited for the column's whole structure-start neighbourhood (17x17
+     * columns) behind the worldgen backlog and froze the server for tens of seconds. Like vanilla's
+     * async chunk consumers, a ticket holds the column while its future completes (getChunkFuture's
+     * own UNKNOWN ticket expires after one tick).
+     */
+    private void requestStructureColumn(ChunkPos pos) {
+        long chunkKey = pos.toLong();
+        if (!this.level.getServer().isSameThread() || !this.structureColumnRequests.add(chunkKey)) {
+            return;
         }
+        int ticketLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
+        net.minecraft.server.level.DistanceManager distanceManager =
+                ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
+        distanceManager.addTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
+        this.level.getChunkSource()
+                .getChunkFuture(pos.x, pos.z, ChunkStatus.STRUCTURE_REFERENCES, true)
+                .whenCompleteAsync((result, error) -> {
+                    distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
+                    this.structureColumnRequests.remove(chunkKey);
+                    ChunkAccess chunk = error == null && result != null && result.isSuccess() ? result.orElse(null) : null;
+                    if (chunk == null) {
+                        // Retried by the deferred section's next attempt.
+                        MaxYMod.LOGGER.debug("Structure column {} unavailable", pos, error);
+                        return;
+                    }
+                    this.structureColumns.put(chunkKey, VanillaSectionStructureIndex.ColumnStructureData.from(chunk));
+                    this.generationDriver.notifyColumnAvailable(chunkKey);
+                }, this.level.getServer());
     }
 
     @Nullable
@@ -429,22 +513,34 @@ public final class SectionRuntime {
      */
     public ColumnMetadata initializeColumnMetadata(long chunkKey) {
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
-        if (existing != null) {
+        if (existing != null && !this.needsNoiseProfile(existing)) {
             return existing;
         }
 
-        ColumnMetadata loaded = this.columnMetadata.load(chunkKey);
-        if (loaded != null) {
-            return loaded;
+        if (existing == null) {
+            ColumnMetadata loaded = this.columnMetadata.load(chunkKey);
+            if (loaded != null && !this.needsNoiseProfile(loaded)) {
+                return loaded;
+            }
         }
 
+        // Either a fresh column or a record written before the NOISE-stage profile existed. This
+        // is still the column-initialization boundary (section stages never get here), so it is
+        // the one place allowed to (re)create the snapshot.
         ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
         ColumnMetadata generated = ColumnMetadata.generate(this.level, columnPos);
         if (!this.columnMetadata.save(generated)) {
             throw new ColumnMetadataUnavailableException(
                     chunkKey, "failed to persist column metadata during column initialization");
         }
+        // A generation context built from the stale record would keep serving it.
+        this.generationColumns.remove(chunkKey);
         return generated;
+    }
+
+    private boolean needsNoiseProfile(ColumnMetadata metadata) {
+        return metadata.noiseProfile() == null
+                && this.level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator;
     }
 
     private ColumnMetadata initializeColumnMetadataForTest(long chunkKey) {
@@ -456,6 +552,43 @@ public final class SectionRuntime {
         ColumnMetadata generated = ColumnMetadata.generateSurfaceOnly(this.level, columnPos);
         this.columnMetadata.put(generated);
         return generated;
+    }
+
+    /**
+     * Vanilla NOISE chunk step for a managed level: prepares the column metadata like vanilla's
+     * {@code fillFromNoise} prepares a chunk, on {@code Util.backgroundExecutor} with a
+     * region-scoped structure manager, and completes the step when it is stored. Sampling inline
+     * here ran ~43 ms per column on the step's thread and capped column loading at ~18 columns/s.
+     */
+    public static CompletableFuture<Void> prepareColumnMetadataForGeneration(
+            ServerLevel level,
+            ChunkPos columnPos,
+            net.minecraft.world.level.StructureManager regionStructures) {
+        SectionRuntime runtime = RUNTIMES.get(level);
+        if (runtime == null) {
+            throw new ColumnMetadataUnavailableException(
+                    columnPos.toLong(), "no MaxY runtime is registered for the level");
+        }
+        long chunkKey = columnPos.toLong();
+        runtime.columnNoiseStart.putIfAbsent(chunkKey, System.nanoTime());
+        ColumnMetadata existing = runtime.columnMetadata.get(chunkKey);
+        if (existing == null) {
+            existing = runtime.columnMetadata.load(chunkKey);
+        }
+        if (existing != null && !runtime.needsNoiseProfile(existing)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        net.minecraft.world.level.chunk.ChunkGenerator generator = level.getChunkSource().getGenerator();
+        RandomState randomState = level.getChunkSource().randomState();
+        return CompletableFuture.supplyAsync(
+                        Util.wrapThreadWithTaskName("maxy_column_metadata", () ->
+                                ColumnMetadata.generate(level, columnPos, generator, randomState, regionStructures)),
+                        Util.backgroundExecutor())
+                .thenAccept(generated -> {
+                    runtime.columnMetadata.saveAsync(generated);
+                    // generationColumns is server-thread state; drop a stale context there.
+                    runtime.staleGenerationColumns.add(chunkKey);
+                });
     }
 
     public static void ensureColumnMetadataForGeneration(ServerLevel level, ChunkPos columnPos) {
@@ -507,6 +640,112 @@ public final class SectionRuntime {
 
     public VanillaSectionDeferredWriteBus deferredWriteBus() {
         return this.deferredWriteBus;
+    }
+
+    /**
+     * Diagnostics: classifies every deferred generation task (cycle / orphan / waiting / satisfied)
+     * against the FEATURES final-state source. Also prunes deferral records of retired tasks.
+     */
+    /** One-line generation progress, sampled over time to measure how long a view takes to fill. */
+    public String generationProgress() {
+        long generated = 0;
+        for (LongOpenHashSet sections : this.generatedFeatureSectionsByChunk.values()) {
+            generated += sections.size();
+        }
+        int pending;
+        synchronized (this.generatedAccessLock) {
+            pending = this.pendingGeneratedAccess.size();
+        }
+        return "Progress: tick=" + this.tickCount + " columns=" + this.columns.size()
+                + " generatedSections=" + generated + " pendingRequests=" + pending
+                + " admissionPending=" + this.generationDriver.scheduler().pendingAdmissionCount()
+                + " inFlight=" + this.generationDriver.scheduler().inFlightCount();
+    }
+
+    public List<String> generationDiagnostics() {
+        List<SectionGenerationScheduler.TaskSnapshot> tasks = this.generationDriver.scheduler().snapshot();
+        LongOpenHashSet deferredPositions = new LongOpenHashSet();
+        for (SectionGenerationScheduler.TaskSnapshot task : tasks) {
+            if ("DEFERRED".equals(task.state())) {
+                deferredPositions.add(task.pos());
+            }
+        }
+        this.generationDeferrals.keySet().removeIf(pos -> !deferredPositions.contains(pos));
+
+        VanillaSectionFinalStateSource source = VanillaSectionFinalStateSource.loadedColumns(this.level);
+        SectionGenerationScheduler scheduler = this.generationDriver.scheduler();
+        List<String> lines = new ArrayList<>(GenerationDeadlockReport.build(
+                tasks,
+                this.generationDeferrals,
+                this.generatedSections.metrics(),
+                new GenerationDeadlockReport.Availability() {
+                    @Override
+                    public boolean hasFinalSection(long sectionPos) {
+                        return source.hasFinalSection(SectionPos.of(sectionPos));
+                    }
+
+                    @Override
+                    public boolean hasFinalColumn(long chunkKey) {
+                        return source.hasFinalColumn(new ChunkPos(chunkKey));
+                    }
+                }));
+        lines.addAll(1, this.windowCensus(tasks));
+        long requests;
+        synchronized (this.generatedAccessLock) {
+            requests = this.generationAccessRequests + this.generationActiveViewRequests;
+        }
+        lines.add(1, "Columns loaded=" + this.columns.size() + " section holders=" + this.sectionMap.size()
+                + " generation requests issued=" + requests);
+        lines.add(1, "Server-thread finishes queued=" + this.generationFinishes.size()
+                + " in-flight worker stages=" + scheduler.inFlightCount());
+        lines.add(1, "Admission: pending=" + scheduler.pendingAdmissionCount()
+                + " blockedAttempts=" + scheduler.blockedAdmissionCount()
+                + "; window protected=" + this.generatedSections.protectedSlotCount()
+                + " reservedPositions=" + this.generatedSections.reservedPositionCount()
+                + " reservedAbsent=" + this.generatedSections.reservedAbsentCount());
+        return lines;
+    }
+
+    /**
+     * Who holds each window slot: entries by status/protection, and for every reserved position the
+     * state of the scheduler task that will publish it. A reservation whose position has no live
+     * task, or only a completed one, is held by nothing that can still make progress.
+     */
+    private List<String> windowCensus(List<SectionGenerationScheduler.TaskSnapshot> tasks) {
+        LongOpenHashSet reserved = new LongOpenHashSet();
+        Map<String, Integer> entries = this.generatedSections.census(reserved);
+        Long2ObjectOpenHashMap<String> furthestState = new Long2ObjectOpenHashMap<>();
+        for (SectionGenerationScheduler.TaskSnapshot task : tasks) {
+            if (!"COMPLETED".equals(task.state()) || !furthestState.containsKey(task.pos())) {
+                furthestState.put(task.pos(), task.state() + ":" + task.targetStatus());
+            }
+        }
+        Map<String, Integer> reservedBy = new java.util.TreeMap<>();
+        int noTask = 0;
+        List<String> noTaskExamples = new ArrayList<>();
+        for (long pos : reserved) {
+            String state = furthestState.get(pos);
+            if (state == null) {
+                noTask++;
+                if (noTaskExamples.size() < 5) {
+                    noTaskExamples.add(formatPos(pos) + (this.generatedSections.status(SectionPos.of(pos)) == null
+                            ? "[absent]" : "[" + this.generatedSections.status(SectionPos.of(pos)) + "]"));
+                }
+            } else {
+                reservedBy.merge(state, 1, Integer::sum);
+            }
+        }
+        int awaiting;
+        synchronized (this.generatedAccessLock) {
+            awaiting = this.awaitingMaterialization.size();
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("Window entries by status/protection (R reserved, P pinned, D discard pending): " + entries);
+        lines.add("Reserved positions by owning task (state:target): " + reservedBy
+                + "; with no live task=" + noTask + " " + noTaskExamples);
+        lines.add("Pinned awaiting materialization=" + awaiting
+                + "; evictions of still-demanded entries=" + this.generatedSections.evictedDemandedCount());
+        return lines;
     }
 
     public VanillaSectionGeneratedWindow generatedSectionWindow() {
@@ -591,10 +830,23 @@ public final class SectionRuntime {
     }
 
     public int discardGeneratedSections(ChunkPos chunkPos) {
+        long chunkKey = chunkPos.toLong();
+        LongOpenHashSet inColumn = new LongOpenHashSet();
+        synchronized (this.generatedAccessLock) {
+            for (long pos : this.awaitingMaterialization) {
+                if (SectionPosKey.chunkKey(pos) == chunkKey) {
+                    inColumn.add(pos);
+                }
+            }
+        }
+        inColumn.forEach(this::releaseAwaitingMaterialization);
         return this.generatedSections.discardColumn(chunkPos);
     }
 
     private void discardGeneratedSection(long sectionPos) {
+        this.releaseAwaitingMaterialization(sectionPos);
+        this.generatedBlockEntities.remove(sectionPos);
+        this.writeProvenance.remove(sectionPos);
         this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
         this.generatedSections.discard(SectionPos.of(sectionPos));
         this.generatedSectionLifecycle.remove(sectionPos);
@@ -803,7 +1055,7 @@ public final class SectionRuntime {
         int cancelled = this.generationDriver.cancelColumn(chunkKey);
         this.clearGeneratedAccessForColumn(chunkKey);
         this.discardPartialGeneratedSections(chunkPos);
-        this.deferredWriteBus.discardColumn(chunkPos);
+        this.deferredWriteBus.discardColumn(chunkPos, this.level.getMinSection(), this.level.getMaxSection());
         return cancelled;
     }
 
@@ -1000,7 +1252,8 @@ public final class SectionRuntime {
                 } else {
                     this.initializeColumnMetadata(columnKey);
                 }
-                future = this.generationDriver.request(pos, SectionStatus.FEATURES);
+                future = this.generationDriver.request(
+                        pos, SectionStatus.FEATURES, trigger == GenerationTrigger.ACCESS);
             } catch (RuntimeException exception) {
                 MaxYMod.LOGGER.warn(
                         "Failed to request generated section access at {}",
@@ -1028,6 +1281,10 @@ public final class SectionRuntime {
             this.pendingGeneratedAccess.remove(pos);
             if (success) {
                 this.completedGeneratedAccess.addLast(pos);
+                if (!this.awaitingMaterialization.contains(pos)
+                        && this.generatedSections.retain(SectionPos.of(pos))) {
+                    this.awaitingMaterialization.add(pos);
+                }
             }
         }
 
@@ -1060,17 +1317,38 @@ public final class SectionRuntime {
 
             SectionPos sectionPos = SectionPos.of(pos);
             if (!this.generatedSections.containsAtLeast(sectionPos, SectionStatus.FEATURES)) {
+                this.releaseAwaitingMaterialization(pos);
                 continue;
             }
 
             this.applyPendingLateWrites(pos);
             SectionHolder holder = this.sectionMap.getSection(pos);
             if (holder == null || !holder.isDataLevel()) {
+                // Nobody needs it installed now; let the window evict it normally.
+                this.releaseAwaitingMaterialization(pos);
                 continue;
             }
 
+            long materializeStart = System.nanoTime();
             this.materializeSection(pos);
             this.attachAccess(holder);
+            GenerationTimings.record(
+                    GenerationTimings.Path.SECTION, GenerationTimings.Stage.SERVER_MATERIALIZE, materializeStart);
+            GeneratedSectionLifecycle.Stage stage = this.generatedSectionLifecycle.stage(pos);
+            if (stage == null || stage == GeneratedSectionLifecycle.Stage.FULL) {
+                this.releaseAwaitingMaterialization(pos);
+            }
+            // Otherwise markGeneratedSectionFull releases it once light/spawn finish.
+        }
+    }
+
+    private void releaseAwaitingMaterialization(long pos) {
+        boolean pinned;
+        synchronized (this.generatedAccessLock) {
+            pinned = this.awaitingMaterialization.remove(pos);
+        }
+        if (pinned) {
+            this.generatedSections.release(SectionPos.of(pos));
         }
     }
 
@@ -1485,13 +1763,23 @@ public final class SectionRuntime {
 
         int applied = 0;
         RuntimeException failure = null;
+        boolean wasEmpty = target.section().hasOnlyAir();
+        List<BlockPos> changed = new ArrayList<>();
         try {
+            WriteProvenance provenance = this.writeProvenance.get(pos);
             for (VanillaSectionDeferredWriteBus.DeferredWrite write : drained) {
+                if (provenance != null
+                        && !provenance.accept(write.pos(), WriteProvenance.sourceCode(write.source(), pos))) {
+                    applied++;
+                    continue;
+                }
                 target.section().setBlockState(
                         SectionPos.sectionRelative(write.pos().getX()),
                         SectionPos.sectionRelative(write.pos().getY()),
                         SectionPos.sectionRelative(write.pos().getZ()),
                         write.state());
+                changed.add(write.pos());
+                this.applyLateWriteBlockEntity(pos, target, write);
                 applied++;
             }
         } catch (RuntimeException exception) {
@@ -1517,14 +1805,51 @@ public final class SectionRuntime {
             target.data().markDirty();
         }
 
-        if (target.exposed() && target.chunk() != null) {
-            this.onSkySectionLoaded(target.chunk(), pos);
-            this.queueSkyLightFlush(target.chunk());
-            this.lightLifecycle.onSectionLoaded(pos, target.chunk(), target.section());
+        if (target.exposed() && target.chunk() != null && !changed.isEmpty()) {
+            if (wasEmpty != target.section().hasOnlyAir()) {
+                // The section changed between empty and non-empty: full section light setup.
+                this.onSkySectionLoaded(target.chunk(), pos);
+                this.queueSkyLightFlush(target.chunk());
+                this.lightLifecycle.onSectionLoaded(pos, target.chunk(), target.section());
+            } else {
+                // Like a vanilla block change: only the written blocks need a light check. The
+                // full-section path re-checked every non-air block on each routed write.
+                net.minecraft.world.level.lighting.LevelLightEngine lightEngine =
+                        this.level.getChunkSource().getLightEngine();
+                for (BlockPos changedPos : changed) {
+                    lightEngine.checkBlock(changedPos);
+                }
+            }
             this.queueSectionNetwork(target.chunk(), pos, false);
         }
 
         return applied;
+    }
+
+    /**
+     * Installs the block entity a feature configured for a routed write: into the live chunk when
+     * the section is exposed, otherwise next to the section's pending state (the generated-window
+     * record or the stored NBT) so it is installed when the section materializes.
+     */
+    private void applyLateWriteBlockEntity(
+            long pos,
+            LateWriteTarget target,
+            VanillaSectionDeferredWriteBus.DeferredWrite write) {
+        CompoundTag tag = write.blockEntity();
+        if (tag == null || !write.state().hasBlockEntity()) {
+            return;
+        }
+        BlockPos blockPos = write.pos();
+        if (target.exposed() && target.chunk() != null) {
+            BlockEntity blockEntity = this.createBlockEntity(blockPos, write.state(), tag);
+            if (blockEntity != null) {
+                target.chunk().addAndRegisterBlockEntity(blockEntity);
+            }
+        } else if (this.generatedSections.getSection(SectionPos.of(pos), SectionStatus.FEATURES) == target.section()) {
+            this.generatedBlockEntities.computeIfAbsent(pos, ignored -> new HashMap<>()).put(blockPos, tag);
+        } else if (target.data() != null) {
+            target.data().putBlockEntity(blockPos, tag);
+        }
     }
 
     @Nullable
@@ -1601,14 +1926,17 @@ public final class SectionRuntime {
 
         this.distanceManager.purgeExpiredTickets(this.tickCount);
         this.distanceManager.runAllUpdates();
-        this.generationDriver.tick(GENERATION_SCHEDULER_WORK_PER_TICK);
+        this.tickGeneration();
         this.flushCompletedGeneratedAccess();
         this.reextractPendingChunks(startNanos, budgetNanos);
         this.extractPendingChunkEntities(System.nanoTime(), budgetNanos);
 
         Set<Long> changed = this.sectionMap.drainChanged();
         if (!changed.isEmpty()) {
-            for (long pos : changed) {
+            // Nearest first: applyChangedLevel issues the generation requests, and the scheduler
+            // is FIFO, so hash/insertion order made the sections next to the player wait behind
+            // the far edge of the view.
+            for (long pos : this.nearestPlayerFirst(changed)) {
                 this.applyChangedLevel(pos);
             }
             this.scheduleUnloads(changed);
@@ -1629,7 +1957,7 @@ public final class SectionRuntime {
         this.tickCount++;
         this.flushPendingVisibilityChanges();
         this.flushPendingEntityActivations();
-        this.flushSectionNetwork();
+        this.flushSectionNetwork(true);
         this.lastTickNanos = System.nanoTime() - startNanos;
         if (Boolean.getBoolean("maxy.benchmark.instrument")
                 && this.tickCount > 0
@@ -1674,6 +2002,112 @@ public final class SectionRuntime {
         }
     }
 
+    /**
+     * Runs the generation scheduler for at least one fixed batch and keeps going while it reports
+     * a full batch and the per-tick generation budget allows. A single fixed 16-unit batch is a few
+     * section stages per tick (plan, run and completion each cost a unit, and FEATURES pulls a
+     * 3x3x3 CARVERS neighbourhood), which caps throughput regardless of how cheap the stages are.
+     */
+    private void tickGeneration() {
+        for (Long stale = this.staleGenerationColumns.poll(); stale != null; stale = this.staleGenerationColumns.poll()) {
+            VanillaColumnGenerationContext context = this.generationColumns.get(stale.longValue());
+            if (context != null && context.metadata() != null && !this.needsNoiseProfile(context.metadata())) {
+                continue;
+            }
+            this.generationColumns.remove(stale.longValue());
+        }
+        int maxInFlight = Config.SECTION_GENERATION_MAX_IN_FLIGHT.get();
+        this.generationDriver.scheduler().setMaxInFlight(
+                // Dispatch only happens inside tickGeneration, so throughput is about
+                // cap x 20 TPS; the cap must cover a whole tick's worth of worker stages.
+                maxInFlight > 0 ? maxInFlight : 8 * Runtime.getRuntime().availableProcessors());
+        long budgetNanos = Math.max(0, Config.SECTION_GENERATION_BUDGET_MS.get()) * 1_000_000L;
+        long start = System.nanoTime();
+        long deadline = start + budgetNanos;
+        int work;
+        do {
+            this.runGenerationFinishes(deadline);
+            work = this.generationDriver.tick(GENERATION_SCHEDULER_WORK_PER_TICK);
+        } while (work >= GENERATION_SCHEDULER_WORK_PER_TICK
+                && System.nanoTime() - start < budgetNanos);
+        this.runGenerationFinishes(deadline);
+        GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.SERVER_TICK, start);
+    }
+
+    /** Runs queued server-thread finishes; at least one per call so they always progress. */
+    private void runGenerationFinishes(long deadline) {
+        Runnable finish = this.generationFinishes.poll();
+        while (finish != null) {
+            finish.run();
+            if (System.nanoTime() >= deadline) {
+                return;
+            }
+            finish = this.generationFinishes.poll();
+        }
+    }
+
+    public int pendingGenerationFinishCount() {
+        return this.generationFinishes.size();
+    }
+
+    /**
+     * Orders section positions by squared section distance to the nearest player. Without players
+     * (GameTest, dedicated server with nobody online) the original order is kept.
+     */
+    private long[] nearestPlayerFirst(Set<Long> positions) {
+        long[] ordered = new long[positions.size()];
+        int count = 0;
+        for (long pos : positions) {
+            ordered[count++] = pos;
+        }
+
+        List<ServerPlayer> players = this.level.players();
+        if (players.isEmpty() || ordered.length < 2) {
+            return ordered;
+        }
+
+        int playerCount = players.size();
+        int[] playerX = new int[playerCount];
+        int[] playerY = new int[playerCount];
+        int[] playerZ = new int[playerCount];
+        for (int index = 0; index < playerCount; index++) {
+            BlockPos position = players.get(index).blockPosition();
+            playerX[index] = SectionPos.blockToSectionCoord(position.getX());
+            playerY[index] = SectionPos.blockToSectionCoord(position.getY());
+            playerZ[index] = SectionPos.blockToSectionCoord(position.getZ());
+        }
+
+        long[] distances = new long[ordered.length];
+        for (int index = 0; index < ordered.length; index++) {
+            long pos = ordered[index];
+            int x = SectionPos.x(pos);
+            int y = SectionPos.y(pos);
+            int z = SectionPos.z(pos);
+            long best = Long.MAX_VALUE;
+            for (int player = 0; player < playerCount; player++) {
+                long dx = x - playerX[player];
+                long dy = y - playerY[player];
+                long dz = z - playerZ[player];
+                best = Math.min(best, dx * dx + dy * dy + dz * dz);
+            }
+            distances[index] = best;
+        }
+
+        it.unimi.dsi.fastutil.Arrays.quickSort(
+                0,
+                ordered.length,
+                (left, right) -> Long.compare(distances[left], distances[right]),
+                (left, right) -> {
+                    long pos = ordered[left];
+                    ordered[left] = ordered[right];
+                    ordered[right] = pos;
+                    long distance = distances[left];
+                    distances[left] = distances[right];
+                    distances[right] = distance;
+                });
+        return ordered;
+    }
+
     private void applyChangedLevel(long pos) {
         SectionHolder holder = this.sectionMap.getSection(pos);
         if (holder == null) {
@@ -1690,6 +2124,14 @@ public final class SectionRuntime {
             holder.setFuture(SectionStatus.FULL, null);
         } else if (column != null) {
             this.materializeSection(pos);
+            // A section inside the view distance is loaded and sent to the client, so it needs
+            // generated content even when it is outside the simulation distance. Previously only
+            // the ENTITY_TICKING transition (simulation distance) requested generation, leaving the
+            // VD > SD ring as air until something accessed it. requestGeneratedAccess
+            // de-duplicates pending requests and skips sections that already reached FEATURES.
+            if (SectionWorldgenEntry.isManaged(this.level)) {
+                this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW);
+            }
         }
 
         this.updateActiveCaches(pos, holder, column);
@@ -1819,6 +2261,10 @@ public final class SectionRuntime {
     }
 
     private void queueSectionNetwork(LevelChunk chunk, long pos, boolean fullChunk) {
+        this.queueSectionNetwork(chunk, pos, fullChunk, false);
+    }
+
+    private void queueSectionNetwork(LevelChunk chunk, long pos, boolean fullChunk, boolean generated) {
         long chunkKey = chunk.getPos().toLong();
         if (fullChunk) {
             this.pendingNetworkFullChunks.add(chunkKey);
@@ -1828,13 +2274,61 @@ public final class SectionRuntime {
         this.pendingNetworkSections
                 .computeIfAbsent(chunkKey, ignored -> new LongOpenHashSet())
                 .add(pos);
+        if (!generated) {
+            // A non-generation change makes the column due on the next flush.
+            this.pendingNetworkTickets.put(chunkKey, Integer.MAX_VALUE);
+            return;
+        }
+        if (!this.pendingNetworkFirstTick.containsKey(chunkKey)) {
+            this.pendingNetworkFirstTick.put(chunkKey, this.tickCount);
+        }
+        int tickets = this.pendingNetworkTickets.get(chunkKey);
+        if (tickets != Integer.MAX_VALUE) {
+            this.pendingNetworkTickets.put(chunkKey, tickets + 1);
+        }
     }
 
+    private boolean isNetworkDue(long chunkKey, LongSet generatingColumns, int ticketThreshold) {
+        if (!this.pendingNetworkFirstTick.containsKey(chunkKey)) {
+            return true;
+        }
+        return this.pendingNetworkTickets.get(chunkKey) >= ticketThreshold
+                || !generatingColumns.contains(chunkKey)
+                || this.tickCount - this.pendingNetworkFirstTick.get(chunkKey) >= NETWORK_MAX_DELAY_TICKS;
+    }
+
+    /** Columns that still have a generation request in flight. */
+    private LongSet generatingColumns() {
+        LongOpenHashSet columns = new LongOpenHashSet();
+        synchronized (this.generatedAccessLock) {
+            for (long pos : this.pendingGeneratedAccess.keySet()) {
+                columns.add(SectionPosKey.chunkKey(pos));
+            }
+        }
+        return columns;
+    }
+
+    private int networkTicketThreshold() {
+        return Math.max(1, this.level.getServer().getPlayerList().getViewDistance() / 2);
+    }
+
+    private void clearNetworkTiming(long chunkKey) {
+        this.pendingNetworkFirstTick.remove(chunkKey);
+        this.pendingNetworkTickets.remove(chunkKey);
+    }
+
+    /** Sends every pending section update now, without per-column coalescing. */
     public void flushSectionNetwork() {
+        this.flushSectionNetwork(false);
+    }
+
+    private void flushSectionNetwork(boolean coalesce) {
         if (this.pendingNetworkSections.isEmpty() && this.pendingNetworkFullChunks.isEmpty()) {
             return;
         }
 
+        LongSet generatingColumns = coalesce ? this.generatingColumns() : LongSet.of();
+        int ticketThreshold = this.networkTicketThreshold();
         Long2ObjectOpenHashMap<LongOpenHashSet> pendingSections = new Long2ObjectOpenHashMap<>(this.pendingNetworkSections);
         LongOpenHashSet pendingFull = new LongOpenHashSet(this.pendingNetworkFullChunks);
         Long2ObjectOpenHashMap<LongOpenHashSet> retrySections = new Long2ObjectOpenHashMap<>();
@@ -1845,6 +2339,15 @@ public final class SectionRuntime {
         for (Long2ObjectMap.Entry<LongOpenHashSet> entry : pendingSections.long2ObjectEntrySet()) {
             ColumnStore column = this.columns.get(entry.getLongKey());
             if (column == null) {
+                this.clearNetworkTiming(entry.getLongKey());
+                continue;
+            }
+
+            if (coalesce && !this.isNetworkDue(entry.getLongKey(), generatingColumns, ticketThreshold)) {
+                retrySections.put(entry.getLongKey(), new LongOpenHashSet(entry.getValue()));
+                if (pendingFull.contains(entry.getLongKey())) {
+                    retryFull.add(entry.getLongKey());
+                }
                 continue;
             }
 
@@ -1858,6 +2361,7 @@ public final class SectionRuntime {
             }
 
             SectionNetwork.sendChunk(this.level, column.getChunk(), changed);
+            this.clearNetworkTiming(entry.getLongKey());
         }
 
         for (LongIterator iterator = pendingFull.longIterator(); iterator.hasNext();) {
@@ -1987,6 +2491,12 @@ public final class SectionRuntime {
 
     public void onChunkLoad(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
+        com.maxy.section.generation.ChunkStatusTimeline.mark(this.level, chunk.getPos(),
+                com.maxy.section.generation.ChunkStatusTimeline.LOADED);
+        Long noiseStart = this.columnNoiseStart.remove(chunkKey);
+        if (noiseStart != null) {
+            GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.COLUMN_LATENCY, noiseStart);
+        }
         ColumnMetadata metadata = this.columnMetadata.load(chunkKey);
         if (metadata == null && SectionWorldgenEntry.isManaged(this.level)) {
             throw new ColumnMetadataUnavailableException(
@@ -2045,6 +2555,8 @@ public final class SectionRuntime {
 
         SectionEntityBridge.refreshChunk(this.level, chunkKey, this::isActive);
         this.generationDriver.notifyColumnAvailable(chunkKey);
+        com.maxy.section.generation.ChunkStatusTimeline.mark(this.level, chunk.getPos(),
+                com.maxy.section.generation.ChunkStatusTimeline.LOAD_DONE);
     }
 
     public void onChunkUnload(LevelChunk chunk) {
@@ -2053,8 +2565,8 @@ public final class SectionRuntime {
         this.clearGeneratedAccessForColumn(chunkKey);
         this.generationColumnPins.remove(chunkKey);
         this.captureMaterializedSectionsForUnload(chunk);
+        // Queued on the section IO worker; a reload before the write lands reads the pending copy.
         SectionSaveResult saveResult = this.saveSectionsForChunkDetailed(chunk, true);
-        this.store.flush();
         this.chunksNeedingReextraction.remove(chunkKey);
         this.chunksNeedingEntityExtraction.remove(chunkKey);
         this.pendingSkyLightChunks.remove(chunkKey);
@@ -2079,6 +2591,7 @@ public final class SectionRuntime {
 
         this.pendingNetworkSections.remove(chunkKey);
         this.pendingNetworkFullChunks.remove(chunkKey);
+        this.clearNetworkTiming(chunkKey);
         this.releaseColumnLifecycle(chunk);
         this.deactivateColumn(chunkKey);
         this.columns.remove(chunkKey);
@@ -2087,8 +2600,14 @@ public final class SectionRuntime {
         this.generationColumns.remove(chunkKey);
         this.structureColumns.remove(chunkKey);
         this.columnMetadata.remove(chunkKey);
-        this.deferredWriteBus.discardColumn(chunk.getPos());
+        this.deferredWriteBus.discardColumn(chunk.getPos(), this.level.getMinSection(), this.level.getMaxSection());
         this.discardGeneratedSections(chunk.getPos());
+        // By Y, not by walking every generated section of the level.
+        for (int y = this.level.getMinSection() - 1; y <= this.level.getMaxSection(); y++) {
+            long sectionKey = SectionPos.asLong(chunk.getPos().x, y, chunk.getPos().z);
+            this.generatedBlockEntities.remove(sectionKey);
+            this.writeProvenance.remove(sectionKey);
+        }
         this.generatedSectionLifecycle.discardColumn(chunkKey);
         this.discardGeneratedFeatureSections(chunk);
     }
@@ -2277,6 +2796,10 @@ public final class SectionRuntime {
         }
 
         if (stage == GeneratedSectionLifecycle.Stage.FEATURES) {
+            Map<BlockPos, CompoundTag> generatedTags = this.generatedBlockEntities.remove(pos);
+            if (generatedTags != null) {
+                generatedTags.forEach(data::putBlockEntity);
+            }
             data.setStatus(SectionStatus.INITIALIZE_LIGHT);
             data.setAccess(null);
             this.initializeGeneratedSectionLight(pos, chunk, generated, data);
@@ -2336,6 +2859,7 @@ public final class SectionRuntime {
             LevelChunk chunk,
             LevelChunkSection section,
             SectionData data) {
+        this.releaseAwaitingMaterialization(pos);
         SectionAccess access = data.getAccess() instanceof VanillaSectionAccess existing
                 && existing.getSection() == section
                 ? existing
@@ -2354,7 +2878,7 @@ public final class SectionRuntime {
         }
 
         if (this.hasNetworkContent(data, section)) {
-            this.queueSectionNetwork(chunk, pos, false);
+            this.queueSectionNetwork(chunk, pos, false, true);
         }
     }
 
@@ -3115,6 +3639,8 @@ public final class SectionRuntime {
         this.pendingEntityActivations.clear();
         this.pendingNetworkSections.clear();
         this.pendingNetworkFullChunks.clear();
+        this.pendingNetworkFirstTick.clear();
+        this.pendingNetworkTickets.clear();
         this.accessTouchedThisTick.clear();
         this.columns.clear();
         this.columnSections.clear();
@@ -3124,12 +3650,17 @@ public final class SectionRuntime {
         this.columnMetadata.clear();
         this.deferredWriteBus.clear();
         this.generationDriver.cancelAll();
+        this.generationFinishes.clear();
         this.generationColumnPins.clear();
         synchronized (this.generatedAccessLock) {
             this.pendingGeneratedAccess.clear();
             this.completedGeneratedAccess.clear();
+            this.awaitingMaterialization.clear();
         }
         this.generatedSections.clear();
+        this.generationDeferrals.clear();
+        this.generatedBlockEntities.clear();
+        this.writeProvenance.clear();
         this.generatedSectionLifecycle.clear();
         this.clearGeneratedFeatureSections();
         this.pendingRebuildsByChunk.clear();
@@ -3326,18 +3857,21 @@ public final class SectionRuntime {
                     @Nullable NoiseBasedChunkGenerator generator,
                     @Nullable RandomState randomState,
                     @Nullable VanillaSectionFinalStateSource finalStateSource) {
+        long start = System.nanoTime();
         try {
-            return CompletableFuture.completedFuture(this.executeScheduledGenerationStage(
+            return this.executeScheduledGenerationStage(
                     run,
                     generator,
                     randomState,
-                    finalStateSource));
+                    finalStateSource);
         } catch (RuntimeException exception) {
             return CompletableFuture.failedFuture(exception);
+        } finally {
+            GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.SERVER_PREP, start);
         }
     }
 
-    private SectionGenerationExecutor.SectionGenerationResult executeScheduledGenerationStage(
+    private CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> executeScheduledGenerationStage(
             SectionGenerationRun run,
             @Nullable NoiseBasedChunkGenerator generator,
             @Nullable RandomState randomState,
@@ -3352,14 +3886,31 @@ public final class SectionRuntime {
                     "The production section runner supports at most FEATURES, got " + targetStatus);
         }
 
+        // Outside the level's build height there is nothing to generate, whether or not the column
+        // is loaded. The fresh-column path used to generate and publish such sections (for example
+        // the CARVERS neighbour below the bottom section), which admission never reserves.
+        if (!this.isSectionYInRange(sectionPos)) {
+            return CompletableFuture.completedFuture(outOfColumnSectionResult(run));
+        }
+
+        // A CARVERS dependency whose snapshot is already in the window is not regenerated: CARVERS
+        // is deterministic, and every FEATURES request used to rebuild all 26 neighbours from EMPTY.
+        if (targetStatus == SectionStatus.CARVERS
+                && run.fromStatus().isBefore(SectionStatus.CARVERS)
+                && this.generatedSections.getCarversSection(SectionPos.of(sectionPos)) != null) {
+            return CompletableFuture.completedFuture(reusedCarversResult(run));
+        }
+
         VanillaSectionGenerationSession session;
         if (column == null) {
             if (generator != null || finalStateSource != null) {
-                return deferredScheduledGeneration(
+                this.generationDeferrals.put(sectionPos, new GenerationDeadlockReport.Deferral(
+                        List.of(), List.of(SectionPosKey.chunkKey(sectionPos))));
+                return CompletableFuture.completedFuture(deferredScheduledGeneration(
                         run,
                         run.fromStatus(),
                         "column is not loaded for section " + formatPos(sectionPos),
-                        1);
+                        1));
             }
             session = VanillaSectionGenerationSession.createFresh(
                     this.level,
@@ -3368,7 +3919,7 @@ public final class SectionRuntime {
         } else {
             LevelChunk chunk = column.getChunk();
             if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
-                return outOfColumnSectionResult(run);
+                return CompletableFuture.completedFuture(outOfColumnSectionResult(run));
             }
 
             if (generator == null && finalStateSource == null) {
@@ -3385,26 +3936,194 @@ public final class SectionRuntime {
         }
 
         SectionStatus fromStatus = run.fromStatus();
+        // A FEATURES run for a section whose CARVERS snapshot is already in the window (built as
+        // a neighbour's dependency) starts from that snapshot instead of regenerating its own
+        // NOISE..CARVERS; the skipped stages are reported as completed.
+        List<SectionStatus> reusedStatuses = List.of();
+        if (fromStatus.isBefore(SectionStatus.CARVERS)
+                && targetStatus.isAfter(SectionStatus.CARVERS)
+                && this.generatedSections.getCarversSection(SectionPos.of(sectionPos)) != null) {
+            reusedStatuses = reusedCarversResult(run).completedStatuses();
+            fromStatus = SectionStatus.CARVERS;
+        }
         SectionStatus effectiveFrom = fromStatus;
         if (fromStatus.isOrAfter(SectionStatus.NOISE)) {
-            LevelChunkSection seed = this.generatedSections.getSection(
-                    SectionPos.of(sectionPos),
-                    fromStatus);
+            LevelChunkSection seed = fromStatus == SectionStatus.CARVERS
+                    ? this.generatedSections.getCarversSection(SectionPos.of(sectionPos))
+                    : this.generatedSections.getSection(SectionPos.of(sectionPos), fromStatus);
             if (seed == null) {
                 effectiveFrom = SectionStatus.EMPTY;
             } else {
-                session.replaceTargetSection(seed);
+                // Work on a copy: the window's object stays the CARVERS snapshot that
+                // neighbouring FEATURES read, so their result does not depend on whether this
+                // section ran FEATURES first.
+                session.replaceTargetSection(copySection(seed));
                 session.resumeFrom(fromStatus);
             }
         } else if (fromStatus.isAfter(SectionStatus.EMPTY)) {
             session.resumeFrom(fromStatus);
         }
 
-        VanillaSectionGenerationPipeline.VanillaSectionGenerationResult generated =
-                new VanillaSectionGenerationPipeline().generate(session, effectiveFrom, targetStatus);
-        SectionGenerationExecutor.SectionGenerationResult result =
-                mapScheduledDeferral(session, generated.execution());
+        VanillaSectionGenerationPipeline pipeline = new VanillaSectionGenerationPipeline();
+        SectionStatus from = effectiveFrom;
+        boolean useWorkers = generator == null
+                && finalStateSource == null
+                && Config.SECTION_GENERATION_WORKERS.get()
+                && SectionWorldgenEntry.isManaged(this.level)
+                && targetStatus.isAfter(SectionStatus.BIOMES)
+                && from.isBefore(targetStatus);
+        if (!useWorkers) {
+            SectionGenerationExecutor.SectionGenerationResult generated =
+                    pipeline.generate(session, from, targetStatus).execution();
+            return CompletableFuture.completedFuture(this.finishScheduledGenerationStage(
+                    sectionPos, session, from, prependReused(sectionPos, run, reusedStatuses, generated)));
+        }
+
+        // Like vanilla's chunk steps: everything that touches the structure manager or live level
+        // state runs here on the server thread; NOISE/SURFACE/CARVERS and FEATURES placement run
+        // on the background worldgen executor; committing FEATURES' routed writes, applying writes
+        // routed in from neighbours and publication come back to the server thread.
+        SectionGenerationExecutor.SectionGenerationResult head = null;
+        SectionStatus workerFrom = from;
+        if (from.isBefore(SectionStatus.STRUCTURE_REFERENCES)) {
+            head = pipeline.generate(session, from, SectionStatus.STRUCTURE_REFERENCES).execution();
+            if (head.deferred() || !head.completedStatuses().contains(SectionStatus.STRUCTURE_REFERENCES)) {
+                return CompletableFuture.completedFuture(
+                        this.finishScheduledGenerationStage(sectionPos, session, from, head));
+            }
+            workerFrom = SectionStatus.STRUCTURE_REFERENCES;
+        }
+        session.prepareWorkerStages();
+        boolean featuresOnWorker = targetStatus == SectionStatus.FEATURES && session.prepareFeatureWorker();
+
+        SectionStatus workerStart = workerFrom;
+        SectionStatus workerTarget = featuresOnWorker
+                ? SectionStatus.FEATURES
+                : targetStatus.isAfter(SectionStatus.CARVERS) ? SectionStatus.CARVERS : targetStatus;
+        if (!workerStart.isBefore(workerTarget)) {
+            // Nothing left for a worker (e.g. FEATURES from a snapshot whose structures are not
+            // resolved yet): run the rest here, as before.
+            SectionGenerationExecutor.SectionGenerationResult generated = mergeStageResults(
+                    head, pipeline.generate(session, workerStart, targetStatus).execution());
+            session.commitFeatures();
+            return CompletableFuture.completedFuture(this.finishScheduledGenerationStage(
+                    sectionPos, session, from, prependReused(sectionPos, run, reusedStatuses, generated)));
+        }
+        SectionGenerationExecutor.SectionGenerationResult mainHead = head;
+        List<SectionStatus> reused = reusedStatuses;
+        CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> workerPart = CompletableFuture.supplyAsync(
+                Util.wrapThreadWithTaskName("maxy_section_gen", () ->
+                        pipeline.generate(session, workerStart, workerTarget).execution()),
+                Util.backgroundExecutor());
+        CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> whole = workerPart
+                .thenApplyAsync(body -> {
+                    long finishStart = System.nanoTime();
+                    try {
+                    SectionGenerationExecutor.SectionGenerationResult merged = mergeStageResults(mainHead, body);
+                    if (!merged.deferred()
+                            && targetStatus.isAfter(workerTarget)
+                            && merged.completedStatuses().contains(workerTarget)) {
+                        merged = mergeStageResults(
+                                merged, pipeline.generate(session, workerTarget, targetStatus).execution());
+                    }
+                    // Routed writes are published, routed-in writes applied and the section marked
+                    // complete here, in server-thread order with every other section's commit.
+                    session.commitFeatures();
+                    return this.finishScheduledGenerationStage(
+                            sectionPos, session, from, prependReused(sectionPos, run, reused, merged));
+                    } finally {
+                        GenerationTimings.record(
+                                GenerationTimings.Path.SECTION, GenerationTimings.Stage.SERVER_FINISH, finishStart);
+                    }
+                }, this.generationFinishes::add);
+        // The worker slot is free once the worker part is done; the server-thread finish only
+        // waits for the next tick and must not hold an in-flight slot meanwhile.
+        SectionGenerationScheduler scheduler = this.generationDriver.scheduler();
+        workerPart.whenComplete((ignored, error) -> scheduler.releaseInFlightEarly(whole));
+        return whole;
+    }
+
+    /**
+     * Independent copy of a section's blocks. Vanilla {@code PalettedContainer.copy()} must not be
+     * used for a copy that is written to: the copied palette keeps the original container as its
+     * resize handler, so a write that grows the palette resizes the original and stores an index of
+     * the original's palette in the copy (wrong blocks, or an out-of-range exception). Rebuilding
+     * the container gives the copy its own palette and resize handler.
+     */
+    public static LevelChunkSection copySection(LevelChunkSection source) {
+        PalettedContainer<BlockState> states = new PalettedContainer<>(
+                Block.BLOCK_STATE_REGISTRY,
+                Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        // Bulk copy through vanilla's packet encoding: read() builds the palette with the new
+        // container as its resize handler (PalettedContainer.copy() keeps the source's, so a
+        // resize of the copy would write into the source). 4096 getAndSet calls cost ~10x more.
+        PalettedContainer<BlockState> sourceStates = source.getStates();
+        net.minecraft.network.FriendlyByteBuf buffer = new net.minecraft.network.FriendlyByteBuf(
+                io.netty.buffer.Unpooled.buffer(sourceStates.getSerializedSize()));
+        sourceStates.write(buffer);
+        states.read(buffer);
+        // Biomes are never written after NOISE, sharing the container is safe.
+        return new LevelChunkSection(states, source.getBiomes());
+    }
+
+    /** Reports the stages skipped by reusing a CARVERS snapshot as completed. */
+    private static SectionGenerationExecutor.SectionGenerationResult prependReused(
+            long sectionPos,
+            SectionGenerationRun run,
+            List<SectionStatus> reusedStatuses,
+            SectionGenerationExecutor.SectionGenerationResult generated) {
+        if (reusedStatuses.isEmpty()) {
+            return generated;
+        }
+        return mergeStageResults(new SectionGenerationExecutor.SectionGenerationResult(
+                sectionPos, run.fromStatus(), SectionStatus.CARVERS, reusedStatuses,
+                generated.access(), List.of(), null, null, 0), generated);
+    }
+
+    private static SectionGenerationExecutor.SectionGenerationResult mergeStageResults(
+            @Nullable SectionGenerationExecutor.SectionGenerationResult head,
+            SectionGenerationExecutor.SectionGenerationResult tail) {
+        if (head == null) {
+            return tail;
+        }
+        List<SectionStatus> completed = new ArrayList<>(head.completedStatuses());
+        completed.addAll(tail.completedStatuses());
+        return new SectionGenerationExecutor.SectionGenerationResult(
+                tail.centerSection(),
+                head.fromStatus(),
+                tail.targetStatus(),
+                List.copyOf(completed),
+                tail.access(),
+                tail.dependencyPositions(),
+                tail.deferredStatus(),
+                tail.deferralReason(),
+                tail.deferredDependencyCount());
+    }
+
+    /** Server thread: maps deferrals, records block entities and publishes into the window. */
+    private SectionGenerationExecutor.SectionGenerationResult finishScheduledGenerationStage(
+            long sectionPos,
+            VanillaSectionGenerationSession session,
+            SectionStatus effectiveFrom,
+            SectionGenerationExecutor.SectionGenerationResult execution) {
+        SectionGenerationExecutor.SectionGenerationResult result = mapScheduledDeferral(session, execution);
+        if (result.deferred()) {
+            this.generationDeferrals.put(sectionPos, new GenerationDeadlockReport.Deferral(
+                    session.deferralMissingSections(), session.deferralMissingColumns()));
+        } else {
+            this.generationDeferrals.remove(sectionPos);
+        }
         SectionStatus achieved = lastCompletedStatus(result, effectiveFrom);
+        if (result.completedStatuses().contains(SectionStatus.FEATURES)) {
+            // Only a run that executed FEATURES owns the block entities; a run resumed at
+            // FEATURES has an empty facade and must not wipe what was recorded earlier.
+            this.recordGeneratedBlockEntities(sectionPos, session);
+            WriteProvenance provenance = session.featureProvenance();
+            if (provenance != null) {
+                this.writeProvenance.put(sectionPos, provenance);
+            }
+        }
         if (achieved.isOrAfter(SectionStatus.CARVERS) && achieved.isBefore(SectionStatus.FULL)) {
             if (!this.generatedSections.publish(
                     SectionPos.of(sectionPos),
@@ -3419,6 +4138,38 @@ public final class SectionRuntime {
         }
 
         return result;
+    }
+
+    private void recordGeneratedBlockEntities(long sectionPos, VanillaSectionGenerationSession session) {
+        Map<BlockPos, CompoundTag> tags = new HashMap<>();
+        for (BlockEntity blockEntity : session.targetChunk().generatedBlockEntities()) {
+            tags.put(blockEntity.getBlockPos().immutable(),
+                    blockEntity.saveWithFullMetadata(this.level.registryAccess()));
+        }
+        if (tags.isEmpty()) {
+            this.generatedBlockEntities.remove(sectionPos);
+        } else {
+            this.generatedBlockEntities.put(sectionPos, tags);
+        }
+    }
+
+    private static SectionGenerationExecutor.SectionGenerationResult reusedCarversResult(SectionGenerationRun run) {
+        List<SectionStatus> completed = new ArrayList<>();
+        for (SectionStatus status : VanillaSectionGenerationPipeline.stageOrder()) {
+            if (status.isAfter(run.fromStatus()) && !status.isAfter(SectionStatus.CARVERS)) {
+                completed.add(status);
+            }
+        }
+        return new SectionGenerationExecutor.SectionGenerationResult(
+                run.sectionPos(),
+                run.fromStatus(),
+                run.targetStatus(),
+                List.copyOf(completed),
+                run.access(),
+                List.of(),
+                null,
+                null,
+                0);
     }
 
     private static SectionGenerationExecutor.SectionGenerationResult outOfColumnSectionResult(
@@ -3528,6 +4279,29 @@ public final class SectionRuntime {
         @Override
         public void discardSection(long sectionPos) {
             SectionRuntime.this.discardCancelledGeneratedSection(sectionPos);
+        }
+
+        @Override
+        public boolean occupiesWindowSlot(long sectionPos, SectionStatus status) {
+            // executeScheduledGenerationStage publishes CARVERS..FEATURES for in-range sections.
+            return status.isOrAfter(SectionStatus.CARVERS)
+                    && status.isBefore(SectionStatus.FULL)
+                    && SectionRuntime.this.isSectionYInRange(sectionPos);
+        }
+
+        @Override
+        public boolean tryReserveSections(long[] positions) {
+            return SectionRuntime.this.generatedSections.tryReserve(positions);
+        }
+
+        @Override
+        public void releaseReservedSections(long[] positions) {
+            SectionRuntime.this.generatedSections.unreserve(positions);
+        }
+
+        @Override
+        public void demandSections(long[] positions, int delta) {
+            SectionRuntime.this.generatedSections.addDemand(positions, delta);
         }
     }
 

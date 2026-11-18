@@ -18,6 +18,7 @@ import com.maxy.section.SectionAccess;
 import com.maxy.section.SectionPosKey;
 import com.maxy.section.SectionStatus;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /**
@@ -61,9 +62,32 @@ public final class SectionGenerationScheduler {
     private final Long2ObjectOpenHashMap<CompletableFuture<SectionAccess>> dependencyFutures =
             new Long2ObjectOpenHashMap<>();
     private final ArrayDeque<Task> planningQueue = new ArrayDeque<>();
-    private final ArrayDeque<Task> readyQueue = new ArrayDeque<>();
-    private final ArrayDeque<Completion> completionQueue = new ArrayDeque<>();
+    // Highest target status first, then oldest task (ids grow with admission order). A task that
+    // just became ready is usually the last step of an admitted request; running it first finishes
+    // requests depth-first, releasing their pins and window reservations instead of queueing
+    // behind the outer ring's early stages.
+    private final java.util.PriorityQueue<Task> readyQueue = new java.util.PriorityQueue<>(
+            java.util.Comparator.<Task, Boolean>comparing(task -> !task.urgent)
+                    .thenComparingInt(task -> -task.targetStatus.getIndex())
+                    .thenComparingLong(task -> task.id));
+    private final java.util.concurrent.ConcurrentLinkedQueue<Completion> completionQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final Set<Task> deferredTasks = new LinkedHashSet<>();
+    // Requests waiting for window slots. Strict FIFO: a request that does not fit blocks later
+    // ones so large requests cannot starve; callers submit nearest-first.
+    private static final int MAX_ADMISSION_CLOSURE = 1 << 16;
+    private final ArrayDeque<PendingRequest> admissionQueue = new ArrayDeque<>();
+    private long blockedAdmissions;
+    // Stages whose future has not completed yet (async runners). Ready work waits while the cap is
+    // reached; planning and completions still run.
+    // Lock-free: worker threads touch these. A worker must never block on this scheduler's
+    // monitor: the server thread holds it for a whole tick and may block in vanilla getChunk, and
+    // a ForkJoinPool does not compensate monitor-blocked workers, so the chunk task it waits for
+    // would never run (observed deadlock with 30 blocked Worker-Main threads).
+    private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.Set<CompletableFuture<?>> earlyReleased =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private int maxInFlight = Integer.MAX_VALUE;
 
     private long nextTaskId = Long.MIN_VALUE;
     private long ticks;
@@ -130,6 +154,17 @@ public final class SectionGenerationScheduler {
     public synchronized CompletableFuture<RequestResult> request(
             long sectionPos,
             SectionStatus targetStatus) {
+        return this.request(sectionPos, targetStatus, false);
+    }
+
+    /**
+     * {@code urgent} requests (explicit access, rebuild) are admitted before queued view requests;
+     * otherwise they would wait behind the whole view distance's backlog.
+     */
+    public synchronized CompletableFuture<RequestResult> request(
+            long sectionPos,
+            SectionStatus targetStatus,
+            boolean urgent) {
         Objects.requireNonNull(targetStatus, "targetStatus");
         if (targetStatus == SectionStatus.EMPTY) {
             return CompletableFuture.completedFuture(new RequestResult(
@@ -142,9 +177,65 @@ public final class SectionGenerationScheduler {
                     0));
         }
 
+        CompletableFuture<RequestResult> future = new CompletableFuture<>();
+        long[] slots;
+        try {
+            slots = this.windowSlots(sectionPos, targetStatus);
+        } catch (DependencyLimitExceededException exception) {
+            this.failedTasks++;
+            future.completeExceptionally(exception);
+            return future;
+        }
+        if (slots.length == 0) {
+            this.admit(sectionPos, targetStatus, future, urgent);
+            return future;
+        }
+
+        PendingRequest pending = new PendingRequest(sectionPos, targetStatus, slots, future, urgent);
+        this.pins.demandSections(slots, 1);
+        if (urgent) {
+            this.admissionQueue.addFirst(pending);
+        } else {
+            this.admissionQueue.add(pending);
+        }
+        this.admitPending();
+        return future;
+    }
+
+    /**
+     * Admits queued requests while their window slots can be reserved. A request creates no task
+     * before admission, so every task that can publish already owns its slot and a publication is
+     * never rejected for capacity. The reservation is released when the request's future
+     * completes in any way (success, failure, or cancellation by the caller).
+     */
+    private void admitPending() {
+        while (!this.admissionQueue.isEmpty()) {
+            PendingRequest pending = this.admissionQueue.peek();
+            if (pending.future.isDone()) {
+                this.admissionQueue.poll();
+                this.pins.demandSections(pending.slots, -1);
+                continue;
+            }
+            if (!this.pins.tryReserveSections(pending.slots)) {
+                this.blockedAdmissions++;
+                return;
+            }
+            this.admissionQueue.poll();
+            this.pins.demandSections(pending.slots, -1);
+            pending.future.whenComplete((result, error) ->
+                    this.pins.releaseReservedSections(pending.slots));
+            this.admit(pending.pos, pending.targetStatus, pending.future, pending.urgent);
+        }
+    }
+
+    private void admit(
+            long sectionPos, SectionStatus targetStatus, CompletableFuture<RequestResult> future, boolean urgent) {
         Task task = this.ensureTask(sectionPos, targetStatus);
+        if (urgent && task != null) {
+            this.markUrgent(task);
+        }
         if (task == null) {
-            return CompletableFuture.completedFuture(new RequestResult(
+            future.complete(new RequestResult(
                     sectionPos,
                     targetStatus,
                     targetStatus,
@@ -152,16 +243,98 @@ public final class SectionGenerationScheduler {
                     false,
                     null,
                     0));
+            return;
         }
 
-        Waiter waiter = new Waiter(targetStatus, new CompletableFuture<>());
+        Waiter waiter = new Waiter(targetStatus, future);
         task.waiters.add(waiter);
         this.completeWaiters(task);
         this.queueIfReady(task);
         if (task.waiters.isEmpty() && task.completed && task.dependents.isEmpty()) {
             this.retireCompletedTask(task);
         }
-        return waiter.future();
+    }
+
+    /**
+     * Positions in the request's full dependency closure that publish into the bounded window.
+     * Walks the pyramid's accumulated dependencies, keeping the highest status per position.
+     */
+    private long[] windowSlots(long sectionPos, SectionStatus targetStatus) {
+        Long2ObjectOpenHashMap<SectionStatus> required = new Long2ObjectOpenHashMap<>();
+        ArrayDeque<Long> work = new ArrayDeque<>();
+        required.put(sectionPos, targetStatus);
+        work.add(sectionPos);
+        while (!work.isEmpty()) {
+            long pos = work.poll();
+            SectionStatus status = required.get(pos);
+            LinkedHashMap<Long, SectionStatus> dependencies = new LinkedHashMap<>();
+            for (SectionStep step : this.planner.plan(pos, status).steps()) {
+                for (SectionDependency dependency : step.accumulatedDependencies()) {
+                    addWindow(dependencies, pos, dependency);
+                }
+            }
+            for (Map.Entry<Long, SectionStatus> entry : dependencies.entrySet()) {
+                SectionStatus existing = required.get(entry.getKey().longValue());
+                if (existing == null || entry.getValue().isAfter(existing)) {
+                    required.put(entry.getKey().longValue(), entry.getValue());
+                    work.add(entry.getKey());
+                }
+            }
+            // Guards a pyramid with same-status lateral dependencies, which would never close.
+            if (required.size() > MAX_ADMISSION_CLOSURE) {
+                throw new DependencyLimitExceededException(sectionPos, required.size(),
+                        MAX_ADMISSION_CLOSURE);
+            }
+        }
+
+        long[] slots = new long[required.size()];
+        int count = 0;
+        for (Long2ObjectMap.Entry<SectionStatus> entry : required.long2ObjectEntrySet()) {
+            if (this.pins.occupiesWindowSlot(entry.getLongKey(), entry.getValue())) {
+                slots[count++] = entry.getLongKey();
+            }
+        }
+        return java.util.Arrays.copyOf(slots, count);
+    }
+
+    private void cancelPendingAdmissions(java.util.function.LongPredicate matches) {
+        java.util.Iterator<PendingRequest> iterator = this.admissionQueue.iterator();
+        while (iterator.hasNext()) {
+            PendingRequest pending = iterator.next();
+            if (matches.test(pending.pos)) {
+                iterator.remove();
+                this.pins.demandSections(pending.slots, -1);
+                pending.future.cancel(false);
+            }
+        }
+    }
+
+    /** Caps stages running asynchronously at once; {@code <= 0} removes the cap. */
+    public synchronized void setMaxInFlight(int maxInFlight) {
+        this.maxInFlight = maxInFlight <= 0 ? Integer.MAX_VALUE : maxInFlight;
+    }
+
+    /**
+     * Called by an async stage runner when its worker part is done but a server-thread part is
+     * still queued: frees the in-flight slot early so a slot is not held for a whole tick.
+     */
+    public void releaseInFlightEarly(CompletableFuture<?> runFuture) {
+        // Already completed (e.g. cancelled): its completion handler released the slot.
+        if (!runFuture.isDone() && this.earlyReleased.add(runFuture)) {
+            this.inFlight.decrementAndGet();
+        }
+    }
+
+    public int inFlightCount() {
+        return this.inFlight.get();
+    }
+
+    public synchronized int pendingAdmissionCount() {
+        return this.admissionQueue.size();
+    }
+
+    public synchronized long blockedAdmissionCount() {
+        return this.blockedAdmissions;
     }
 
     /**
@@ -171,6 +344,7 @@ public final class SectionGenerationScheduler {
      * @return the number of tasks removed
      */
     public synchronized int cancel(long sectionPos) {
+        this.cancelPendingAdmissions(pos -> pos == sectionPos);
         List<Task> tasks = this.tasksAt(sectionPos);
         if (tasks.isEmpty()) {
             return 0;
@@ -190,6 +364,7 @@ public final class SectionGenerationScheduler {
      * the column. This is the column-unload hook.
      */
     public synchronized int cancelColumn(long chunkKey) {
+        this.cancelPendingAdmissions(pos -> SectionPosKey.chunkKey(pos) == chunkKey);
         List<Task> tasksInColumn = new ArrayList<>();
         for (Task task : List.copyOf(this.tasksById.values())) {
             if (SectionPosKey.chunkKey(task.pos) == chunkKey) {
@@ -210,6 +385,7 @@ public final class SectionGenerationScheduler {
      * Cancels every scheduled task, releases every pin, and clears the dependency index.
      */
     public synchronized void cancelAll() {
+        this.cancelPendingAdmissions(pos -> true);
         for (Task task : List.copyOf(this.tasksById.values())) {
             if (!task.retired) {
                 this.cancelWaiters(task, null);
@@ -240,6 +416,7 @@ public final class SectionGenerationScheduler {
         this.ticks++;
         this.tickCalls++;
         this.promoteDueDeferredTasks();
+        this.admitPending();
         int work = 0;
         while (work < maxWork) {
             if (!this.planningQueue.isEmpty()) {
@@ -263,7 +440,7 @@ public final class SectionGenerationScheduler {
                 continue;
             }
 
-            if (!this.readyQueue.isEmpty()) {
+            if (!this.readyQueue.isEmpty() && this.inFlight.get() < this.maxInFlight) {
                 Task task = this.readyQueue.poll();
                 task.readyQueued = false;
                 if (!task.retired && !task.running && this.isReady(task)) {
@@ -387,6 +564,80 @@ public final class SectionGenerationScheduler {
                 .limit(5)
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .collect(java.util.stream.Collectors.joining(";"));
+    }
+
+    /**
+     * Diagnostics-only copy of every live task. Pending dependencies are the planned dependency
+     * tasks (and the predecessor) that have not completed yet.
+     */
+    public synchronized List<TaskSnapshot> snapshot() {
+        List<TaskSnapshot> snapshots = new ArrayList<>(this.tasksById.size());
+        for (Task task : this.tasksById.values()) {
+            if (task.retired) {
+                continue;
+            }
+            List<Long> pending = new ArrayList<>();
+            if (task.predecessor != null && !task.predecessor.completed && !task.predecessor.retired) {
+                pending.add(task.predecessor.id);
+            }
+            for (Task dependency : task.dependencyTasks.values()) {
+                if (!dependency.completed && !dependency.retired) {
+                    pending.add(dependency.id);
+                }
+            }
+            List<Long> dependents = new ArrayList<>(task.dependents.size());
+            for (Task dependent : task.dependents) {
+                dependents.add(dependent.id);
+            }
+            snapshots.add(new TaskSnapshot(
+                    task.id,
+                    task.pos,
+                    task.targetStatus,
+                    task.currentStatus,
+                    stateOf(task),
+                    task.deferredStatus,
+                    task.deferralReason,
+                    task.sectionPinned,
+                    task.waiters.size(),
+                    List.copyOf(pending),
+                    List.copyOf(dependents),
+                    task.deferred ? Math.max(0L, task.retryAtTick - this.ticks) : 0L));
+        }
+        return snapshots;
+    }
+
+    private static String stateOf(Task task) {
+        if (task.completed) {
+            return "COMPLETED";
+        }
+        if (task.running) {
+            return "RUNNING";
+        }
+        if (task.deferred) {
+            return "DEFERRED";
+        }
+        if (task.readyQueued) {
+            return "READY";
+        }
+        if (task.planningQueued || !task.planned) {
+            return "PLANNING";
+        }
+        return "WAITING_DEPS";
+    }
+
+    public record TaskSnapshot(
+            long id,
+            long pos,
+            SectionStatus targetStatus,
+            SectionStatus currentStatus,
+            String state,
+            @Nullable SectionStatus deferredStatus,
+            @Nullable String deferralReason,
+            boolean sectionPinned,
+            int waiters,
+            List<Long> pendingDependencyIds,
+            List<Long> dependentIds,
+            long ticksUntilRetry) {
     }
 
     public synchronized int runningTaskCount() {
@@ -544,7 +795,11 @@ public final class SectionGenerationScheduler {
             return;
         }
         task.planningQueued = true;
-        this.planningQueue.add(task);
+        if (task.urgent) {
+            this.planningQueue.addFirst(task);
+        } else {
+            this.planningQueue.add(task);
+        }
     }
 
     private void planTask(Task task) {
@@ -578,6 +833,9 @@ public final class SectionGenerationScheduler {
 
             task.dependencies.put(dependencyPos, requiredStatus);
             task.dependencyTasks.put(dependencyPos, dependencyTask);
+            if (task.urgent) {
+                this.markUrgent(dependencyTask);
+            }
             dependencyTask.dependents.add(task);
             this.registerDependency(task, dependencyPos, requiredStatus, dependencyTask);
         }
@@ -755,12 +1013,17 @@ public final class SectionGenerationScheduler {
         }
 
         task.runFuture = future;
+        boolean counted = !future.isDone();
+        if (counted) {
+            this.inFlight.incrementAndGet();
+        }
+        // May run on any thread: no monitor here (see inFlight). The tick re-checks retirement.
         future.whenComplete((result, error) -> {
-            synchronized (SectionGenerationScheduler.this) {
-                if (!task.retired) {
-                    SectionGenerationScheduler.this.completionQueue.add(
-                            new Completion(task, result, error));
-                }
+            if (counted && !this.earlyReleased.remove(future)) {
+                this.inFlight.decrementAndGet();
+            }
+            if (!task.retired) {
+                this.completionQueue.add(new Completion(task, result, error));
             }
         });
     }
@@ -1131,6 +1394,39 @@ public final class SectionGenerationScheduler {
             int missingDependencyCount) {
     }
 
+    private record PendingRequest(
+            long pos,
+            SectionStatus targetStatus,
+            long[] slots,
+            CompletableFuture<RequestResult> future,
+            boolean urgent) {
+    }
+
+    /** Moves a task and everything it waits on ahead of non-urgent work. */
+    private void markUrgent(Task task) {
+        ArrayDeque<Task> work = new ArrayDeque<>();
+        work.add(task);
+        while (!work.isEmpty()) {
+            Task next = work.poll();
+            if (next.urgent || next.retired) {
+                continue;
+            }
+            next.urgent = true;
+            if (next.readyQueued) {
+                this.readyQueue.remove(next);
+                this.readyQueue.add(next);
+            }
+            if (next.planningQueued) {
+                this.planningQueue.remove(next);
+                this.planningQueue.addFirst(next);
+            }
+            if (next.predecessor != null) {
+                work.add(next.predecessor);
+            }
+            work.addAll(next.dependencyTasks.values());
+        }
+    }
+
     private record Waiter(
             SectionStatus requiredStatus,
             CompletableFuture<RequestResult> future) {
@@ -1168,7 +1464,7 @@ public final class SectionGenerationScheduler {
         private boolean running;
         private boolean completed;
         private boolean cancelled;
-        private boolean retired;
+        private volatile boolean retired;
         private boolean deferred;
         @Nullable
         private SectionStatus deferredStatus;
@@ -1178,6 +1474,7 @@ public final class SectionGenerationScheduler {
         private long retryAtTick;
         private boolean columnPinned;
         private boolean sectionPinned;
+        private boolean urgent;
 
         private Task(
                 long id,

@@ -446,6 +446,7 @@ public final class SectionLoadOnAccessGameTests {
             helper.assertTrue(
                     runtime.saveSectionsForChunk(chunk) > 0,
                     "Expected saveSectionsForChunk to persist the unloaded section");
+            runtime.getStore().flush();
             helper.assertTrue(Files.isRegularFile(file), "Expected the unloaded section file at " + file);
 
             runtime.getStore().remove(sectionPos);

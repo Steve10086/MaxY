@@ -66,6 +66,9 @@ public final class ServerTickProfiler {
      * ticks and survives a server thread that is stuck inside a tick once it finally returns.
      */
     public static void recordFullTickInterval(long nanos, long busyNanos) {
+        if (nanos > 0L) {
+            com.maxy.section.generation.ChunkStatusTimeline.recordTick(nanos, busyNanos);
+        }
         if (!PERIODIC || nanos <= 0L) {
             return;
         }
