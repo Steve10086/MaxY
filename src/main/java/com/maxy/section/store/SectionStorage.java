@@ -1,11 +1,7 @@
 package com.maxy.section.store;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -16,9 +12,6 @@ import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-
 import com.maxy.section.SectionPosKey;
 import com.mojang.logging.LogUtils;
 
@@ -28,16 +21,20 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtAccounter;
-import net.minecraft.nbt.NbtIo;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.thread.ProcessorMailbox;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 
-public final class SectionStorage {
+/**
+ * Section persistence in vanilla region files, one folder per section Y
+ * ({@code maxy_sections/<dimension>/<sectionY>/r.<x>.<z>.mca}, 32x32 sections per file), see
+ * {@link MaxYRegionFiles}. Files only exist for Y levels that hold data, so the per-section cost
+ * does not depend on the world height.
+ */
+public final class SectionStorage implements AutoCloseable {
     public static final String DIRECTORY_NAME = "maxy_sections";
-    private static final String FILE_EXTENSION = ".nbt";
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private final Path root;
@@ -45,18 +42,16 @@ public final class SectionStorage {
     private final ResourceKey<Level> dimension;
     private final Registry<Biome> biomes;
     private final HolderLookup.Provider registries;
-    private final Long2ObjectOpenHashMap<Path> chunkDirectories = new Long2ObjectOpenHashMap<>();
-    private final Long2ObjectOpenHashMap<LongOpenHashSet> knownSectionYs = new Long2ObjectOpenHashMap<>();
+    private final MaxYRegionFiles regionFiles;
     /**
      * Writes not yet on disk, newest per section; a null tag is a pending delete. Like vanilla's
      * IOWorker: the caller serializes, a serial mailbox on {@code Util.ioPool()} writes, loads read
-     * the pending entry first. Saving one file per section on the server thread (temp file, write,
-     * atomic move) stalled column unloads and world saves for tens of seconds.
+     * the pending entry first.
      */
     private final Map<Long, PendingWrite> pending = new ConcurrentHashMap<>();
     private final ProcessorMailbox<Runnable> io;
 
-    private record PendingWrite(Path file, @Nullable CompoundTag tag) {
+    private record PendingWrite(@Nullable CompoundTag tag) {
     }
 
     public SectionStorage(
@@ -68,7 +63,10 @@ public final class SectionStorage {
         this.dimension = Objects.requireNonNull(dimension, "dimension");
         this.biomes = Objects.requireNonNull(biomes, "biomes");
         this.registries = registries;
-        this.dimensionRoot = this.resolveDimensionRoot();
+        this.dimensionRoot = dimensionRoot(this.root, dimension);
+        this.regionFiles = new MaxYRegionFiles(
+                new RegionStorageInfo(String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
+                this.dimensionRoot);
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-section-io-" + dimension.location());
     }
 
@@ -104,39 +102,24 @@ public final class SectionStorage {
         return this.biomes;
     }
 
-    public Path fileFor(long sectionPos) {
-        return this.chunkDirectory(sectionPos)
-                .resolve(Integer.toString(SectionPosKey.y(sectionPos)) + FILE_EXTENSION);
-    }
-
     public Optional<SectionData> load(long sectionPos) {
         PendingWrite write = this.pending.get(sectionPos);
-        if (write != null) {
-            if (write.tag() == null) {
-                return Optional.empty();
-            }
-            try {
-                return Optional.of(SectionSerializer.load(sectionPos, write.tag(), this.biomes, this.registries));
-            } catch (Exception exception) {
-                LOGGER.error("Failed to load pending MaxY section {}", formatPos(sectionPos), exception);
-                return Optional.empty();
-            }
-        }
-        if (!this.sectionYs(sectionPos).contains(SectionPosKey.y(sectionPos))) {
-            return Optional.empty();
-        }
-
-        Path file = this.fileFor(sectionPos);
-        if (!Files.isRegularFile(file)) {
-            return Optional.empty();
-        }
-
+        CompoundTag tag;
         try {
-            CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
-            SectionData data = SectionSerializer.load(sectionPos, tag, this.biomes, this.registries);
-            return Optional.of(data);
+            tag = write != null
+                    ? write.tag()
+                    : this.regionFiles.read(layer(sectionPos), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
+        } catch (IOException exception) {
+            LOGGER.error("Failed to read MaxY section {}", formatPos(sectionPos), exception);
+            return Optional.empty();
+        }
+        if (tag == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(SectionSerializer.load(sectionPos, tag, this.biomes, this.registries));
         } catch (Exception exception) {
-            LOGGER.error("Failed to load MaxY section {} from {}", formatPos(sectionPos), file, exception);
+            LOGGER.error("Failed to load MaxY section {}", formatPos(sectionPos), exception);
             return Optional.empty();
         }
     }
@@ -159,16 +142,12 @@ public final class SectionStorage {
             LOGGER.error("Failed to serialize MaxY section {}", formatPos(sectionPos), exception);
             return false;
         }
-        // Listing first (if this column was never listed) keeps the cached Y set consistent
-        // with the files the writer is about to create.
-        this.sectionYs(sectionPos).add(SectionPosKey.y(sectionPos));
-        this.enqueue(sectionPos, new PendingWrite(this.fileFor(sectionPos), tag));
+        this.enqueue(sectionPos, new PendingWrite(tag));
         return true;
     }
 
     public boolean delete(long sectionPos) {
-        this.sectionYs(sectionPos).remove(SectionPosKey.y(sectionPos));
-        this.enqueue(sectionPos, new PendingWrite(this.fileFor(sectionPos), null));
+        this.enqueue(sectionPos, new PendingWrite(null));
         return true;
     }
 
@@ -182,14 +161,45 @@ public final class SectionStorage {
             for (Long sectionPos : java.util.List.copyOf(this.pending.keySet())) {
                 this.writePending(sectionPos);
             }
+            try {
+                this.regionFiles.flush();
+            } catch (IOException exception) {
+                LOGGER.error("Failed to flush MaxY section region files", exception);
+            }
             barrier.complete(null);
         });
         barrier.join();
         return this.pending.isEmpty();
     }
 
+    /** Flushes, then closes the region files (level unload). */
+    @Override
+    public void close() {
+        this.flush();
+        try {
+            this.regionFiles.close();
+        } catch (IOException exception) {
+            LOGGER.error("Failed to close MaxY section region files", exception);
+        }
+    }
+
+    /** Tests: stores a raw (for example malformed) section tag. */
+    public void putRawForTest(long sectionPos, CompoundTag tag) {
+        this.enqueue(sectionPos, new PendingWrite(tag));
+    }
+
     public int pendingWriteCount() {
         return this.pending.size();
+    }
+
+    /** Whether the section is written to its region file (pending writes excluded). */
+    public boolean isOnDisk(long sectionPos) {
+        try {
+            return this.regionFiles.contains(
+                    layer(sectionPos), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
+        } catch (IOException exception) {
+            return false;
+        }
     }
 
     private void enqueue(long sectionPos, PendingWrite write) {
@@ -203,83 +213,23 @@ public final class SectionStorage {
         if (write == null) {
             return;
         }
-        Path file = write.file();
-        if (write.tag() == null) {
-            try {
-                Files.deleteIfExists(file);
-                this.pending.remove(sectionPos, write);
-            } catch (IOException exception) {
-                LOGGER.error("Failed to delete MaxY section {} at {}", formatPos(sectionPos), file, exception);
-            }
-            return;
-        }
-        Path temp = null;
         try {
-            Path parent = file.getParent();
-            Files.createDirectories(parent);
-            temp = Files.createTempFile(parent, file.getFileName().toString(), ".tmp");
-            NbtIo.writeCompressed(write.tag(), temp);
-            moveIntoPlace(temp, file);
+            this.regionFiles.write(
+                    layer(sectionPos), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos), write.tag());
             this.pending.remove(sectionPos, write);
         } catch (Exception exception) {
-            LOGGER.error("Failed to save MaxY section {} to {}", formatPos(sectionPos), file, exception);
-            deleteQuietly(temp);
+            LOGGER.error("Failed to write MaxY section {}", formatPos(sectionPos), exception);
         }
     }
 
-    private Path chunkDirectory(long sectionPos) {
-        long chunkKey = SectionPosKey.chunkKey(sectionPos);
-        Path directory = this.chunkDirectories.get(chunkKey);
-        if (directory != null) {
-            return directory;
-        }
-
-        directory = this.dimensionRoot
-                .resolve(Integer.toString(SectionPosKey.x(sectionPos)))
-                .resolve(Integer.toString(SectionPosKey.z(sectionPos)));
-        this.chunkDirectories.put(chunkKey, directory);
-        return directory;
+    private static String layer(long sectionPos) {
+        return Integer.toString(SectionPosKey.y(sectionPos));
     }
 
-    private LongOpenHashSet sectionYs(long sectionPos) {
-        long chunkKey = SectionPosKey.chunkKey(sectionPos);
-        LongOpenHashSet sectionYs = this.knownSectionYs.get(chunkKey);
-        if (sectionYs != null) {
-            return sectionYs;
-        }
-
-        sectionYs = new LongOpenHashSet();
-        Path directory = this.chunkDirectory(sectionPos);
-        if (Files.isDirectory(directory)) {
-            try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*" + FILE_EXTENSION)) {
-                for (Path path : stream) {
-                    if (!Files.isRegularFile(path)) {
-                        continue;
-                    }
-
-                    String name = path.getFileName().toString();
-                    if (!name.endsWith(FILE_EXTENSION)) {
-                        continue;
-                    }
-
-                    try {
-                        sectionYs.add(Integer.parseInt(
-                                name.substring(0, name.length() - FILE_EXTENSION.length())));
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-            } catch (IOException exception) {
-                LOGGER.debug("Failed to list MaxY section directory {}", directory, exception);
-            }
-        }
-
-        this.knownSectionYs.put(chunkKey, sectionYs);
-        return sectionYs;
-    }
-
-    private Path resolveDimensionRoot() {
-        Path path = this.root.resolve(sanitizeSegment(this.dimension.location().getNamespace()));
-        for (String segment : this.dimension.location().getPath().split("/")) {
+    /** {@code root/<namespace>/<path segments>}, sanitized. Shared with the column metadata store. */
+    public static Path dimensionRoot(Path root, ResourceKey<Level> dimension) {
+        Path path = root.resolve(sanitizeSegment(dimension.location().getNamespace()));
+        for (String segment : dimension.location().getPath().split("/")) {
             if (!segment.isEmpty()) {
                 path = path.resolve(sanitizeSegment(segment));
             }
@@ -309,26 +259,6 @@ public final class SectionStorage {
         }
 
         return result.toString();
-    }
-
-    private static void moveIntoPlace(Path temp, Path target) throws IOException {
-        try {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException exception) {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void deleteQuietly(Path path) {
-        if (path == null) {
-            return;
-        }
-
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException exception) {
-            LOGGER.warn("Failed to remove temporary MaxY section file {}", path, exception);
-        }
     }
 
     private static String formatPos(long sectionPos) {

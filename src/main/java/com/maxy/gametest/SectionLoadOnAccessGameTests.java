@@ -433,7 +433,6 @@ public final class SectionLoadOnAccessGameTests {
                 SectionPos.sectionToBlockCoord(sectionY) + 4,
                 chunkPos.getMinBlockZ() + 4);
         BlockPos dirtPos = stonePos.offset(2, 0, 0);
-        Path file = storage.fileFor(sectionPos);
 
         try {
             level.setBlock(stonePos, Blocks.STONE.defaultBlockState(), 3);
@@ -447,7 +446,7 @@ public final class SectionLoadOnAccessGameTests {
                     runtime.saveSectionsForChunk(chunk) > 0,
                     "Expected saveSectionsForChunk to persist the unloaded section");
             runtime.getStore().flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected the unloaded section file at " + file);
+            helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the unloaded section file at " + sectionPos);
 
             runtime.getStore().remove(sectionPos);
             helper.assertTrue(

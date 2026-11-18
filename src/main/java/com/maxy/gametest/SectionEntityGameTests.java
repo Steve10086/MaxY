@@ -541,7 +541,6 @@ public final class SectionEntityGameTests {
                 chunk.getPos().getMinBlockX() + 8,
                 SectionPos.sectionToBlockCoord(sectionY) + 8,
                 chunk.getPos().getMinBlockZ() + 8);
-        Path file = storage.fileFor(sectionPos);
         UUID viewId = UUID.randomUUID();
 
         helper.runAfterDelay(20, () -> {
@@ -574,7 +573,7 @@ public final class SectionEntityGameTests {
                         runtime.saveSectionsForChunk(chunk) > 0,
                         "Expected saveSectionsForChunk to persist the extracted zombie");
                 runtime.getStore().flush();
-                helper.assertTrue(Files.isRegularFile(file), "Expected the section file at " + file);
+                helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the section file at " + sectionPos);
 
                 SectionStore store = runtime.getStore();
                 store.remove(sectionPos);
@@ -629,16 +628,17 @@ public final class SectionEntityGameTests {
                 restored.discard();
                 store.delete(sectionPos);
                 runtime.getStore().flush();
-                helper.assertFalse(Files.exists(file), "Expected cleanup to remove the section file");
+                helper.assertFalse(storage.isOnDisk(sectionPos), "Expected cleanup to remove the section file");
 
                 materializeDataLevelSection(runtime, sectionPos);
                 helper.assertFalse(
                         manager.isLoaded(zombieId),
                         "Materializing a missing section file must not restore an entity");
 
-                if (!writeCorruptSectionFile(helper, file)) {
-                    return;
-                }
+                net.minecraft.nbt.CompoundTag corrupt = new net.minecraft.nbt.CompoundTag();
+                corrupt.putString("entities", "corrupt");
+                storage.putRawForTest(sectionPos, corrupt);
+                runtime.getStore().flush();
 
                 store.remove(sectionPos);
                 materializeDataLevelSection(runtime, sectionPos);
@@ -687,7 +687,6 @@ public final class SectionEntityGameTests {
                 chunk.getPos().getMinBlockX() + 8,
                 SectionPos.sectionToBlockCoord(sectionY) + 8,
                 chunk.getPos().getMinBlockZ() + 8);
-        Path file = storage.fileFor(sectionPos);
         UUID viewId = UUID.randomUUID();
 
         helper.runAfterDelay(20, () -> {
@@ -710,7 +709,7 @@ public final class SectionEntityGameTests {
                         runtime.saveSectionsForChunk(chunk) > 0,
                         "Expected saveSectionsForChunk to persist the extracted zombie");
                 runtime.getStore().flush();
-                helper.assertTrue(Files.isRegularFile(file), "Expected the section file at " + file);
+                helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the section file at " + sectionPos);
 
                 runtime.onChunkUnload(chunk);
 
@@ -722,8 +721,8 @@ public final class SectionEntityGameTests {
                         "Expected onChunkUnload to drop the loaded column");
                 runtime.getStore().flush();
                 helper.assertTrue(
-                        Files.isRegularFile(file),
-                        "Expected onChunkUnload to keep the saved section file at " + file);
+                        storage.isOnDisk(sectionPos),
+                        "Expected onChunkUnload to keep the saved section file at " + sectionPos);
 
                 SectionData reloaded = new SectionStore(storage).load(sectionPos);
                 if (reloaded == null) {
@@ -976,17 +975,6 @@ public final class SectionEntityGameTests {
 
         for (Entity entity : matches) {
             entity.discard();
-        }
-    }
-
-    private static boolean writeCorruptSectionFile(GameTestHelper helper, Path file) {
-        try {
-            Files.createDirectories(file.getParent());
-            Files.write(file, new byte[] {1, 2, 3, 4});
-            return true;
-        } catch (IOException exception) {
-            helper.fail("Failed to write a corrupt section file at " + file + ": " + exception.getMessage());
-            return false;
         }
     }
 

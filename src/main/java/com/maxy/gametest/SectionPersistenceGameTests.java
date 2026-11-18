@@ -144,10 +144,8 @@ public final class SectionPersistenceGameTests {
 
             int saved = runtime.saveSectionsForChunk(chunk);
             helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to write the dormant section");
-
-            Path file = storage.fileFor(sectionPos);
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected the section file at " + file);
+            helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the section file at " + sectionPos);
 
             SectionData dormant = runtime.getStore().get(sectionPos);
             if (dormant == null) {
@@ -248,7 +246,6 @@ public final class SectionPersistenceGameTests {
                 chunk.getPos().getMinBlockX() + 8,
                 SectionPos.sectionToBlockCoord(sectionY) + 8,
                 chunk.getPos().getMinBlockZ() + 8);
-        Path file = storage.fileFor(sectionPos);
 
         try {
             level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
@@ -262,7 +259,7 @@ public final class SectionPersistenceGameTests {
                     "Expected saveSectionsForChunk to persist the active section");
             storage.flush();
             helper.assertTrue(
-                    Files.isRegularFile(file),
+                    storage.isOnDisk(sectionPos),
                     "Expected the active section file to exist before dematerialization");
             helper.assertTrue(
                     level.getBlockState(blockPos).is(Blocks.STONE),
@@ -303,7 +300,7 @@ public final class SectionPersistenceGameTests {
                     "Saving must keep the stored section payload");
 
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected the unloaded section file at " + file);
+            helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the unloaded section file at " + sectionPos);
 
             helper.assertFalse(data.isDirty(), "saveSectionsForChunk must clear the dirty flag");
 
@@ -319,7 +316,7 @@ public final class SectionPersistenceGameTests {
 
             runtime.getStore().delete(sectionPos);
             storage.flush();
-            helper.assertFalse(Files.exists(file), "Expected cleanup to remove the test section file");
+            helper.assertFalse(storage.isOnDisk(sectionPos), "Expected cleanup to remove the test section file");
         } finally {
             releaseTestChunk(level, chunkPos);
         }
@@ -354,7 +351,6 @@ public final class SectionPersistenceGameTests {
         int sectionY = chunk.getMaxSection() - 11;
         int index = chunk.getSectionIndexFromSectionY(sectionY);
         long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
-        Path file = storage.fileFor(sectionPos);
 
         try {
             helper.assertTrue(
@@ -367,7 +363,7 @@ public final class SectionPersistenceGameTests {
             diskData.setSection(section);
             helper.assertTrue(storage.save(sectionPos, diskData), "Expected the seed section file to save");
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected the seed section file at " + file);
+            helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the seed section file at " + sectionPos);
 
             SectionStore store = runtime.getStore();
             store.remove(sectionPos);
@@ -381,7 +377,7 @@ public final class SectionPersistenceGameTests {
             runtime.dematerializeSection(sectionPos);
 
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "An empty live section must not delete the existing file");
+            helper.assertTrue(storage.isOnDisk(sectionPos), "An empty live section must not delete the existing file");
             helper.assertTrue(
                     store.get(sectionPos) == loaded,
                     "Dematerializing an unmaterialized file section must keep the loaded data");
@@ -393,7 +389,7 @@ public final class SectionPersistenceGameTests {
             runtime.dematerializeSection(sectionPos);
             storage.flush();
             helper.assertTrue(
-                    Files.isRegularFile(file),
+                    storage.isOnDisk(sectionPos),
                     "An empty live section with no in-memory data must not delete the existing file");
 
             SectionData fromDisk = new SectionStore(storage).load(sectionPos);
@@ -408,7 +404,7 @@ public final class SectionPersistenceGameTests {
 
             store.delete(sectionPos);
             storage.flush();
-            helper.assertFalse(Files.exists(file), "Expected cleanup to remove the test section file");
+            helper.assertFalse(storage.isOnDisk(sectionPos), "Expected cleanup to remove the test section file");
         } finally {
             releaseTestChunk(level, chunkPos);
         }

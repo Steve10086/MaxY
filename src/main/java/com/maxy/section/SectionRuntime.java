@@ -135,6 +135,10 @@ public final class SectionRuntime {
     private final Long2ObjectOpenHashMap<VanillaSectionStructureIndex.ColumnStructureData> structureColumns;
     // Neighbour columns with an outstanding STRUCTURE_REFERENCES request (server thread only).
     private final LongOpenHashSet structureColumnRequests = new LongOpenHashSet();
+    // World writes (vanilla setBlock: portals, the End podium, commands) into sections that are not
+    // generated yet, replayed once the section is loaded so generation does not swallow them.
+    private final Long2ObjectOpenHashMap<java.util.LinkedHashMap<BlockPos, BlockState>> pendingWorldWrites =
+            new Long2ObjectOpenHashMap<>();
     private static final net.minecraft.server.level.TicketType<ChunkPos> STRUCTURE_COLUMN_TICKET =
             net.minecraft.server.level.TicketType.create(
                     "maxy_structure_column", java.util.Comparator.comparingLong(ChunkPos::toLong));
@@ -1208,11 +1212,30 @@ public final class SectionRuntime {
                 SectionStatus.FEATURES);
     }
 
+    /**
+     * A managed section that has not been generated and has no saved data. Vanilla reads of it see
+     * the empty placeholder (air) without requesting generation: the active view already queues it
+     * nearest-first, and urgent per-read requests (mob spawning, ticks, collisions) scrambled that
+     * order.
+     */
+    public boolean isAwaitingGeneration(long pos) {
+        return SectionWorldgenEntry.isManaged(this.level)
+                && this.requiresGeneratedAccess(pos, this.columns.get(SectionPosKey.chunkKey(pos)));
+    }
+
     private boolean requiresGeneratedAccess(long pos, @Nullable ColumnStore column) {
         if (this.hasGeneratedFeaturesSection(pos) || this.isGeneratedFeatureSection(pos)) {
             return false;
         }
 
+        if (SectionWorldgenEntry.isManaged(this.level)) {
+            // A managed column gets blocks only from section generation: the LevelChunk's section
+            // object is an empty placeholder, not content. Treating it as usable materialized an
+            // empty section that accepted writes (the End podium) and was then replaced by the
+            // generated one. Without generated or saved data the section must be generated first;
+            // writes meanwhile become pending world writes.
+            return this.store.get(pos) == null && this.store.load(pos) == null;
+        }
         return !this.hasUsableChunkSection(pos, column);
     }
 
@@ -1229,6 +1252,13 @@ public final class SectionRuntime {
     private boolean requestGeneratedAccess(long pos, GenerationTrigger trigger) {
         Objects.requireNonNull(trigger, "trigger");
         if (!this.isSectionYInRange(pos) || this.isGeneratedFeatureSection(pos)) {
+            return false;
+        }
+        if (SectionWorldgenEntry.isManaged(this.level) && !this.isAwaitingGeneration(pos)) {
+            // Saved data (from an earlier session, or an edited section): load it, never generate
+            // over it. The in-memory generated record is empty after a restart, so without this the
+            // view regenerated every saved section and the fresh copy replaced the saved one,
+            // losing world edits (the End podium) and re-running entity-spawning features.
             return false;
         }
 
@@ -1778,6 +1808,10 @@ public final class SectionRuntime {
                         SectionPos.sectionRelative(write.pos().getY()),
                         SectionPos.sectionRelative(write.pos().getZ()),
                         write.state());
+                ColumnStore lateColumn = this.columns.get(SectionPosKey.chunkKey(pos));
+                if (lateColumn != null) {
+                    raiseHeightmaps(lateColumn.getChunk(), write.pos(), write.state());
+                }
                 changed.add(write.pos());
                 this.applyLateWriteBlockEntity(pos, target, write);
                 applied++;
@@ -1928,6 +1962,7 @@ public final class SectionRuntime {
         this.distanceManager.runAllUpdates();
         this.tickGeneration();
         this.flushCompletedGeneratedAccess();
+        this.replayPendingWorldWrites();
         this.reextractPendingChunks(startNanos, budgetNanos);
         this.extractPendingChunkEntities(System.nanoTime(), budgetNanos);
 
@@ -2489,6 +2524,101 @@ public final class SectionRuntime {
         return viewId;
     }
 
+    /**
+     * Managed columns skip vanilla's NOISE..FEATURES, so their heightmaps are never primed and
+     * spawning, portals, the End podium and mob spawning would see the bottom of the world.
+     * Unprimed heightmaps start from the column metadata (the NOISE-stage surface) and are refined
+     * section by section as generated content is installed.
+     */
+    private static void initializeHeightmaps(LevelChunk chunk, ColumnMetadata metadata) {
+        int minY = chunk.getMinBuildHeight();
+        for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
+            Heightmap heightmap = entry.getValue();
+            boolean unprimed = true;
+            for (int i = 0; i < 256 && unprimed; i++) {
+                unprimed = heightmap.getFirstAvailable(i & 15, i >> 4) == minY;
+            }
+            if (!unprimed) {
+                continue;
+            }
+            try {
+                for (int i = 0; i < 256; i++) {
+                    ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(
+                            i & 15, i >> 4, metadata.height(entry.getKey(), i & 15, i >> 4));
+                }
+            } catch (ColumnMetadataUnavailableException ignored) {
+                // Metadata without this heightmap type: it stays unprimed, as before.
+            }
+        }
+    }
+
+    /**
+     * Section-local heightmap refinement when generated content is first installed: raises a
+     * column to the section's topmost matching block, and lowers it when the current surface lies
+     * in this section but the section has nothing that high (a cave or overhang the NOISE estimate
+     * did not know). Never scans other sections.
+     */
+    private static void updateHeightmapsForSection(LevelChunk chunk, int sectionY, LevelChunkSection section) {
+        int minY = SectionPos.sectionToBlockCoord(sectionY);
+        int maxY = minY + 16;
+        boolean empty = section.hasOnlyAir();
+        for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
+            java.util.function.Predicate<BlockState> matches = entry.getKey().isOpaque();
+            Heightmap heightmap = entry.getValue();
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int top = -1;
+                    for (int y = 15; y >= 0 && !empty; y--) {
+                        if (matches.test(section.getBlockState(x, y, z))) {
+                            top = minY + y + 1;
+                            break;
+                        }
+                    }
+                    int current = heightmap.getFirstAvailable(x, z);
+                    if (top > current) {
+                        ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, top);
+                    } else if (current > minY && current <= maxY && top < current) {
+                        ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, top < 0 ? minY : top);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void raiseHeightmaps(LevelChunk chunk, BlockPos pos, BlockState state) {
+        int x = pos.getX() & 15;
+        int z = pos.getZ() & 15;
+        for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
+            if (entry.getKey().isOpaque().test(state) && pos.getY() + 1 > entry.getValue().getFirstAvailable(x, z)) {
+                ((com.maxy.mixin.HeightmapAccessor) entry.getValue()).maxy$setHeight(x, z, pos.getY() + 1);
+            }
+        }
+    }
+
+    /** Server thread: a vanilla write into a section that is not generated yet (see the mixin). */
+    public void recordPendingWorldWrite(BlockPos pos, BlockState state) {
+        this.pendingWorldWrites
+                .computeIfAbsent(SectionPos.asLong(pos), ignored -> new java.util.LinkedHashMap<>())
+                .put(pos.immutable(), state);
+    }
+
+    private void replayPendingWorldWrites() {
+        if (this.pendingWorldWrites.isEmpty()) {
+            return;
+        }
+        it.unimi.dsi.fastutil.longs.LongArrayList ready = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        for (long pos : this.pendingWorldWrites.keySet()) {
+            if (this.isSectionLoaded(pos)) {
+                ready.add(pos);
+            }
+        }
+        for (int i = 0; i < ready.size(); i++) {
+            java.util.LinkedHashMap<BlockPos, BlockState> writes = this.pendingWorldWrites.remove(ready.getLong(i));
+            // World edits win over generated content, like a player edit after generation.
+            writes.forEach((pos, state) -> this.level.setBlock(pos, state, net.minecraft.world.level.block.Block.UPDATE_ALL));
+        }
+    }
+
     public void onChunkLoad(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
         com.maxy.section.generation.ChunkStatusTimeline.mark(this.level, chunk.getPos(),
@@ -2499,8 +2629,13 @@ public final class SectionRuntime {
         }
         ColumnMetadata metadata = this.columnMetadata.load(chunkKey);
         if (metadata == null && SectionWorldgenEntry.isManaged(this.level)) {
-            throw new ColumnMetadataUnavailableException(
-                    chunkKey, "loaded managed chunk has no persisted column metadata");
+            // Lost async write or an older storage format: metadata is a pure function of the
+            // seed and column, so regenerate it (as ColumnMetadataStore.saveAsync documents).
+            MaxYMod.LOGGER.warn("MaxY: regenerating missing column metadata for {}", chunk.getPos());
+            metadata = this.initializeColumnMetadata(chunkKey);
+        }
+        if (metadata != null && SectionWorldgenEntry.isManaged(this.level)) {
+            initializeHeightmaps(chunk, metadata);
         }
         // GameTest uses a non-managed flat fixture rather than the worldgen pipeline. Its test
         // columns need metadata too, but this branch never runs for a production managed level.
@@ -2607,6 +2742,7 @@ public final class SectionRuntime {
             long sectionKey = SectionPos.asLong(chunk.getPos().x, y, chunk.getPos().z);
             this.generatedBlockEntities.remove(sectionKey);
             this.writeProvenance.remove(sectionKey);
+            this.pendingWorldWrites.remove(sectionKey);
         }
         this.generatedSectionLifecycle.discardColumn(chunkKey);
         this.discardGeneratedFeatureSections(chunk);
@@ -2697,7 +2833,6 @@ public final class SectionRuntime {
             this.markGeneratedFeatureSection(pos);
         }
         SectionData data = this.store.get(pos);
-
         if (materializeBlocks && this.isSectionMaterialized(pos, column)) {
             if (columnIndex != null) {
                 columnIndex.markMaterialized(pos);
@@ -2714,6 +2849,12 @@ public final class SectionRuntime {
 
         if (data == null) {
             data = this.store.load(pos);
+        }
+
+        if (materializeBlocks && generated == null && data == null && this.isAwaitingGeneration(pos)) {
+            // No placeholder for a managed section that is still being generated: generation
+            // installs the real section, and a placeholder would accept writes it then replaces.
+            return;
         }
 
         if (materializeBlocks) {
@@ -2796,6 +2937,7 @@ public final class SectionRuntime {
         }
 
         if (stage == GeneratedSectionLifecycle.Stage.FEATURES) {
+            updateHeightmapsForSection(chunk, SectionPosKey.y(pos), generated);
             Map<BlockPos, CompoundTag> generatedTags = this.generatedBlockEntities.remove(pos);
             if (generatedTags != null) {
                 generatedTags.forEach(data::putBlockEntity);
@@ -3617,6 +3759,13 @@ public final class SectionRuntime {
         }
         this.store.saveDirty();
         this.store.flush();
+        // Release the region files of this level (flushes them first).
+        if (this.store.getStorage() != null) {
+            this.store.getStorage().close();
+        }
+        if (this.columnMetadata.storage() != null) {
+            this.columnMetadata.storage().close();
+        }
 
         this.views.clear();
         this.simulationViews.clear();
@@ -3684,7 +3833,9 @@ public final class SectionRuntime {
         long pos = holder.getPos();
         ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
         if (column == null) {
-            this.store.getOrCreate(pos, SectionStatus.EMPTY);
+            if (!SectionWorldgenEntry.isManaged(this.level)) {
+                this.store.getOrCreate(pos, SectionStatus.EMPTY);
+            }
             return;
         }
 
@@ -3712,6 +3863,12 @@ public final class SectionRuntime {
                         CompletableFuture.completedFuture(SectionResult.of(generatedAccess)));
             }
             holder.setPersistedStatus(SectionStatus.FULL);
+            return;
+        }
+
+        if (this.isAwaitingGeneration(pos)) {
+            // Managed and not generated yet: attaching the chunk's empty placeholder made it a
+            // loaded section that accepted writes (the End podium) until generation replaced it.
             return;
         }
 

@@ -479,11 +479,12 @@ public final class VanillaSectionFeatureGenerationGameTests {
 
         helper.assertTrue(region.targetWrites() == 1, "Expected one applied target write, got " + region.targetWrites());
         helper.assertTrue(region.duplicateWrites() == 1, "Expected one duplicate write, got " + region.duplicateWrites());
-        helper.assertTrue(region.deferredWrites() == 3, "Expected three deferred writes, got " + region.deferredWrites());
-        helper.assertTrue(region.rejectedWrites() == 2, "Expected two rejected writes, got " + region.rejectedWrites());
+        // Two sections up is routed (tall features); two columns away is rejected (3x3 limit).
+        helper.assertTrue(region.deferredWrites() == 4, "Expected four deferred writes, got " + region.deferredWrites());
+        helper.assertTrue(region.rejectedWrites() == 1, "Expected one rejected write, got " + region.rejectedWrites());
         helper.assertTrue(
-                region.deferredWritesBySection().size() == 3,
-                "Expected deferred writes for three owning sections, got "
+                region.deferredWritesBySection().size() == 4,
+                "Expected deferred writes for four owning sections, got "
                         + region.deferredWritesBySection().size());
         helper.assertTrue(
                 session.targetSection().getBlockState(0, 1, 0).is(Blocks.DIAMOND_BLOCK),

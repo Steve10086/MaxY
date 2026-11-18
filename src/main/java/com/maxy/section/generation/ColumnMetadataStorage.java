@@ -33,13 +33,14 @@ import net.minecraft.world.level.levelgen.Heightmap;
 /**
  * Persistence for the column-scoped 2D metadata created by the column lifecycle.
  *
- * <p>The file is written once when the column enters generation and is read back when the column is
- * loaded. It is deliberately separate from {@code maxy_sections}; section files never own column
- * metadata and section stages never write here.</p>
+ * <p>Written once when the column enters generation and read back when the column is loaded, in
+ * vanilla region files ({@code maxy_columns/<dimension>/r.<x>.<z>.mca}, 32x32 columns per file;
+ * see {@link com.maxy.section.store.MaxYRegionFiles}). It is deliberately separate from
+ * {@code maxy_sections}; section files never own column metadata and section stages never write
+ * here.</p>
  */
-public final class ColumnMetadataStorage {
+public final class ColumnMetadataStorage implements AutoCloseable {
     public static final String DIRECTORY_NAME = "maxy_columns";
-    private static final String FILE_EXTENSION = ".nbt";
     private static final String FORMAT_TAG = "maxy_column_format";
     private static final String COLUMN_KEY_TAG = "column_key";
     private static final String MIN_SECTION_TAG = "min_section";
@@ -58,33 +59,31 @@ public final class ColumnMetadataStorage {
     private final Path root;
     private final Path dimensionRoot;
     private final Registry<Biome> biomes;
+    private final com.maxy.section.store.MaxYRegionFiles regionFiles;
 
     public ColumnMetadataStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
         Objects.requireNonNull(worldRoot, "worldRoot");
         Objects.requireNonNull(dimension, "dimension");
         this.biomes = Objects.requireNonNull(biomes, "biomes");
         this.root = worldRoot.resolve(DIRECTORY_NAME);
-        this.dimensionRoot = resolveDimensionRoot(this.root, dimension);
+        this.dimensionRoot = com.maxy.section.store.SectionStorage.dimensionRoot(this.root, dimension);
+        this.regionFiles = new com.maxy.section.store.MaxYRegionFiles(
+                new net.minecraft.world.level.chunk.storage.RegionStorageInfo(
+                        String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
+                this.dimensionRoot);
     }
 
     public Path getDimensionRoot() {
         return this.dimensionRoot;
     }
 
-    public Path fileFor(long columnKey) {
-        return this.dimensionRoot
-                .resolve(Integer.toString(ChunkPos.getX(columnKey)))
-                .resolve(Integer.toString(ChunkPos.getZ(columnKey)) + FILE_EXTENSION);
-    }
-
     public Optional<ColumnMetadata> load(long columnKey) {
-        Path file = this.fileFor(columnKey);
-        if (!Files.isRegularFile(file)) {
-            return Optional.empty();
-        }
-
+        String file = "column " + ChunkPos.getX(columnKey) + "," + ChunkPos.getZ(columnKey);
         try {
-            CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+            CompoundTag tag = this.regionFiles.read("", ChunkPos.getX(columnKey), ChunkPos.getZ(columnKey));
+            if (tag == null) {
+                return Optional.empty();
+            }
             if (tag.getInt(FORMAT_TAG) > FORMAT_VERSION) {
                 LOGGER.warn("Loading MaxY column metadata with newer format {}", tag.getInt(FORMAT_TAG));
             }
@@ -167,8 +166,7 @@ public final class ColumnMetadataStorage {
 
     public boolean save(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
-        Path file = this.fileFor(metadata.columnKey());
-        Path temp = null;
+        String file = "column " + ChunkPos.getX(metadata.columnKey()) + "," + ChunkPos.getZ(metadata.columnKey());
         try {
             CompoundTag tag = new CompoundTag();
             tag.putInt(FORMAT_TAG, FORMAT_VERSION);
@@ -214,66 +212,29 @@ public final class ColumnMetadataStorage {
                 tag.put(NOISE_PROFILE_TAG, profileTag);
             }
 
-            Path parent = file.getParent();
-            Files.createDirectories(parent);
-            temp = Files.createTempFile(parent, file.getFileName().toString(), ".tmp");
-            NbtIo.writeCompressed(tag, temp);
-            moveIntoPlace(temp, file);
+            this.regionFiles.write(
+                    "", ChunkPos.getX(metadata.columnKey()), ChunkPos.getZ(metadata.columnKey()), tag);
             return true;
         } catch (Exception exception) {
             LOGGER.error("Failed to save MaxY column metadata {} to {}", metadata.columnKey(), file, exception);
-            deleteQuietly(temp);
             return false;
         }
     }
 
-    private static Path resolveDimensionRoot(Path root, ResourceKey<Level> dimension) {
-        Path path = root.resolve(sanitizeSegment(dimension.location().getNamespace()));
-        for (String segment : dimension.location().getPath().split("/")) {
-            if (!segment.isEmpty()) {
-                path = path.resolve(sanitizeSegment(segment));
-            }
-        }
-        return path;
-    }
-
-    private static String sanitizeSegment(String segment) {
-        if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
-            return "_";
-        }
-        StringBuilder result = new StringBuilder(segment.length());
-        for (int index = 0; index < segment.length(); index++) {
-            char character = segment.charAt(index);
-            if ((character >= 'a' && character <= 'z')
-                    || (character >= 'A' && character <= 'Z')
-                    || (character >= '0' && character <= '9')
-                    || character == '_'
-                    || character == '-'
-                    || character == '.') {
-                result.append(character);
-            } else {
-                result.append('_');
-            }
-        }
-        return result.toString();
-    }
-
-    private static void moveIntoPlace(Path temp, Path target) throws IOException {
+    public void flush() {
         try {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException exception) {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void deleteQuietly(Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
+            this.regionFiles.flush();
         } catch (IOException exception) {
-            LOGGER.warn("Failed to remove temporary MaxY column metadata file {}", path, exception);
+            LOGGER.error("Failed to flush MaxY column metadata region files", exception);
+        }
+    }
+
+    @Override
+    public void close() {
+        try {
+            this.regionFiles.close();
+        } catch (IOException exception) {
+            LOGGER.error("Failed to close MaxY column metadata region files", exception);
         }
     }
 }

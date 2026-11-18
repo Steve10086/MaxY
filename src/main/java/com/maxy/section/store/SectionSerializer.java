@@ -198,15 +198,14 @@ public final class SectionSerializer {
     }
 
     private static LevelChunkSection sectionOf(SectionData data) {
-        if (data.getSection() != null) {
-            return data.getSection();
-        }
-
+        // A materialized section is the live one; the stored payload can be a stale copy left
+        // from an earlier dematerialization (edits after generation, such as the End podium, were
+        // saved from it and lost). Same order as SectionRuntime.storedSection.
         if (data.getAccess() instanceof VanillaSectionAccess vanillaAccess) {
             return vanillaAccess.getSection();
         }
 
-        return null;
+        return data.getSection();
     }
 
     private static ListTag saveBlockEntities(SectionData data) {

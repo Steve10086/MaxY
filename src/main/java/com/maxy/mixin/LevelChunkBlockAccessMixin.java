@@ -87,7 +87,13 @@ public abstract class LevelChunkBlockAccessMixin {
             boolean isMoving,
             CallbackInfoReturnable<BlockState> cir) {
         LevelChunk chunk = (LevelChunk) (Object) this;
-        if (!maxy$ensureSectionReady(chunk, pos)) {
+        if (!maxy$ensureSectionReady(chunk, pos, true)) {
+            // Not generated yet: keep the write and replay it once the section is loaded, instead
+            // of letting generation swallow it (portals, the End podium, commands).
+            SectionRuntime pendingRuntime = maxy$runtime(chunk);
+            if (pendingRuntime != null) {
+                pendingRuntime.recordPendingWorldWrite(pos, state);
+            }
             cir.setReturnValue(null);
             cir.cancel();
             return;
@@ -100,10 +106,14 @@ public abstract class LevelChunkBlockAccessMixin {
     }
 
     private static void maxy$ensureSection(LevelChunk chunk, BlockPos pos) {
-        maxy$ensureSectionReady(chunk, pos);
+        maxy$ensureSectionReady(chunk, pos, false);
     }
 
     private static boolean maxy$ensureSectionReady(LevelChunk chunk, BlockPos pos) {
+        return maxy$ensureSectionReady(chunk, pos, false);
+    }
+
+    private static boolean maxy$ensureSectionReady(LevelChunk chunk, BlockPos pos, boolean write) {
         SectionRuntime runtime = maxy$runtime(chunk);
         if (runtime == null) {
             return true;
@@ -119,6 +129,9 @@ public abstract class LevelChunkBlockAccessMixin {
             return true;
         }
 
+        if (!write && runtime.isAwaitingGeneration(sectionPos)) {
+            return false;
+        }
         return runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL).isReady();
     }
 

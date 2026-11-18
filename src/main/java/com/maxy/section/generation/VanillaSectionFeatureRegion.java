@@ -73,6 +73,8 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     private final int featureVerticalRadius;
     private final int featureHorizontalRadius;
     private final Long2ObjectOpenHashMap<BlockState> overlay = new Long2ObjectOpenHashMap<>();
+    private final List<net.minecraft.nbt.CompoundTag> capturedEntities = new java.util.ArrayList<>();
+    private int capturedEntitiesAtPlacement;
     private final Long2ObjectOpenHashMap<BlockState> targetStates = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates =
             new Long2ObjectLinkedOpenHashMap<>();
@@ -192,6 +194,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         this.touchedBlockEntityPositions.clear();
         this.originalBlockEntities.clear();
         this.provenance = new WriteProvenance();
+        this.capturedEntitiesAtPlacement = this.capturedEntities.size();
         this.placementSnapshot = PlacementSnapshot.capture(this);
         // Writes routed in from neighbouring sections are applied after this section's own
         // features (applyRoutedWrites), never before: they must not change what its features read.
@@ -229,6 +232,12 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     public void commitPlacement() {
         this.publishDeferredWrites();
+        if (!this.capturedEntities.isEmpty() && this.getLevel() != null) {
+            net.minecraft.server.level.ServerLevel level = this.getLevel();
+            level.addWorldGenChunkEntities(
+                    net.minecraft.world.entity.EntityType.loadEntitiesRecursive(List.copyOf(this.capturedEntities), level));
+            this.capturedEntities.clear();
+        }
         this.placementSnapshot = null;
         this.drainedDeferredWrites.clear();
         this.touchedBlockEntityPositions.clear();
@@ -241,6 +250,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             return;
         }
         snapshot.restore(this);
+        this.capturedEntities.subList(this.capturedEntitiesAtPlacement, this.capturedEntities.size()).clear();
         this.placementSnapshot = null;
         this.republishDrainedWrites();
         this.drainedDeferredWrites.clear();
@@ -331,12 +341,33 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     @Override
     public boolean ensureCanWrite(BlockPos pos) {
+        // Horizontally vanilla's 3x3 chunk write limit. Vertically any section of the build range:
+        // features taller than one section (giant trees, End spikes) write through the deferred
+        // bus to the owning section, as a pending write or a late write if it is already generated.
+        // Reads keep the one-section radius of the FEATURES dependency pyramid.
         int chunkX = SectionPos.blockToSectionCoord(pos.getX());
         int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
-        int sectionY = SectionPos.blockToSectionCoord(pos.getY());
         return Math.abs(chunkX - this.targetPos.x) <= this.featureHorizontalRadius
                 && Math.abs(chunkZ - this.targetPos.z) <= this.featureHorizontalRadius
-                && Math.abs(sectionY - this.targetSectionY) <= this.featureVerticalRadius;
+                && pos.getY() >= this.reader.worldMinY()
+                && pos.getY() < this.reader.worldMaxY();
+    }
+
+    /**
+     * Entities from features and structure templates (End crystals, item frames, ...), saved like
+     * vanilla's {@code ProtoChunk.addEntity} (placement may run on a worker thread) and added to
+     * the level when the placement commits on the server thread, like {@code postLoadProtoChunk}.
+     */
+    @Override
+    public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof net.minecraft.world.entity.Mob mob && mob.isSpawnCancelled()) {
+            return false;
+        }
+        net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
+        if (entity.save(tag)) {
+            this.capturedEntities.add(tag);
+        }
+        return true;
     }
 
     @Override

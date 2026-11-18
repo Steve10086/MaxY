@@ -234,34 +234,21 @@ public final class SectionStorageGameTests {
                     level.registryAccess());
             long posA = SectionPos.asLong(2, 0, -3);
             long posB = SectionPos.asLong(2, 1, -3);
-            Path fileA = storage.fileFor(posA);
-            Path fileB = storage.fileFor(posB);
-            Path expectedDirectory = temp.resolve(SectionStorage.DIRECTORY_NAME)
+            // Region layout: one folder per section Y, 32x32 sections per vanilla region file.
+            Path dimensionRoot = temp.resolve(SectionStorage.DIRECTORY_NAME)
                     .resolve(STORAGE_DIMENSION.location().getNamespace())
-                    .resolve(STORAGE_DIMENSION.location().getPath())
-                    .resolve("2")
-                    .resolve("-3");
-
-            helper.assertTrue(
-                    expectedDirectory.equals(fileA.getParent()),
-                    "Expected section directory " + expectedDirectory + ", got " + fileA.getParent());
-            helper.assertTrue(
-                    expectedDirectory.equals(fileB.getParent()),
-                    "Expected section directory " + expectedDirectory + ", got " + fileB.getParent());
-            helper.assertTrue(
-                    "0.nbt".equals(fileA.getFileName().toString()),
-                    "Expected the section y=0 file to be 0.nbt, got " + fileA.getFileName());
-            helper.assertTrue(
-                    "1.nbt".equals(fileB.getFileName().toString()),
-                    "Expected the section y=1 file to be 1.nbt, got " + fileB.getFileName());
+                    .resolve(STORAGE_DIMENSION.location().getPath());
+            Path fileA = dimensionRoot.resolve("0").resolve("r.0.-1.mca");
+            Path fileB = dimensionRoot.resolve("1").resolve("r.0.-1.mca");
 
             SectionData dataA = createData(posA, Blocks.STONE, biomes);
             SectionData dataB = createData(posB, Blocks.DIRT, biomes);
             helper.assertTrue(storage.save(posA, dataA), "Expected section A to save");
             helper.assertTrue(storage.save(posB, dataB), "Expected section B to save");
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(fileA), "Expected section A file to exist");
-            helper.assertTrue(Files.isRegularFile(fileB), "Expected section B file to exist");
+            helper.assertTrue(Files.isRegularFile(fileA), "Expected the y=0 region file at " + fileA);
+            helper.assertTrue(Files.isRegularFile(fileB), "Expected the y=1 region file at " + fileB);
+            helper.assertTrue(storage.isOnDisk(posA) && storage.isOnDisk(posB), "Expected both sections on disk");
 
             SectionData loadedA = storage.load(posA).orElse(null);
             if (loadedA == null || loadedA.getSection() == null) {
@@ -273,36 +260,40 @@ public final class SectionStorageGameTests {
                     loadedA.getSection().getBlockState(1, 1, 1).is(Blocks.STONE),
                     "Expected section A stone to round trip");
 
+            // Region files stay open: close before touching them on disk, then reopen.
+            storage.close();
             if (!writeBytes(helper, fileB, new byte[] {1, 2, 3})) {
                 return;
             }
+            storage = new SectionStorage(temp, STORAGE_DIMENSION, biomes, level.registryAccess());
 
             SectionData loadedAWithBadSibling = storage.load(posA).orElse(null);
             helper.assertTrue(
                     loadedAWithBadSibling != null && loadedAWithBadSibling.getSection() != null,
-                    "Loading section A must not depend on the sibling Y file");
+                    "Loading section A must not depend on the sibling Y layer");
             helper.assertTrue(
                     loadedAWithBadSibling.getSection().getBlockState(1, 1, 1).is(Blocks.STONE),
-                    "Section A content changed while the sibling Y file was invalid");
+                    "Section A content changed while the sibling Y layer was invalid");
 
+            storage.close();
             if (!deleteFile(helper, fileB)) {
                 return;
             }
+            storage = new SectionStorage(temp, STORAGE_DIMENSION, biomes, level.registryAccess());
 
             SectionData loadedAWithMissingSibling = storage.load(posA).orElse(null);
             helper.assertTrue(
                     loadedAWithMissingSibling != null && loadedAWithMissingSibling.getSection() != null,
-                    "Loading section A must not require the sibling Y file");
+                    "Loading section A must not require the sibling Y layer");
             helper.assertTrue(
                     loadedAWithMissingSibling.getSection().getBlockState(1, 1, 1).is(Blocks.STONE),
-                    "Section A content changed while the sibling Y file was missing");
-            storage.flush();
-            helper.assertFalse(
-                    Files.exists(fileB),
-                    "Loading section A recreated or read the sibling Y file");
+                    "Section A content changed while the sibling Y layer was missing");
             helper.assertTrue(
                     storage.load(posB).isEmpty(),
-                    "Expected section B to be absent after its file was removed");
+                    "Expected section B to be absent after its region file was removed");
+            helper.assertFalse(
+                    Files.exists(fileB),
+                    "Loading section A or B recreated the sibling Y region file");
 
             dataA.getSection().setBlockState(1, 1, 1, Blocks.GRAVEL.defaultBlockState());
             helper.assertTrue(storage.save(posA, dataA), "Expected section A to overwrite");
@@ -315,7 +306,7 @@ public final class SectionStorageGameTests {
 
             helper.assertTrue(storage.save(posB, dataB), "Expected section B to save again");
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(fileB), "Expected section B file to be recreated");
+            helper.assertTrue(storage.isOnDisk(posB), "Expected section B to be written again");
             helper.assertTrue(storage.flush(), "Expected storage flush to succeed");
 
             SectionStore store = new SectionStore(storage);
@@ -349,7 +340,7 @@ public final class SectionStorageGameTests {
             helper.assertTrue(store.delete(posA), "Expected SectionStore.delete to remove section A");
             helper.assertTrue(store.load(posA) == null, "Expected deleted section A to be absent");
             storage.flush();
-            helper.assertFalse(Files.exists(fileA), "Expected the section A file to be deleted");
+            helper.assertFalse(storage.isOnDisk(posA), "Expected section A to be cleared from its region file");
             helper.assertTrue(store.delete(posA), "Deleting a missing section should succeed");
         } finally {
             deleteRecursively(temp);
@@ -374,7 +365,6 @@ public final class SectionStorageGameTests {
                     biomes,
                     level.registryAccess());
             long pos = SectionPos.asLong(0, -1, 0);
-            Path file = storage.fileFor(pos);
 
             helper.assertTrue(storage.load(pos).isEmpty(), "Expected a missing section to load as empty");
             helper.assertTrue(storage.delete(pos), "Deleting a missing section file should succeed");
@@ -383,7 +373,7 @@ public final class SectionStorageGameTests {
             helper.assertTrue(empty.isEmpty(), "Expected a fresh section to be empty");
             helper.assertTrue(storage.save(pos, empty), "Expected an empty section to save");
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected the empty section file to exist");
+            helper.assertTrue(storage.isOnDisk(pos), "Expected the empty section file to exist");
 
             SectionData loaded = storage.load(pos).orElse(null);
             if (loaded == null) {
@@ -406,7 +396,7 @@ public final class SectionStorageGameTests {
 
             helper.assertTrue(storage.delete(pos), "Expected the empty section to delete");
             storage.flush();
-            helper.assertFalse(Files.exists(file), "Expected the empty section file to be removed");
+            helper.assertFalse(storage.isOnDisk(pos), "Expected the empty section file to be removed");
             helper.assertTrue(storage.load(pos).isEmpty(), "Expected the deleted section to load as empty");
 
             SectionStore store = new SectionStore(storage);
@@ -418,7 +408,7 @@ public final class SectionStorageGameTests {
             store.put(dirtyEmpty);
             helper.assertTrue(store.save(pos), "Expected SectionStore.save to persist a dirty empty section");
             storage.flush();
-            helper.assertTrue(Files.isRegularFile(file), "Expected SectionStore.save to create the file");
+            helper.assertTrue(storage.isOnDisk(pos), "Expected SectionStore.save to create the file");
             helper.assertTrue(store.delete(pos), "Expected SectionStore.delete to remove the empty section");
             helper.assertTrue(storage.load(pos).isEmpty(), "Expected the section to stay deleted");
         } finally {
