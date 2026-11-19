@@ -45,6 +45,25 @@ public abstract class ChunkStatusTasksMixin {
         }
     }
 
+    /**
+     * Vanilla fills biomes for every section of the column: O(height). Sections fill their own at
+     * section NOISE; until a section is loaded its biome queries come from the biome source
+     * (ChunkAccessMixin).
+     */
+    @Inject(method = "generateBiomes", at = @At("HEAD"), cancellable = true)
+    private static void maxy$deferBiomes(
+            WorldGenContext context,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache,
+            ChunkAccess chunk,
+            CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
+        if (SectionWorldgenEntry.ownsBiomes(context.level())) {
+            com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 2);
+            ((com.maxy.section.generation.NoiseBiomeChunk) chunk).maxy$useNoiseBiomes(context.level());
+            cir.setReturnValue(CompletableFuture.completedFuture(chunk));
+        }
+    }
+
     @Inject(method = "generateSurface", at = @At("HEAD"), cancellable = true)
     private static void maxy$deferSurface(
             WorldGenContext context,

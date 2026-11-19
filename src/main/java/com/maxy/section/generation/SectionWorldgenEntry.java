@@ -33,6 +33,38 @@ public final class SectionWorldgenEntry {
                 && kind(level).supported();
     }
 
+    /**
+     * Managed and the generator's {@code createBiomes} is vanilla's: vanilla's whole-column
+     * BIOMES step is skipped (sections fill their own biomes) and biome queries on sections that
+     * are not loaded are answered from the biome source. A generator overriding
+     * {@code createBiomes} keeps the vanilla step.
+     */
+    public static boolean ownsBiomes(ServerLevel level) {
+        return isManaged(level) && !OVERRIDES_CREATE_BIOMES.get(level.getChunkSource().getGenerator().getClass());
+    }
+
+    /** {@code level}'s biome at quart {@code (x, y, z)} straight from its biome source. */
+    public static net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> noiseBiome(
+            ServerLevel level, int quartX, int quartY, int quartZ) {
+        return level.getChunkSource().getGenerator().getBiomeSource()
+                .getNoiseBiome(quartX, quartY, quartZ, level.getChunkSource().randomState().sampler());
+    }
+
+    private static final ClassValue<Boolean> OVERRIDES_CREATE_BIOMES = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("createBiomes",
+                        net.minecraft.world.level.levelgen.RandomState.class,
+                        net.minecraft.world.level.levelgen.blending.Blender.class,
+                        net.minecraft.world.level.StructureManager.class,
+                        net.minecraft.world.level.chunk.ChunkAccess.class).getDeclaringClass() != ChunkGenerator.class;
+            } catch (NoSuchMethodException exception) {
+                return true;
+            }
+        }
+    };
+
     public static VanillaSectionGeneratorKind kind(ServerLevel level) {
         Objects.requireNonNull(level, "level");
         ChunkGenerator generator = level.getChunkSource().getGenerator();

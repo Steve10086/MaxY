@@ -39,7 +39,7 @@ public final class VanillaSectionGenerationTasks {
         session.fillTargetSectionBiomes();
         switch (session.generatorKind()) {
             case NOISE -> {
-                if (session.hasNoiseCoverage()) {
+                if (session.hasNoiseCoverage() && !session.fillNoiseFromColumnBlocks()) {
                     NoiseSectionTargetChunkAccess target = session.prepareNoiseTargetChunk();
                     session.stageInvoker().fillFromNoise(target).join();
                 }

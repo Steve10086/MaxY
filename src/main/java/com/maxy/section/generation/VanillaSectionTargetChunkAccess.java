@@ -36,15 +36,6 @@ import net.minecraft.world.level.material.FluidState;
  * directly.</p>
  */
 public class VanillaSectionTargetChunkAccess extends ProtoChunk {
-    /**
-     * How far below the target section a SURFACE pass keeps walking the raw column. Vanilla only
-     * needs the stone run below a block for {@code stoneDepthBelow} (CEILING checks), whose
-     * thresholds are {@code 1 + surfaceDepth} (at most ~8 in vanilla). Past this window the run is
-     * reported as unbounded, which yields the same rule result as long as the threshold is below
-     * the window. Keeping the window small bounds the per-section surface cost.
-     */
-    public static final int SURFACE_SCAN_BELOW_TARGET = 16;
-
     private final VanillaSectionColumnReader reader;
     private final ChunkAccess columnSource;
     private final Consumer<BlockPos> postProcessing;
@@ -58,6 +49,8 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
     private SectionViewFactory sectionViewFactory;
     private boolean surfacePass;
     private int surfaceScanMinY;
+    private int surfaceColumnX;
+    private int surfaceColumnZ;
 
     public VanillaSectionTargetChunkAccess(
             VanillaSectionColumnReader reader,
@@ -89,14 +82,18 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
      * Enters a SURFACE pass backed by the column's raw NOISE profile. While active, reads outside
      * the target section come from the profile (see
      * {@link VanillaSectionColumnReader#beginSurfacePass}) and {@link #getMinBuildHeight()} reports
-     * the bottom of the bounded surface scan window instead of the level bottom, so vanilla's
-     * per-column loop stops {@link #SURFACE_SCAN_BELOW_TARGET} blocks under the target section.
+     * the bottom of the target section instead of the level bottom, so vanilla's per-column loop
+     * stops there.
+     * The stone-run scan below a block ({@code stoneDepthBelow}) then also stops at the section
+     * bottom; where it would have continued, {@link #ceilingStoneBottom} supplies the exact run
+     * bottom from the profile.
      */
     public void beginSurfacePass(ColumnNoiseProfile profile, BlockState defaultBlock, BlockState defaultFluid) {
         this.reader.beginSurfacePass(profile, defaultBlock, defaultFluid);
-        this.surfaceScanMinY = Math.max(
-                this.reader.levelMinY(),
-                this.reader.targetMinY() - SURFACE_SCAN_BELOW_TARGET);
+        // The test switch's full scan walks to the level bottom, as vanilla does.
+        this.surfaceScanMinY = surfaceLoopSkipEnabled
+                ? Math.max(this.reader.levelMinY(), this.reader.targetMinY())
+                : this.reader.levelMinY();
         this.surfacePass = true;
     }
 
@@ -121,6 +118,8 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
      */
     public int surfaceLoopHeight(int localX, int localZ, int vanillaHeight) {
         this.surfaceStateSeeded = false;
+        this.surfaceColumnX = localX;
+        this.surfaceColumnZ = localZ;
         ColumnNoiseProfile profile = this.reader.surfaceProfile();
         int targetMax = this.reader.targetMaxY();
         if (!surfaceLoopSkipEnabled || !this.surfacePass || profile == null || vanillaHeight + 1 <= targetMax) {
@@ -139,6 +138,20 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
 
     public int seededWaterHeight(int vanillaInitial) {
         return this.surfaceStateSeeded ? this.seededWaterHeight : vanillaInitial;
+    }
+
+    /**
+     * {@code SurfaceSystemMixin} hook for vanilla's stone-run bottom ({@code k2}) before its scan
+     * below a block. The scan stops at {@link #getMinBuildHeight()}; when every block it reads is
+     * stone, the run continues below the section, and its exact bottom is the profile's run
+     * bottom at the first unread block. If the scan meets a non-stone block it overwrites this.
+     */
+    public int ceilingStoneBottom(int vanillaInitial) {
+        ColumnNoiseProfile profile = this.reader.surfaceProfile();
+        if (!this.surfacePass || profile == null) {
+            return vanillaInitial;
+        }
+        return profile.solidRunBottom(this.surfaceColumnX, this.surfaceColumnZ, this.surfaceScanMinY - 1);
     }
 
     public void endSurfacePass() {

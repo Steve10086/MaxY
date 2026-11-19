@@ -591,6 +591,50 @@ public final class VanillaSectionGenerationSession {
         return this.noiseTargetChunk;
     }
 
+    // Test switch: GameTests compare the decoded section against fillFromNoise.
+    private static volatile boolean noiseBlockDecodeEnabled = true;
+
+    public static void setNoiseBlockDecodeEnabled(boolean enabled) {
+        noiseBlockDecodeEnabled = enabled;
+    }
+
+    /**
+     * Section NOISE from the column metadata's exact blocks ({@link ColumnNoiseBlocks}): the
+     * column pass already evaluated this section's noise, so it is decoded instead of evaluated
+     * again. False (the caller runs {@code fillFromNoise}) when the metadata has no blocks or the
+     * generator overrides {@code fillFromNoise}, whose own output the column pass did not see.
+     */
+    public boolean fillNoiseFromColumnBlocks() {
+        ColumnMetadata metadata = this.column.metadata();
+        ChunkPos pos = this.chunk.getPos();
+        if (!noiseBlockDecodeEnabled
+                || metadata == null
+                || metadata.columnKey() != pos.toLong()
+                || metadata.noiseBlocks() == null
+                || OVERRIDES_FILL_FROM_NOISE.get(this.generator.getClass())) {
+            return false;
+        }
+        metadata.noiseBlocks().fill(
+                this.targetSection,
+                SectionPos.sectionToBlockCoord(this.sectionY),
+                pos.getMinBlockX(),
+                pos.getMinBlockZ(),
+                this.postProcessing::add);
+        return true;
+    }
+
+    private static final ClassValue<Boolean> OVERRIDES_FILL_FROM_NOISE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("fillFromNoise", Blender.class, RandomState.class, StructureManager.class,
+                        net.minecraft.world.level.chunk.ChunkAccess.class).getDeclaringClass() != NoiseBasedChunkGenerator.class;
+            } catch (NoSuchMethodException exception) {
+                return true;
+            }
+        }
+    };
+
     /**
      * Surface rules must only run on sections that can contain the column's surface. Running the
      * vanilla surface system on every section lets its downward scan repaint stone below the
@@ -1035,8 +1079,11 @@ public final class VanillaSectionGenerationSession {
             // GameTest constructs explicit noise generators for feature fixtures. Those sessions
             // use test metadata derived from the same generator; the production path above reads
             // only persisted column metadata and never creates it in a section stage.
-            ColumnMetadata target =
-                    ColumnMetadata.generateSurfaceOnly(level, chunk.getPos(), generator, randomState);
+            // Noise generators get production metadata (with the exact NOISE blocks section NOISE
+            // decodes); neighbours stay surface-only.
+            ColumnMetadata target = generator instanceof NoiseBasedChunkGenerator
+                    ? ColumnMetadata.generate(level, chunk.getPos(), generator, randomState, level.structureManager())
+                    : ColumnMetadata.generateSurfaceOnly(level, chunk.getPos(), generator, randomState);
             Map<Long, ColumnMetadata> metadataCache = new HashMap<>();
             metadataCache.put(columnKey, target);
             ColumnMetadataProvider provider = key -> metadataCache.computeIfAbsent(

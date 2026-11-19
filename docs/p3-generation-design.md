@@ -672,6 +672,43 @@ P3-B validation items introduced by this:
 - generators overriding `applyBiomeDecoration` need the opt-in section-aware interface; there is no
   column-plan adapter.
 
+### 5.7 Column noise evaluation, its limit, and the generator API (2026-11-19)
+
+A managed column's NOISE-stage data (all heightmap types and the per-block category profile) is
+derived from a full evaluation of the generator's noise over its noise range, with vanilla
+`doFill` semantics. This is exact for any datapack or terrain mod because it does not analyse the
+density functions: `DensityFunction.compute` is opaque, mods can register new function types, and a
+closed form for "where is the surface" exists only for function shapes MaxY knows. The cost follows
+the generator's noise range (`noiseSettings.clampToHeightAccessor(level)`), not the build height:
+`maxy:maxy_tall` is 1024 blocks high with the 384-block overworld noise and costs the same per
+column as the overworld.
+
+- Limit: without a provider, a managed dimension whose noise range exceeds
+  `MaxYApi.MAX_FULL_EVALUATION_NOISE_HEIGHT` (2048) is refused. All dimensions load at server start,
+  so the violation is only recorded and logged at load; entering the dimension (portal or `/tp`,
+  `EntityTravelToDimensionEvent`) is cancelled, players are saved where they are, and the server
+  crashes on its next tick with the MaxY report. A player saved inside such a dimension is moved to
+  the overworld spawn at login first. Metadata generation requested there also triggers the crash.
+- API, batch 1 (`com.maxy.api.ColumnNoiseProvider`, registered per noise settings key with
+  `MaxYApi.registerColumnNoiseProvider`): a generator supplies the declared column values itself
+  (every heightmap type, the NOISE-stage profile) and is exempt from the limit. Values must equal the
+  full evaluation; malformed data is rejected. Later batches declare further column-level values
+  (for example the preliminary surface) the same way.
+- No second evaluation: the column pass also records the exact blocks `doFill` writes and its
+  fluid post-processing marks (`ColumnNoiseBlocks`, run-length per block column, in memory only).
+  Section NOISE decodes its 16 blocks from them instead of evaluating the noise again; it falls back
+  to `fillFromNoise` when the metadata came from disk or a provider, or the generator overrides
+  `fillFromNoise`. A mixin into vanilla `doFill` that changes blocks is not seen by either the column
+  pass or the decode.
+- SURFACE reads nothing below its section: vanilla's per-column loop stops at the section bottom,
+  and the stone-run bottom below a block (`stoneDepthBelow`, CEILING conditions) comes from the
+  profile when the run continues below the section, exact for any rule offset (the former 16-block
+  window assumed vanilla's small CEILING thresholds).
+- Vanilla BIOMES is skipped for managed columns (unless the generator overrides `createBiomes`):
+  it filled every section of the column. A section fills its own biomes at section NOISE; until a
+  section is loaded, `ChunkAccess.getNoiseBiome` answers from the biome source (the same values),
+  so fresh, unloaded and reloaded placeholder sections no longer report plains.
+
 ### 5.3 High-risk API boundaries
 
 - Passing a partial-column `ChunkAccess`/`WorldGenRegion` to a mod that expects a complete column

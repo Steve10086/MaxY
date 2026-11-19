@@ -24,7 +24,16 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ChunkAccess.class)
-public abstract class ChunkAccessMixin {
+public abstract class ChunkAccessMixin implements com.maxy.section.generation.NoiseBiomeChunk {
+    @org.spongepowered.asm.mixin.Unique
+    @javax.annotation.Nullable
+    private volatile ServerLevel maxy$noiseBiomeLevel;
+
+    @Override
+    public void maxy$useNoiseBiomes(ServerLevel level) {
+        this.maxy$noiseBiomeLevel = level;
+    }
+
     @Inject(
             method = "getSections",
             at = @At("HEAD"))
@@ -82,6 +91,41 @@ public abstract class ChunkAccessMixin {
                     z,
                     exception);
         }
+    }
+
+    /**
+     * Runs after {@link #maxy$ensureNoiseBiomeSection}. Managed columns skip vanilla's BIOMES
+     * step, so a section that is not loaded holds no biomes (a fresh ProtoChunk, a placeholder
+     * after unload or reload): its biome comes from the biome source, which is what its section
+     * generation fills. A LevelChunk is only answered on the server thread, where the loaded set is
+     * read; elsewhere it keeps the section's own value.
+     */
+    @Inject(
+            method = "getNoiseBiome(III)Lnet/minecraft/core/Holder;",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void maxy$placeholderNoiseBiome(
+            int x, int y, int z, CallbackInfoReturnable<Holder<Biome>> cir) {
+        ChunkAccess self = (ChunkAccess) (Object) this;
+        ServerLevel level = this.maxy$noiseBiomeLevel;
+        int minQuartY = QuartPos.fromBlock(self.getMinBuildHeight());
+        int clampedY = Mth.clamp(y, minQuartY, minQuartY + QuartPos.fromBlock(self.getHeight()) - 1);
+        if (level == null) {
+            if (!(self instanceof LevelChunk chunk)
+                    || !(chunk.getLevel() instanceof ServerLevel serverLevel)
+                    || serverLevel.getServer() == null
+                    || !serverLevel.getServer().isSameThread()
+                    || !com.maxy.section.generation.SectionWorldgenEntry.ownsBiomes(serverLevel)) {
+                return;
+            }
+            SectionRuntime runtime = SectionRuntime.get(serverLevel);
+            if (runtime == null || runtime.isSectionLoaded(SectionPos.asLong(
+                    chunk.getPos().x, QuartPos.toSection(clampedY), chunk.getPos().z))) {
+                return;
+            }
+            level = serverLevel;
+        }
+        cir.setReturnValue(com.maxy.section.generation.SectionWorldgenEntry.noiseBiome(level, x, clampedY, z));
     }
 
     @Inject(

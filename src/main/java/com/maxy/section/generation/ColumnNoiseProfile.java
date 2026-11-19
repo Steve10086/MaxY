@@ -143,6 +143,34 @@ public final class ColumnNoiseProfile {
         return ((long) stoneAbove << 32) | (waterHeight & 0xFFFFFFFFL);
     }
 
+    /**
+     * Bottom of the solid (non-air, non-fluid) run containing {@code y}: the lowest {@code b} with
+     * every block of {@code [b, y]} solid, i.e. vanilla {@code buildSurface}'s stone-run bottom
+     * ({@code SurfaceSystem.isStone}). {@code y + 1} when {@code y} itself is not solid. Below
+     * {@link #minY()} the column is air, as in vanilla's chunk. Costs {@code O(runs)}.
+     */
+    public int solidRunBottom(int localX, int localZ, int y) {
+        int column = column(localX, localZ);
+        int start = this.offsets[column];
+        int end = this.offsets[column + 1];
+        int bottom = y + 1;
+        for (int run = start; run < end; run++) {
+            int runBottom = run + 1 < end ? this.tops[run + 1] + 1 : this.minY;
+            if (runBottom > y) {
+                continue;
+            }
+            byte category = this.categories[run];
+            if (category != DEFAULT_SOLID && category != OTHER_SOLID) {
+                break;
+            }
+            if (run == start && y > this.tops[run]) {
+                break;
+            }
+            bottom = runBottom;
+        }
+        return bottom;
+    }
+
     private static int column(int localX, int localZ) {
         if (localX < 0 || localX >= ColumnMetadata.COLUMN_WIDTH
                 || localZ < 0 || localZ >= ColumnMetadata.COLUMN_WIDTH) {

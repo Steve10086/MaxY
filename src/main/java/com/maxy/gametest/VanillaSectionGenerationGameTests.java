@@ -432,6 +432,72 @@ public final class VanillaSectionGenerationGameTests {
         helper.succeed();
     }
 
+    /**
+     * Section NOISE decoded from the column metadata's exact blocks must equal evaluating the
+     * section's noise with fillFromNoise: blocks and post-processing marks, every section.
+     */
+    @GameTest(template = "empty", timeoutTicks = 600)
+    public static void decodedNoiseSectionMatchesFillFromNoise(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        String failure = null;
+        int decoded = 0;
+        try {
+            for (ChunkPos chunkPos : new ChunkPos[] {new ChunkPos(1660, 1600), new ChunkPos(1700, 1640), new ChunkPos(2100, 1500)}) {
+                com.maxy.section.generation.ColumnMetadata metadata = com.maxy.section.generation.ColumnMetadata.generate(
+                        level, chunkPos, generator, randomState, level.structureManager());
+                com.maxy.MaxYMod.LOGGER.info("Column {} NOISE blocks: {} runs", chunkPos, metadata.noiseBlocks().runCount());
+                for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection() && failure == null; sectionY++) {
+                    VanillaSectionGenerationSession.setNoiseBlockDecodeEnabled(false);
+                    VanillaSectionGenerationSession evaluated = noiseOnly(level, generator, randomState, chunkPos, sectionY);
+                    VanillaSectionGenerationSession.setNoiseBlockDecodeEnabled(true);
+                    VanillaSectionGenerationSession decodedSession = noiseOnly(level, generator, randomState, chunkPos, sectionY);
+                    if (evaluated == null) {
+                        continue;
+                    }
+                    decoded++;
+                    for (int i = 0; i < 4096 && failure == null; i++) {
+                        int x = i & 15;
+                        int y = (i >> 8) & 15;
+                        int z = (i >> 4) & 15;
+                        BlockState expected = evaluated.targetSection().getBlockState(x, y, z);
+                        BlockState actual = decodedSession.targetSection().getBlockState(x, y, z);
+                        if (expected != actual) {
+                            failure = chunkPos + " section " + sectionY + " local " + x + "," + y + "," + z + ": "
+                                    + expected + " vs " + actual;
+                        }
+                    }
+                    if (failure == null && !new java.util.HashSet<>(evaluated.postProcessing())
+                            .equals(new java.util.HashSet<>(decodedSession.postProcessing()))) {
+                        failure = chunkPos + " section " + sectionY + " post-processing marks differ: "
+                                + evaluated.postProcessing().size() + " vs " + decodedSession.postProcessing().size();
+                    }
+                }
+            }
+        } finally {
+            VanillaSectionGenerationSession.setNoiseBlockDecodeEnabled(true);
+        }
+        helper.assertTrue(failure == null, "Decoded NOISE differs: " + failure);
+        helper.assertTrue(decoded > 0, "No noise-covered section was compared");
+        helper.succeed();
+    }
+
+    @javax.annotation.Nullable
+    private static VanillaSectionGenerationSession noiseOnly(
+            ServerLevel level, NoiseBasedChunkGenerator generator, RandomState randomState, ChunkPos chunkPos, int sectionY) {
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFinalStateSource finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                column.getPos(), column.getMinSection(), column.getMaxSection(), sectionY);
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, finalState);
+        if (!session.hasNoiseCoverage()) {
+            return null;
+        }
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.NOISE);
+        return session;
+    }
+
     @javax.annotation.Nullable
     private static LevelChunkSection surfaceOnly(
             ServerLevel level, NoiseBasedChunkGenerator generator, RandomState randomState, ChunkPos chunkPos, int sectionY) {

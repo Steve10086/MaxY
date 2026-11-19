@@ -35,6 +35,10 @@ public final class ColumnMetadata {
     private final Holder<Biome>[] surfaceBiomes;
     @Nullable
     private final ColumnNoiseProfile noiseProfile;
+    // ponytail: in memory only (not persisted); metadata loaded from disk makes section NOISE
+    // evaluate its noise again, which is correct, just not deduplicated.
+    @Nullable
+    private final ColumnNoiseBlocks noiseBlocks;
     private final int minBlockX;
     private final int minBlockZ;
 
@@ -68,6 +72,17 @@ public final class ColumnMetadata {
             Map<Heightmap.Types, int[]> heights,
             Holder<Biome>[] surfaceBiomes,
             @Nullable ColumnNoiseProfile noiseProfile) {
+        this(columnKey, minSection, maxSection, heights, surfaceBiomes, noiseProfile, null);
+    }
+
+    public ColumnMetadata(
+            long columnKey,
+            int minSection,
+            int maxSection,
+            Map<Heightmap.Types, int[]> heights,
+            Holder<Biome>[] surfaceBiomes,
+            @Nullable ColumnNoiseProfile noiseProfile,
+            @Nullable ColumnNoiseBlocks noiseBlocks) {
         if (maxSection <= minSection) {
             throw new IllegalArgumentException("Column section range must not be empty");
         }
@@ -93,6 +108,7 @@ public final class ColumnMetadata {
         }
         this.surfaceBiomes = surfaceBiomes.clone();
         this.noiseProfile = noiseProfile;
+        this.noiseBlocks = noiseBlocks;
         this.minBlockX = ChunkPos.getX(columnKey) * COLUMN_WIDTH;
         this.minBlockZ = ChunkPos.getZ(columnKey) * COLUMN_WIDTH;
     }
@@ -170,14 +186,16 @@ public final class ColumnMetadata {
 
         Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
         ColumnNoiseProfile noiseProfile = null;
+        ColumnNoiseBlocks noiseBlocks = null;
         if (generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
             // One shared noise pass yields every heightmap and the raw NOISE-stage profile used
             // by section SURFACE. It is also far cheaper than 256 getBaseHeight calls, so the
             // surface-only fixture variant uses it as well.
             ColumnHeightmapSampler.Result sampled =
-                    ColumnHeightmapSampler.sample(level, columnPos, noiseGenerator, randomState, structureManager);
+                    ColumnHeightmapSampler.sample(level, columnPos, noiseGenerator, randomState, structureManager, allHeightmaps);
             heights.putAll(sampled.heights());
             noiseProfile = sampled.noiseProfile();
+            noiseBlocks = sampled.blocks();
         } else {
             int[] surface = new int[SURFACE_VALUE_COUNT];
             for (int z = 0; z < COLUMN_WIDTH; z++) {
@@ -241,7 +259,8 @@ public final class ColumnMetadata {
                 level.getMaxSection(),
                 heights,
                 biomes,
-                noiseProfile);
+                noiseProfile,
+                noiseBlocks);
     }
 
     public long columnKey() {
@@ -311,6 +330,12 @@ public final class ColumnMetadata {
     @Nullable
     public ColumnNoiseProfile noiseProfile() {
         return this.noiseProfile;
+    }
+
+    /** Exact NOISE-stage blocks for section NOISE to decode, or null (see {@link ColumnNoiseBlocks}). */
+    @Nullable
+    public ColumnNoiseBlocks noiseBlocks() {
+        return this.noiseBlocks;
     }
 
     public int surfaceValueCount() {

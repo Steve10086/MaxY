@@ -47,6 +47,12 @@ public abstract class SurfaceSystemMixin {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededStoneAbove(value) : value;
     }
 
+    /** Slot 26 is {@code k2}, the stone-run bottom; ordinal 1 is {@code k2 = WAY_BELOW_MIN_Y} before its scan. */
+    @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 1), index = 26)
+    private int maxy$exactCeilingStoneBottom(int value, @Local(argsOnly = true) ChunkAccess chunk) {
+        return chunk instanceof VanillaSectionTargetChunkAccess target ? target.ceilingStoneBottom(value) : value;
+    }
+
     @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 0), index = 25)
     private int maxy$seedWaterHeight(int value, @Local(argsOnly = true) ChunkAccess chunk) {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededWaterHeight(value) : value;

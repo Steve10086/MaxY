@@ -135,6 +135,10 @@ public final class SectionRuntime {
     private final Long2ObjectOpenHashMap<VanillaSectionStructureIndex.ColumnStructureData> structureColumns;
     // Neighbour columns with an outstanding STRUCTURE_REFERENCES request (server thread only).
     private final LongOpenHashSet structureColumnRequests = new LongOpenHashSet();
+    @Nullable
+    private volatile String noiseRangeViolation;
+    @Nullable
+    private static volatile String pendingCrash;
     // World writes (vanilla setBlock: portals, the End podium, commands) into sections that are not
     // generated yet, replayed once the section is loaded so generation does not swallow them.
     private final Long2ObjectOpenHashMap<java.util.LinkedHashMap<BlockPos, BlockState>> pendingWorldWrites =
@@ -378,9 +382,63 @@ public final class SectionRuntime {
     }
 
     public static void onLevelLoad(ServerLevel level) {
-        RUNTIMES.computeIfAbsent(level, key -> new SectionRuntime(level));
+        SectionRuntime runtime = RUNTIMES.computeIfAbsent(level, key -> new SectionRuntime(level));
         if (SectionWorldgenEntry.isManaged(level)) {
             raisePlayerTicketThrottle(level, Config.MANAGED_COLUMN_LOAD_CONCURRENCY.get());
+            // All dimensions load at server start, so an over-limit dimension must not crash here
+            // (the world could never be opened again): the crash comes when a player enters it or
+            // generation is requested there, before anything is generated.
+            runtime.noiseRangeViolation = noiseRangeViolation(level);
+            if (runtime.noiseRangeViolation != null) {
+                MaxYMod.LOGGER.error(runtime.noiseRangeViolation);
+            }
+        }
+    }
+
+    /**
+     * Managed dimensions evaluate the generator's noise over its whole noise range per column
+     * (heightmaps and the NOISE profile). Above {@link com.maxy.api.MaxYApi#MAX_FULL_EVALUATION_NOISE_HEIGHT}
+     * blocks that is refused unless the generator registered a {@link com.maxy.api.ColumnNoiseProvider}.
+     */
+    @Nullable
+    private static String noiseRangeViolation(ServerLevel level) {
+        if (!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator)
+                || com.maxy.api.MaxYApi.columnNoiseProvider(generator) != null) {
+            return null;
+        }
+        int height = generator.generatorSettings().value().noiseSettings().clampToHeightAccessor(level).height();
+        if (height <= com.maxy.api.MaxYApi.MAX_FULL_EVALUATION_NOISE_HEIGHT) {
+            return null;
+        }
+        return "MaxY: dimension " + level.dimension().location() + " has a noise range of " + height
+                + " blocks; MaxY evaluates at most " + com.maxy.api.MaxYApi.MAX_FULL_EVALUATION_NOISE_HEIGHT
+                + " per column without a ColumnNoiseProvider for its noise settings"
+                + " (com.maxy.api.MaxYApi.registerColumnNoiseProvider). Generation there is refused.";
+    }
+
+    /** The noise-range violation of this dimension, or null when it may generate. */
+    @Nullable
+    public String noiseRangeViolation() {
+        return this.noiseRangeViolation;
+    }
+
+    /**
+     * Crashes the server on its next tick with {@code message}. Thrown from a server tick handler
+     * so it reaches MinecraftServer's crash handling (a command or task would swallow it), whose
+     * shutdown then saves players where they are.
+     */
+    public static void requestCrash(String message) {
+        if (pendingCrash == null) {
+            pendingCrash = message;
+        }
+    }
+
+    public static void crashIfRequested() {
+        String message = pendingCrash;
+        if (message != null) {
+            pendingCrash = null;
+            throw new net.minecraft.ReportedException(net.minecraft.CrashReport.forThrowable(
+                    new IllegalStateException(message), "MaxY generator noise range limit"));
         }
     }
 
@@ -516,6 +574,10 @@ public final class SectionRuntime {
      * the only place allowed to produce a missing metadata snapshot; section stages only read it.
      */
     public ColumnMetadata initializeColumnMetadata(long chunkKey) {
+        if (this.noiseRangeViolation != null) {
+            requestCrash(this.noiseRangeViolation);
+            throw new ColumnMetadataUnavailableException(chunkKey, this.noiseRangeViolation);
+        }
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
         if (existing != null && !this.needsNoiseProfile(existing)) {
             return existing;
@@ -574,6 +636,11 @@ public final class SectionRuntime {
                     columnPos.toLong(), "no MaxY runtime is registered for the level");
         }
         long chunkKey = columnPos.toLong();
+        if (runtime.noiseRangeViolation != null) {
+            requestCrash(runtime.noiseRangeViolation);
+            return CompletableFuture.failedFuture(
+                    new ColumnMetadataUnavailableException(chunkKey, runtime.noiseRangeViolation));
+        }
         runtime.columnNoiseStart.putIfAbsent(chunkKey, System.nanoTime());
         ColumnMetadata existing = runtime.columnMetadata.get(chunkKey);
         if (existing == null) {

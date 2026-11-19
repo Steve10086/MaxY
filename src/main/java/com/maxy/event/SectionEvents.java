@@ -36,6 +36,51 @@ public final class SectionEvents {
     }
 
     @SubscribeEvent
+    public static void onServerTickPost(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
+        SectionRuntime.crashIfRequested();
+    }
+
+    /**
+     * Entering a dimension whose noise range MaxY refuses: the travel is cancelled, so the player
+     * stays where they were, players are saved there, and the server crashes on its next tick.
+     */
+    @SubscribeEvent
+    public static void onTravelToDimension(net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        ServerLevel target = player.server.getLevel(event.getDimension());
+        SectionRuntime runtime = target == null ? null : SectionRuntime.get(target);
+        String violation = runtime == null ? null : runtime.noiseRangeViolation();
+        if (violation == null) {
+            return;
+        }
+        event.setCanceled(true);
+        player.server.getPlayerList().saveAll();
+        SectionRuntime.requestCrash(violation + " Player " + player.getGameProfile().getName()
+                + " was kept at " + player.blockPosition() + " in " + player.level().dimension().location() + ".");
+    }
+
+    /** Logging in inside a refused dimension (saved there earlier): moved to the overworld spawn first. */
+    @SubscribeEvent
+    public static void onPlayerLoggedInRefusedDimension(PlayerEvent.PlayerLoggedInEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        SectionRuntime runtime = SectionRuntime.get(player.serverLevel());
+        String violation = runtime == null ? null : runtime.noiseRangeViolation();
+        if (violation == null) {
+            return;
+        }
+        ServerLevel overworld = player.server.overworld();
+        net.minecraft.core.BlockPos spawn = overworld.getSharedSpawnPos();
+        player.teleportTo(overworld, spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, player.getYRot(), player.getXRot());
+        player.server.getPlayerList().saveAll();
+        SectionRuntime.requestCrash(violation + " Player " + player.getGameProfile().getName()
+                + " was in that dimension at login and was moved to the overworld spawn.");
+    }
+
+    @SubscribeEvent
     public static void onLevelLoad(LevelEvent.Load event) {
         if (event.getLevel() instanceof ServerLevel level) {
             SectionRuntime.onLevelLoad(level);

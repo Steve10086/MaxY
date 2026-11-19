@@ -43,7 +43,7 @@ SURFACE 目标外读取返回 final state/空气而非原版的 NOISE 原始方�
 - 新增 `ColumnNoiseProfile`（每个 block column 的 NOISE 阶段 run-length：AIR/DEFAULT_SOLID/OTHER_SOLID/WATER/LAVA），
   由 `ColumnHeightmapSampler` 同一遍噪声产出，存在 `ColumnMetadata`，`ColumnMetadataStorage` 格式升到 v2（可选字段）。
 - SURFACE 期间 `beginSurfacePass/endSurfacePass`：同列目标外读取走 profile（目标上方固体返回非默认固体以跳过规则求值，下方返回默认方块）；
-  facade 的 `getMinBuildHeight()` 临时报告 `targetMin - 16`（`SURFACE_SCAN_BELOW_TARGET`）。
+  facade 的 `getMinBuildHeight()` 临时报告 `targetMin`；石头段下沿 `k2` 越过区段底时由 profile 给出精确值（2026-11-19 去掉了 16 格窗口）。
 - 有 profile 时所有噪声覆盖 section 都跑 SURFACE；无 profile 退回旧闸门。
 - `SectionGenRegion` 的 min/height 改为世界高度（surface 的 `WorldGenerationContext` 来源）。
 - `SectionRuntime.initializeColumnMetadata` 对缺 profile 的旧记录重新生成并清掉 `generationColumns` 缓存。

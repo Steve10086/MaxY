@@ -37,15 +37,8 @@ final class ColumnHeightmapSampler {
     private ColumnHeightmapSampler() {
     }
 
-    record Result(Map<Heightmap.Types, int[]> heights, ColumnNoiseProfile noiseProfile) {
-    }
-
-    static Result sample(
-            ServerLevel level,
-            ChunkPos columnPos,
-            NoiseBasedChunkGenerator generator,
-            RandomState randomState) {
-        return sample(level, columnPos, generator, randomState, level.structureManager());
+    /** {@code blocks} is null when not requested or when a {@code ColumnNoiseProvider} supplied the data. */
+    record Result(Map<Heightmap.Types, int[]> heights, ColumnNoiseProfile noiseProfile, @javax.annotation.Nullable ColumnNoiseBlocks blocks) {
     }
 
     /**
@@ -58,10 +51,11 @@ final class ColumnHeightmapSampler {
             ChunkPos columnPos,
             NoiseBasedChunkGenerator generator,
             RandomState randomState,
-            net.minecraft.world.level.StructureManager structureManager) {
+            net.minecraft.world.level.StructureManager structureManager,
+            boolean recordBlocks) {
         long start = System.nanoTime();
         try {
-            return sampleTimed(level, columnPos, generator, randomState, structureManager);
+            return sampleTimed(level, columnPos, generator, randomState, structureManager, recordBlocks);
         } finally {
             GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.COLUMN_METADATA, start);
         }
@@ -72,11 +66,17 @@ final class ColumnHeightmapSampler {
             ChunkPos columnPos,
             NoiseBasedChunkGenerator generator,
             RandomState randomState,
-            net.minecraft.world.level.StructureManager structureManager) {
+            net.minecraft.world.level.StructureManager structureManager,
+            boolean recordBlocks) {
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
         LevelHeightAccessor heightAccessor =
                 LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
         NoiseSettings noiseSettings = settings.noiseSettings().clampToHeightAccessor(heightAccessor);
+        com.maxy.api.ColumnNoiseProvider provider = com.maxy.api.MaxYApi.columnNoiseProvider(generator);
+        if (provider != null) {
+            return fromProvider(provider.sample(new com.maxy.api.ColumnNoiseProvider.Request(
+                    level, columnPos, generator, randomState, structureManager, noiseSettings)), columnPos);
+        }
         int cellWidth = noiseSettings.getCellWidth();
         int cellHeight = noiseSettings.getCellHeight();
         if (cellWidth <= 0 || cellHeight <= 0 || 16 % cellWidth != 0) {
@@ -108,6 +108,8 @@ final class ColumnHeightmapSampler {
 
         BlockState defaultBlock = settings.defaultBlock();
         ColumnNoiseProfile.Builder profile = new ColumnNoiseProfile.Builder(noiseSettings.minY());
+        ColumnNoiseBlocks.Builder blocks = recordBlocks ? new ColumnNoiseBlocks.Builder(noiseSettings.minY()) : null;
+        Aquifer aquifer = noiseChunk.aquifer();
 
         accessor.maxy$initializeForFirstCellX();
 
@@ -135,6 +137,13 @@ final class ColumnHeightmapSampler {
                                     state = defaultBlock;
                                 }
                                 profile.accept(localX, localZ, blockY, category(state, defaultBlock));
+                                if (blocks != null) {
+                                    blocks.accept(localX, localZ, blockY, state);
+                                    // doFill's post-processing mark, read right after this block's substance.
+                                    if (aquifer.shouldScheduleFluidUpdate() && !state.getFluidState().isEmpty()) {
+                                        blocks.markPostProcessing(localX, localZ, blockY);
+                                    }
+                                }
                                 if (state.isAir()) {
                                     continue;
                                 }
@@ -156,7 +165,25 @@ final class ColumnHeightmapSampler {
             accessor.maxy$swapSlices();
         }
         accessor.maxy$stopInterpolation();
-        return new Result(heights, profile.build());
+        return new Result(heights, profile.build(), blocks == null ? null : blocks.build());
+    }
+
+    /** A provider's data, checked against the declared shape: wrong data must not reach generation. */
+    private static Result fromProvider(com.maxy.api.ColumnNoiseProvider.Data data, ChunkPos columnPos) {
+        if (data == null || data.heights() == null || data.profile() == null) {
+            throw new IllegalStateException("ColumnNoiseProvider returned no data for column " + columnPos);
+        }
+        Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
+        for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+            int[] values = data.heights().get(type);
+            if (values == null || values.length != ColumnMetadata.SURFACE_VALUE_COUNT) {
+                throw new IllegalStateException(
+                        "ColumnNoiseProvider heightmap " + type + " for column " + columnPos + " must have "
+                                + ColumnMetadata.SURFACE_VALUE_COUNT + " values");
+            }
+            heights.put(type, values.clone());
+        }
+        return new Result(heights, data.profile(), null);
     }
 
     static byte category(BlockState state, BlockState defaultBlock) {
