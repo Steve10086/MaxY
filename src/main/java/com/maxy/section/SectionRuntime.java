@@ -398,12 +398,13 @@ public final class SectionRuntime {
     /**
      * Managed dimensions evaluate the generator's noise over its whole noise range per column
      * (heightmaps and the NOISE profile). Above {@link com.maxy.api.MaxYApi#MAX_FULL_EVALUATION_NOISE_HEIGHT}
-     * blocks that is refused unless the generator registered a {@link com.maxy.api.ColumnNoiseProvider}.
+     * blocks that is refused unless the generator declares a {@link com.maxy.api.ColumnNoiseWindow}
+     * (whose size is checked per column).
      */
     @Nullable
     private static String noiseRangeViolation(ServerLevel level) {
         if (!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator)
-                || com.maxy.api.MaxYApi.columnNoiseProvider(generator) != null) {
+                || com.maxy.api.MaxYApi.columnNoiseWindow(generator) != null) {
             return null;
         }
         int height = generator.generatorSettings().value().noiseSettings().clampToHeightAccessor(level).height();
@@ -412,8 +413,8 @@ public final class SectionRuntime {
         }
         return "MaxY: dimension " + level.dimension().location() + " has a noise range of " + height
                 + " blocks; MaxY evaluates at most " + com.maxy.api.MaxYApi.MAX_FULL_EVALUATION_NOISE_HEIGHT
-                + " per column without a ColumnNoiseProvider for its noise settings"
-                + " (com.maxy.api.MaxYApi.registerColumnNoiseProvider). Generation there is refused.";
+                + " per column without a ColumnNoiseWindow for its noise settings"
+                + " (com.maxy.api.MaxYApi.registerColumnNoiseWindow). Generation there is refused.";
     }
 
     /** The noise-range violation of this dimension, or null when it may generate. */
@@ -431,6 +432,14 @@ public final class SectionRuntime {
         if (pendingCrash == null) {
             pendingCrash = message;
         }
+    }
+
+    /** Removes and returns a requested crash; GameTests that provoke one on purpose. */
+    @Nullable
+    public static String takeRequestedCrash() {
+        String message = pendingCrash;
+        pendingCrash = null;
+        return message;
     }
 
     public static void crashIfRequested() {

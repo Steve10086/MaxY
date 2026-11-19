@@ -30,6 +30,12 @@ public final class SectionEvents {
     private SectionEvents() {
     }
 
+    /** Before levels load: MaxY's own column windows for vanilla's overworld-family generators. */
+    @SubscribeEvent
+    public static void onServerAboutToStart(net.neoforged.neoforge.event.server.ServerAboutToStartEvent event) {
+        com.maxy.section.generation.VanillaColumnWindows.registerFor(event.getServer().registryAccess());
+    }
+
     @SubscribeEvent
     public static void onServerStarted(ServerStartedEvent event) {
         SectionRuntime.onServerStarted(event.getServer());

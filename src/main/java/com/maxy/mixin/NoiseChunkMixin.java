@@ -55,16 +55,18 @@ public abstract class NoiseChunkMixin implements PreliminarySurfaceLevels.Target
     @WrapOperation(
             method = "computePreliminarySurfaceLevel",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/levelgen/NoiseSettings;minY()I"))
-    private int maxy$fullRangeMinY(NoiseSettings settings, Operation<Integer> original) {
+    private int maxy$fullRangeMinY(NoiseSettings settings, Operation<Integer> original,
+            @com.llamalad7.mixinextras.sugar.Local(argsOnly = true) long packedColumnPos) {
         PreliminarySurfaceLevels levels = this.maxy$preliminarySurfaceLevels;
-        return levels != null ? levels.minY() : original.call(settings);
+        return levels != null ? levels.range(packedColumnPos).minY() : original.call(settings);
     }
 
     @WrapOperation(
             method = "computePreliminarySurfaceLevel",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/levelgen/NoiseSettings;height()I"))
-    private int maxy$fullRangeHeight(NoiseSettings settings, Operation<Integer> original) {
+    private int maxy$fullRangeHeight(NoiseSettings settings, Operation<Integer> original,
+            @com.llamalad7.mixinextras.sugar.Local(argsOnly = true) long packedColumnPos) {
         PreliminarySurfaceLevels levels = this.maxy$preliminarySurfaceLevels;
-        return levels != null ? levels.height() : original.call(settings);
+        return levels != null ? levels.range(packedColumnPos).height() : original.call(settings);
     }
 }

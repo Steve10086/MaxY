@@ -49,6 +49,7 @@ public final class ColumnMetadataStorage implements AutoCloseable {
     private static final String BIOMES_TAG = "surface_biomes";
     private static final String NOISE_PROFILE_TAG = "noise_profile";
     private static final String NOISE_PROFILE_MIN_Y_TAG = "min_y";
+    private static final String NOISE_PROFILE_MAX_Y_TAG = "max_y";
     private static final String NOISE_PROFILE_OFFSETS_TAG = "offsets";
     private static final String NOISE_PROFILE_TOPS_TAG = "tops";
     private static final String NOISE_PROFILE_CATEGORIES_TAG = "categories";
@@ -141,6 +142,9 @@ public final class ColumnMetadataStorage implements AutoCloseable {
                 try {
                     noiseProfile = new ColumnNoiseProfile(
                             profileTag.getInt(NOISE_PROFILE_MIN_Y_TAG),
+                            profileTag.contains(NOISE_PROFILE_MAX_Y_TAG, Tag.TAG_INT)
+                                    ? profileTag.getInt(NOISE_PROFILE_MAX_Y_TAG)
+                                    : Integer.MAX_VALUE,
                             profileTag.getIntArray(NOISE_PROFILE_OFFSETS_TAG),
                             profileTag.getIntArray(NOISE_PROFILE_TOPS_TAG),
                             profileTag.getByteArray(NOISE_PROFILE_CATEGORIES_TAG));
@@ -206,6 +210,7 @@ public final class ColumnMetadataStorage implements AutoCloseable {
             if (noiseProfile != null) {
                 CompoundTag profileTag = new CompoundTag();
                 profileTag.putInt(NOISE_PROFILE_MIN_Y_TAG, noiseProfile.minY());
+                profileTag.putInt(NOISE_PROFILE_MAX_Y_TAG, noiseProfile.maxY());
                 profileTag.putIntArray(NOISE_PROFILE_OFFSETS_TAG, noiseProfile.offsetsView());
                 profileTag.putIntArray(NOISE_PROFILE_TOPS_TAG, noiseProfile.topsView());
                 profileTag.putByteArray(NOISE_PROFILE_CATEGORIES_TAG, noiseProfile.categoriesView());

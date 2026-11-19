@@ -585,7 +585,7 @@ public final class VanillaSectionGenerationSession {
                     settings,
                     globalFluidPicker(settings),
                     Blender.empty());
-            PreliminarySurfaceLevels.install(this.preparedNoiseChunk, this.randomState, settings, this.level);
+            PreliminarySurfaceLevels.install(this.preparedNoiseChunk, this.randomState, noiseGenerator(), this.level);
             this.noiseTargetChunk.setNoiseChunk(this.preparedNoiseChunk);
         }
         return this.noiseTargetChunk;
@@ -611,6 +611,7 @@ public final class VanillaSectionGenerationSession {
                 || metadata == null
                 || metadata.columnKey() != pos.toLong()
                 || metadata.noiseBlocks() == null
+                || !metadata.noiseBlocks().covers(SectionPos.sectionToBlockCoord(this.sectionY))
                 || OVERRIDES_FILL_FROM_NOISE.get(this.generator.getClass())) {
             return false;
         }
@@ -1149,7 +1150,7 @@ public final class VanillaSectionGenerationSession {
                     settings,
                     globalFluidPicker(settings),
                     Blender.empty());
-            PreliminarySurfaceLevels.install(this.noiseChunk, this.randomState, settings, this.level);
+            PreliminarySurfaceLevels.install(this.noiseChunk, this.randomState, noiseGenerator(), this.level);
         }
         return this.noiseChunk;
     }

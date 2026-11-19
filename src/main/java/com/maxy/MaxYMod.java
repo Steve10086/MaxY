@@ -70,6 +70,20 @@ public class MaxYMod {
         // Register the commonSetup method for modloading
         modEventBus.addListener(this::commonSetup);
 
+        // Dev testing: -Dmaxy.dev.columnWindow=<noise settings id>=<minY>:<maxY> declares a fixed
+        // ColumnNoiseWindow for those noise settings, without a separate generator mod.
+        String devWindow = System.getProperty("maxy.dev.columnWindow");
+        if (devWindow != null) {
+            String[] parts = devWindow.split("[=:]");
+            int minY = Integer.parseInt(parts[parts.length - 2]);
+            int maxY = Integer.parseInt(parts[parts.length - 1]);
+            com.maxy.api.MaxYApi.registerColumnNoiseWindow(
+                    net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.NOISE_SETTINGS,
+                            net.minecraft.resources.ResourceLocation.parse(devWindow.substring(0, devWindow.indexOf('=')))),
+                    (column, randomState) -> new com.maxy.api.ColumnNoiseWindow.Range(minY, maxY));
+            LOGGER.info("MaxY dev column window {}", devWindow);
+        }
+
         // Register the Deferred Register to the mod event bus so blocks get registered
         BLOCKS.register(modEventBus);
         // Register the Deferred Register to the mod event bus so items get registered

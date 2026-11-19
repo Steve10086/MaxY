@@ -122,7 +122,23 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
         this.surfaceColumnZ = localZ;
         ColumnNoiseProfile profile = this.reader.surfaceProfile();
         int targetMax = this.reader.targetMaxY();
-        if (!surfaceLoopSkipEnabled || !this.surfacePass || profile == null || vanillaHeight + 1 <= targetMax) {
+        if (!this.surfacePass || profile == null) {
+            return vanillaHeight;
+        }
+        if (targetMax - 1 > profile.maxY() || vanillaHeight <= this.reader.levelMinY()) {
+            // A ColumnNoiseWindow leaves real blocks the column data does not know: above the
+            // window's top, or in a block column where the window found no block (heightmap at the
+            // level bottom; below the window the continued category is air). The loop starts at
+            // the section top with air above, so the rules run on them. For exact column data both
+            // cases are air down to the section, where vanilla's loop state is these same seeds.
+            // (Elsewhere the loop keeps vanilla's start: SURFACE's badlands and iceberg
+            // extensions write above the heightmap before the loop and must not be counted.)
+            this.seededStoneAbove = 0;
+            this.seededWaterHeight = Integer.MIN_VALUE;
+            this.surfaceStateSeeded = true;
+            return targetMax - 2;
+        }
+        if (!surfaceLoopSkipEnabled || vanillaHeight + 1 <= targetMax) {
             return vanillaHeight;
         }
         long state = profile.surfaceScanState(localX, localZ, vanillaHeight + 1, targetMax);

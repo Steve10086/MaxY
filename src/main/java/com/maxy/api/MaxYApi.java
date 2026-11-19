@@ -10,42 +10,36 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 
-/**
- * Entry point of MaxY's generator API. Each batch declares, as an interface, which column-level
- * values a generator may supply in place of MaxY's full-column evaluation.
- *
- * <ul>
- *   <li>Batch 1: {@link ColumnNoiseProvider} (heightmaps and the NOISE-stage profile).</li>
- * </ul>
- */
+/** Entry point of MaxY's generator API. */
 public final class MaxYApi {
     /**
-     * Largest noise range (blocks, after clamping to the level) MaxY evaluates in full for one
-     * column. A managed dimension above it without a {@link ColumnNoiseProvider} crashes the server
-     * when a player enters it or generation is requested there, before anything is generated.
+     * Largest range (blocks) MaxY evaluates per column for column-level values: the whole noise
+     * range (after clamping to the level) without a {@link ColumnNoiseWindow}, else the window. A
+     * managed dimension above it crashes the server when a player enters it or generation is
+     * requested there, before anything is generated.
      */
     public static final int MAX_FULL_EVALUATION_NOISE_HEIGHT = 2048;
 
-    private static final Map<ResourceKey<NoiseGeneratorSettings>, ColumnNoiseProvider> COLUMN_NOISE =
+    private static final Map<ResourceKey<NoiseGeneratorSettings>, ColumnNoiseWindow> COLUMN_WINDOWS =
             new ConcurrentHashMap<>();
 
     private MaxYApi() {
     }
 
     /**
-     * Registers {@code provider} for every noise generator using {@code settings}; register during
-     * mod construction or common setup. Returns the provider it replaces, if any.
+     * Registers {@code window} for every noise generator using {@code settings}; register during
+     * mod construction or common setup. Null removes it. Returns the window it replaces, if any.
      */
     @Nullable
-    public static ColumnNoiseProvider registerColumnNoiseProvider(
-            ResourceKey<NoiseGeneratorSettings> settings, @Nullable ColumnNoiseProvider provider) {
+    public static ColumnNoiseWindow registerColumnNoiseWindow(
+            ResourceKey<NoiseGeneratorSettings> settings, @Nullable ColumnNoiseWindow window) {
         Objects.requireNonNull(settings, "settings");
-        return provider == null ? COLUMN_NOISE.remove(settings) : COLUMN_NOISE.put(settings, provider);
+        return window == null ? COLUMN_WINDOWS.remove(settings) : COLUMN_WINDOWS.put(settings, window);
     }
 
-    /** The provider for {@code generator}'s registered noise settings; inline settings have none. */
+    /** The window for {@code generator}'s registered noise settings; inline settings have none. */
     @Nullable
-    public static ColumnNoiseProvider columnNoiseProvider(NoiseBasedChunkGenerator generator) {
-        return generator.generatorSettings().unwrapKey().map(COLUMN_NOISE::get).orElse(null);
+    public static ColumnNoiseWindow columnNoiseWindow(NoiseBasedChunkGenerator generator) {
+        return generator.generatorSettings().unwrapKey().map(COLUMN_WINDOWS::get).orElse(null);
     }
 }

@@ -27,6 +27,7 @@ public final class ColumnNoiseBlocks {
     private static final int COLUMNS = ColumnMetadata.SURFACE_VALUE_COUNT;
 
     private final int minY;
+    private final int maxY;
     private final int[] offsets;
     private final int[] tops;
     private final int[] states;
@@ -34,13 +35,22 @@ public final class ColumnNoiseBlocks {
     /** {@code ((y - minY) << 8) | (z << 4) | x}, ascending, so a section's marks are one range. */
     private final int[] marks;
 
-    private ColumnNoiseBlocks(int minY, int[] offsets, int[] tops, int[] states, BlockState[] palette, int[] marks) {
+    private ColumnNoiseBlocks(int minY, int maxY, int[] offsets, int[] tops, int[] states, BlockState[] palette, int[] marks) {
         this.minY = minY;
+        this.maxY = maxY;
         this.offsets = offsets;
         this.tops = tops;
         this.states = states;
         this.palette = palette;
         this.marks = marks;
+    }
+
+    /**
+     * Whether the recorded range holds every block of the section starting at {@code sectionMinY}.
+     * Outside a ColumnNoiseWindow nothing was recorded: such sections evaluate their noise.
+     */
+    public boolean covers(int sectionMinY) {
+        return sectionMinY >= this.minY && sectionMinY + 15 <= this.maxY;
     }
 
     public int runCount() {
@@ -87,6 +97,7 @@ public final class ColumnNoiseBlocks {
     /** Collects blocks in sampler order: block columns may interleave, y strictly decreasing within one. */
     public static final class Builder {
         private final int minY;
+        private final int maxY;
         private final IntArrayList[] columnTops = new IntArrayList[COLUMNS];
         private final IntArrayList[] columnStates = new IntArrayList[COLUMNS];
         private final BlockState[] last = new BlockState[COLUMNS];
@@ -94,8 +105,9 @@ public final class ColumnNoiseBlocks {
         private final List<BlockState> palette = new ArrayList<>();
         private final IntArrayList marks = new IntArrayList();
 
-        public Builder(int minY) {
+        public Builder(int minY, int maxY) {
             this.minY = minY;
+            this.maxY = maxY;
             for (int column = 0; column < COLUMNS; column++) {
                 this.columnTops[column] = new IntArrayList(8);
                 this.columnStates[column] = new IntArrayList(8);
@@ -132,7 +144,7 @@ public final class ColumnNoiseBlocks {
             }
             int[] sortedMarks = this.marks.toIntArray();
             Arrays.sort(sortedMarks);
-            return new ColumnNoiseBlocks(this.minY, offsets, tops, states, this.palette.toArray(BlockState[]::new), sortedMarks);
+            return new ColumnNoiseBlocks(this.minY, this.maxY, offsets, tops, states, this.palette.toArray(BlockState[]::new), sortedMarks);
         }
     }
 }

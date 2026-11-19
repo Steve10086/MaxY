@@ -21,6 +21,7 @@
     "ChunkStatusTasksMixin",
     "InitialSpawnMixin",
     "NetherPortalExitMixin",
+    "NoiseColumnWindowMixin",
     "PoiManagerMixin",
     "PoiSectionAccessor",
     "PortalForcerMixin",

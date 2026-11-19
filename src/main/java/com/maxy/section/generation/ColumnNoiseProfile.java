@@ -21,6 +21,10 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
  * <p>Runs are stored top-down per block column: run {@code k} covers {@code tops[k]} down to
  * {@code tops[k + 1] + 1} (the last run continues to {@link #minY()}). Positions above the first
  * run or below {@link #minY()} are {@link #AIR}.</p>
+ *
+ * <p>{@link #maxY()} is the top of the evaluated range: the noise range, or a
+ * {@link com.maxy.api.ColumnNoiseWindow}'s top, above which the profile is air by declaration
+ * while sections there still hold real noise.</p>
  */
 public final class ColumnNoiseProfile {
     public static final byte AIR = 0;
@@ -35,11 +39,12 @@ public final class ColumnNoiseProfile {
     private static final int COLUMNS = ColumnMetadata.SURFACE_VALUE_COUNT;
 
     private final int minY;
+    private final int maxY;
     private final int[] offsets;
     private final int[] tops;
     private final byte[] categories;
 
-    public ColumnNoiseProfile(int minY, int[] offsets, int[] tops, byte[] categories) {
+    public ColumnNoiseProfile(int minY, int maxY, int[] offsets, int[] tops, byte[] categories) {
         Objects.requireNonNull(offsets, "offsets");
         Objects.requireNonNull(tops, "tops");
         Objects.requireNonNull(categories, "categories");
@@ -55,6 +60,7 @@ public final class ColumnNoiseProfile {
             }
         }
         this.minY = minY;
+        this.maxY = maxY;
         this.offsets = offsets.clone();
         this.tops = tops.clone();
         this.categories = categories.clone();
@@ -62,6 +68,11 @@ public final class ColumnNoiseProfile {
 
     public int minY() {
         return this.minY;
+    }
+
+    /** Top of the evaluated range (see the class comment). */
+    public int maxY() {
+        return this.maxY;
     }
 
     public int runCount() {
@@ -188,6 +199,7 @@ public final class ColumnNoiseProfile {
             return false;
         }
         return this.minY == profile.minY
+                && this.maxY == profile.maxY
                 && Arrays.equals(this.offsets, profile.offsets)
                 && Arrays.equals(this.tops, profile.tops)
                 && Arrays.equals(this.categories, profile.categories);
@@ -208,12 +220,18 @@ public final class ColumnNoiseProfile {
      */
     public static final class Builder {
         private final int minY;
+        private final int maxY;
         private final IntArrayList[] columnTops = new IntArrayList[COLUMNS];
         private final ByteArrayList[] columnCategories = new ByteArrayList[COLUMNS];
         private final byte[] last = new byte[COLUMNS];
 
         public Builder(int minY) {
+            this(minY, Integer.MAX_VALUE);
+        }
+
+        public Builder(int minY, int maxY) {
             this.minY = minY;
+            this.maxY = maxY;
             for (int index = 0; index < COLUMNS; index++) {
                 this.columnTops[index] = new IntArrayList(4);
                 this.columnCategories[index] = new ByteArrayList(4);
@@ -251,7 +269,7 @@ public final class ColumnNoiseProfile {
                     categories[offset + run] = columnCategory.getByte(run);
                 }
             }
-            return new ColumnNoiseProfile(this.minY, offsets, tops, categories);
+            return new ColumnNoiseProfile(this.minY, this.maxY, offsets, tops, categories);
         }
     }
 }

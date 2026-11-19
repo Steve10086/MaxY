@@ -40,38 +40,42 @@ public final class PreliminarySurfaceLevels {
     private static final Map<RandomState, PreliminarySurfaceLevels> BY_RANDOM_STATE =
             Collections.synchronizedMap(new WeakHashMap<>());
 
-    private final int minY;
-    private final int height;
+    private final NoiseSettings full;
+    private final net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator;
+    private final RandomState randomState;
     // Lock-free: aquifers on every worker query it; a synchronized LRU serialized them.
     private final java.util.concurrent.ConcurrentHashMap<Long, Integer> cache = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private PreliminarySurfaceLevels(NoiseSettings noiseSettings) {
-        this.minY = noiseSettings.minY();
-        this.height = noiseSettings.height();
-
+    private PreliminarySurfaceLevels(NoiseSettings noiseSettings,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator, RandomState randomState) {
+        this.full = noiseSettings;
+        this.generator = generator;
+        this.randomState = randomState;
     }
 
     /**
      * Makes {@code noiseChunk} scan the preliminary surface over the full noise range of
-     * {@code level}, as a whole-chunk NoiseChunk built for that level would.
+     * {@code level}, as a whole-chunk NoiseChunk built for that level would, or over the column's
+     * {@link com.maxy.api.ColumnNoiseWindow} when the generator declares one.
      */
     public static NoiseChunk install(
             NoiseChunk noiseChunk,
             RandomState randomState,
-            NoiseGeneratorSettings settings,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
             LevelHeightAccessor level) {
         PreliminarySurfaceLevels levels = BY_RANDOM_STATE.computeIfAbsent(randomState, state ->
-                new PreliminarySurfaceLevels(settings.noiseSettings().clampToHeightAccessor(level)));
+                new PreliminarySurfaceLevels(
+                        generator.generatorSettings().value().noiseSettings().clampToHeightAccessor(level), generator, state));
         ((Target) noiseChunk).maxy$setPreliminarySurfaceLevels(levels);
         return noiseChunk;
     }
 
-    public int minY() {
-        return this.minY;
-    }
-
-    public int height() {
-        return this.height;
+    /** Scan range for the quart column {@code packedColumnPos} (a ColumnPos of block coordinates). */
+    public NoiseSettings range(long packedColumnPos) {
+        return ColumnNoiseWindows.forColumn(this.generator, this.full,
+                net.minecraft.core.SectionPos.blockToSectionCoord(net.minecraft.server.level.ColumnPos.getX(packedColumnPos)),
+                net.minecraft.core.SectionPos.blockToSectionCoord(net.minecraft.server.level.ColumnPos.getZ(packedColumnPos)),
+                this.randomState);
     }
 
     /** Cached value for a packed quart column, or {@link #MISSING}. */
