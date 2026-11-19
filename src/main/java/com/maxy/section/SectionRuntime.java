@@ -1199,13 +1199,19 @@ public final class SectionRuntime {
     }
 
     public SectionAccessResult ensureSectionAccess(long pos, FullSectionStatus status) {
+        return this.ensureSectionAccess(pos, status, false);
+    }
+
+    /** {@code outsideViews}: a blocking read (generateNow) may reach sections no view covers. */
+    private SectionAccessResult ensureSectionAccess(long pos, FullSectionStatus status, boolean outsideViews) {
         Objects.requireNonNull(status, "status");
         if (status == FullSectionStatus.INACCESSIBLE) {
             throw new IllegalArgumentException("ensureSection only supports loadable statuses");
         }
 
         SectionHolder existing = this.sectionMap.getSection(pos);
-        if (!this.level.players().isEmpty() && !this.isWithinAnyView(pos) && !this.isForcedChunk(pos)) {
+        if (!this.level.players().isEmpty() && !this.isWithinAnyView(pos) && !this.isForcedChunk(pos)
+                && !outsideViews) {
             return new SectionAccessResult(SectionAccessStatus.STRICT_VIEW_REJECTED, existing, null, null);
         }
 
@@ -1277,6 +1283,110 @@ public final class SectionRuntime {
         return this.generatedSections.containsAtLeast(
                 SectionPos.of(pos),
                 SectionStatus.FEATURES);
+    }
+
+    // Generate-on-read scope (server thread only), see generatingReads.
+    private static int generateOnReadDepth;
+    private static int generateOnReadMinY = Integer.MIN_VALUE;
+    private static int generateOnReadMaxY = Integer.MAX_VALUE;
+    private static boolean generateOnReadGaveUp;
+    private static final long GENERATE_NOW_TIMEOUT_NANOS = 30_000_000_000L;
+
+    /**
+     * Runs a vanilla search that needs real blocks (initial spawn, player spawn, portal exit) the
+     * way vanilla runs it on whole chunks: inside this scope a read of a section that is awaiting
+     * generation, or saved but not loaded, generates/loads and installs it first, as vanilla's
+     * blocking {@code getChunk} does for a chunk. Only sections whose blocks lie in
+     * {@code [minY, maxY]} are generated; reads outside stay as before (air).
+     */
+    public static <T> T generatingReads(int minY, int maxY, java.util.function.Supplier<T> search) {
+        int outerMin = generateOnReadMinY;
+        int outerMax = generateOnReadMaxY;
+        boolean outerGaveUp = generateOnReadGaveUp;
+        generateOnReadDepth++;
+        generateOnReadGaveUp = false;
+        generateOnReadMinY = minY;
+        generateOnReadMaxY = maxY;
+        try {
+            return search.get();
+        } finally {
+            generateOnReadDepth--;
+            generateOnReadMinY = outerMin;
+            generateOnReadMaxY = outerMax;
+            generateOnReadGaveUp = outerGaveUp;
+        }
+    }
+
+    /** Whether a read at block {@code y} generates its section first (see {@link #generatingReads}). */
+    public static boolean generatesOnRead(int y) {
+        return generateOnReadDepth > 0 && !generateOnReadGaveUp && y >= generateOnReadMinY && y <= generateOnReadMaxY;
+    }
+
+    /** The active generate-on-read band, or null outside a scope. */
+    @Nullable
+    public static int[] generateOnReadBand() {
+        return generateOnReadDepth > 0 ? new int[] {generateOnReadMinY, generateOnReadMaxY} : null;
+    }
+
+    /** Vertical view radius in blocks: what a player's view generates above and below them. */
+    public int verticalViewRadiusBlocks() {
+        int viewDistance = this.level.getServer().getPlayerList().getViewDistance();
+        return 16 * Math.min(viewDistance, maxVerticalRadius(this.level.getSectionsCount()));
+    }
+
+    /**
+     * Generates (or loads) and installs {@code pos} now, pumping generation and the server's task
+     * queue like vanilla's blocking chunk load. False after a timeout, logged: the caller then
+     * reads the placeholder as before.
+     */
+    public boolean generateNow(long pos) {
+        if (this.isSectionLoaded(pos)) {
+            return true;
+        }
+        long deadline = System.nanoTime() + GENERATE_NOW_TIMEOUT_NANOS;
+        boolean[] timedOut = {false};
+        // The pump and the server tasks it runs are not the search: their reads must not
+        // generate (a materialization reading a neighbour would recurse).
+        int depth = generateOnReadDepth;
+        generateOnReadDepth = 0;
+        try {
+            this.pumpUntilLoaded(pos, deadline, timedOut);
+        } finally {
+            generateOnReadDepth = depth;
+        }
+        if (timedOut[0]) {
+            // One timeout per search: the rest of it reads placeholders instead of waiting again.
+            generateOnReadGaveUp = true;
+            return false;
+        }
+        return true;
+    }
+
+    private void pumpUntilLoaded(long pos, long deadline, boolean[] timedOut) {
+        net.minecraft.server.level.ServerChunkCache chunks = this.level.getChunkSource();
+        while (true) {
+            // LIGHT_PENDING: the generated blocks are installed in the chunk; only light is still
+            // in progress, which reads do not need.
+            SectionAccessResult access = this.ensureSectionAccess(pos, FullSectionStatus.FULL, true);
+            if (access.isReady() || access.status() == SectionAccessStatus.LIGHT_PENDING || this.isSectionLoaded(pos)) {
+                return;
+            }
+            this.distanceManager.runAllUpdates();
+            this.tickGeneration();
+            this.flushCompletedGeneratedAccess();
+            if (System.nanoTime() > deadline) {
+                timedOut[0] = true;
+                MaxYMod.LOGGER.warn("MaxY: blocking read of {} gave up: access {}, {}",
+                        formatPos(pos), access.status(), this.generationProgress());
+                return;
+            }
+            // Neighbour columns the section depends on load through the chunk source's executor,
+            // as in vanilla's blocking getChunk. MinecraftServer.pollTask skips it while the server
+            // has no tick time left (always, during world creation).
+            if (!chunks.pollTask()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(100_000L);
+            }
+        }
     }
 
     /**

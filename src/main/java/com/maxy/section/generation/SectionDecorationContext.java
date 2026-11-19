@@ -75,6 +75,10 @@ public final class SectionDecorationContext {
         return this.positionIndex++;
     }
 
+    public int bandMinY() {
+        return this.bandMinY;
+    }
+
     public boolean inBand(int y) {
         return y >= this.bandMinY && y < this.bandMaxY;
     }

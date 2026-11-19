@@ -40,7 +40,10 @@ public abstract class PlacedFeatureMixin {
         }
 
         int positionIndex = context.nextPosition();
-        if (!context.inBand(pos.getY())) {
+        // Snow and ice are placed per section on the section's own surface (SnowAndFreezeFeatureMixin),
+        // not by the section holding the placement origin (the level bottom).
+        if (!context.inBand(pos.getY())
+                && !(feature.feature() instanceof net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature)) {
             return false;
         }
         context.enterPlacement();

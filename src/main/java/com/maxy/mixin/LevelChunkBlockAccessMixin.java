@@ -130,7 +130,10 @@ public abstract class LevelChunkBlockAccessMixin {
         }
 
         if (!write && runtime.isAwaitingGeneration(sectionPos)) {
-            return false;
+            return SectionRuntime.generatesOnRead(pos.getY()) && runtime.generateNow(sectionPos);
+        }
+        if (SectionRuntime.generatesOnRead(pos.getY())) {
+            return runtime.generateNow(sectionPos);
         }
         return runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL).isReady();
     }

@@ -708,6 +708,26 @@ column as the overworld.
   it filled every section of the column. A section fills its own biomes at section NOISE; until a
   section is loaded, `ChunkAccess.getNoiseBiome` answers from the biome source (the same values),
   so fresh, unloaded and reloaded placeholder sections no longer report plains.
+- Vanilla searches that need real blocks run in a generate-on-read scope
+  (`SectionRuntime.generatingReads`): a read of a section awaiting generation (or saved but not
+  loaded) generates/loads and installs it first, as vanilla's blocking `getChunk` does. Initial
+  spawn and player spawn searches are unbounded (they stop at the first solid block); the nether
+  portal exit search is limited to the vertical view distance around the exit Y, both the new-portal
+  scan and the POI lookup.
+- POI queries visit only the sections of their height range: `getInRange` (all distance queries)
+  skips sections farther than its distance in Y, exact; `getInSquare`/`ensureLoadedAndValid` cover
+  the generate-on-read band when one is active, otherwise the build height as in vanilla.
+- Snow and ice (`freeze_top_layer`, any placement of `SnowAndFreezeFeature`) are section-covered:
+  every section runs the feature and handles only the block columns whose MOTION_BLOCKING surface
+  lies in its band. The surface comes from the blocks the section reads (its own section as
+  decorated so far, its ±1 neighbours as generated, above that the NOISE profile), so carved
+  surfaces get snow on the carved ground and grass under snow is snowy. Vanilla's version (NOISE
+  heightmap, run once from the level bottom) is not used in section passes. Limits: leaves placed
+  into this section later by another section's trees do not get snow; a column carved down through
+  more than the section above the surface reads that part from the NOISE profile (no snow below it).
+- Feature heightmap queries still return the NOISE-stage heightmaps (vanilla primes them after
+  carvers). Placements that need ground (trees, flowers: block-survival filters) are skipped on
+  carved-away ground instead of floating.
 
 ### 5.3 High-risk API boundaries
 

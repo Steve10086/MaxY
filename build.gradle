@@ -122,6 +122,10 @@ neoForge {
             server()
             programArgument '--nogui'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // Dev testing: a server in its own directory (own server.properties and world).
+            if (project.hasProperty('maxyServerDir')) {
+                gameDirectory = file(project.property('maxyServerDir').toString())
+            }
         }
 
         // This run config launches GameTestServer and runs all registered gametests, then exits.

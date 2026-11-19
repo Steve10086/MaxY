@@ -431,6 +431,72 @@ public final class VanillaSectionFeatureGenerationGameTests {
         return session.targetSection();
     }
 
+    /**
+     * Snow is placed by the section holding the surface, on the surface its blocks show (after
+     * carvers), not by the bottom section on the NOISE-stage heightmap: the surface section of a
+     * snowy column gets snow, every snow layer rests on a block, and grass under snow is snowy.
+     */
+    @GameTest(template = "empty", timeoutTicks = 600)
+    public static void snowIsPlacedOnTheSectionsCarvedSurface(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        RandomState randomState = randomState(level, generator);
+        ChunkPos chunkPos = null;
+        int sectionY = 0;
+        for (int i = 0; i < 2000 && chunkPos == null; i++) {
+            ChunkPos candidate = new ChunkPos(1600 + (i % 40) * 24, 1600 + (i / 40) * 24);
+            ProtoChunk column = newColumn(level, candidate, level.getMinBuildHeight(), level.getHeight());
+            int surface = generator.getBaseHeight(candidate.getMiddleBlockX(), candidate.getMiddleBlockZ(),
+                    Heightmap.Types.WORLD_SURFACE_WG, column, randomState);
+            if (generator.getBiomeSource().getNoiseBiome(QuartPos.fromBlock(candidate.getMiddleBlockX()),
+                    QuartPos.fromBlock(surface), QuartPos.fromBlock(candidate.getMiddleBlockZ()),
+                    randomState.sampler()).value().coldEnoughToSnow(
+                            new BlockPos(candidate.getMiddleBlockX(), surface, candidate.getMiddleBlockZ()))) {
+                chunkPos = candidate;
+                sectionY = terrainSection(generator, randomState, column);
+            }
+        }
+        helper.assertTrue(chunkPos != null, "No snowy column found");
+
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFinalStateFixtures.CompleteRegion finalState = VanillaSectionFinalStateFixtures.completeRegion(
+                chunkPos, column.getMinSection(), column.getMaxSection(), sectionY);
+        int above = SectionPos.sectionToBlockCoord(sectionY + 1);
+        for (int y = above; y < above + 16; y++) {
+            for (int x = chunkPos.getMinBlockX() - 16; x < chunkPos.getMaxBlockX() + 17; x++) {
+                for (int z = chunkPos.getMinBlockZ() - 16; z < chunkPos.getMaxBlockZ() + 17; z++) {
+                    finalState.withBlock(new BlockPos(x, y, z), Blocks.AIR.defaultBlockState());
+                }
+            }
+        }
+        VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
+                level, column, sectionY, generator, randomState, finalState);
+        new VanillaSectionGenerationPipeline().generate(session, SectionStatus.EMPTY, SectionStatus.FEATURES);
+        helper.assertTrue(!session.featuresDeferred(), "FEATURES deferred: " + session.featureDeferralReason());
+
+        LevelChunkSection section = session.targetSection();
+        int snow = 0;
+        for (int i = 0; i < 4096; i++) {
+            int x = i & 15;
+            int y = (i >> 8) & 15;
+            int z = (i >> 4) & 15;
+            if (!section.getBlockState(x, y, z).is(Blocks.SNOW)) {
+                continue;
+            }
+            snow++;
+            if (y == 0) {
+                continue;
+            }
+            BlockState ground = section.getBlockState(x, y - 1, z);
+            helper.assertTrue(!ground.isAir(), "Floating snow at local " + x + "," + y + "," + z + " in " + chunkPos);
+            helper.assertTrue(!ground.hasProperty(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY)
+                            || ground.getValue(net.minecraft.world.level.block.SnowyDirtBlock.SNOWY),
+                    "Grass under snow is not snowy at local " + x + "," + (y - 1) + "," + z + " in " + chunkPos);
+        }
+        helper.assertTrue(snow > 0, "The surface section " + sectionY + " of snowy " + chunkPos + " got no snow");
+        helper.succeed();
+    }
+
     @Nullable
     private static String firstDifference(LevelChunkSection expected, LevelChunkSection actual, String label) {
         for (int y = 0; y < 16; y++) {
