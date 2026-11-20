@@ -92,9 +92,17 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     private void refreshDarkTop() {
         int darkTop = this.computeDarkTop();
         if (darkTop != this.darkTop) {
+            // Only columns whose source moves need a light check: one covered above both the old
+            // and the new dark top (rock over a cave) keeps its source, and the light under it.
+            int previous = this.darkTop;
             this.darkTop = darkTop;
             this.version++;
-            this.dirtyColumns.set(0, COLUMN_COUNT);
+            for (int index = 0; index < COLUMN_COUNT; index++) {
+                if (!this.openSky.get(index)
+                        && Math.max(previous, this.sourceYs[index]) != Math.max(darkTop, this.sourceYs[index])) {
+                    this.dirtyColumns.set(index);
+                }
+            }
         }
         this.refreshOpenSky();
     }

@@ -115,6 +115,7 @@ public final class MaxYCommands {
                                                     context.getSource().sendSuccess(() -> Component.literal(text), false);
                                                     return 1;
                                                 })))))
+                .then(Commands.literal("abyss").executes(MaxYCommands::abyss))
                 .then(Commands.literal("column")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -124,6 +125,62 @@ public final class MaxYCommands {
                                                         .executes(context -> column(context,
                                                                 IntegerArgumentType.getInteger(context, "minY"),
                                                                 IntegerArgumentType.getInteger(context, "maxY")))))))));
+    }
+
+    /**
+     * {@code /maxy abyss}: in World 2, teleports the player onto the mountain ring of the nearest
+     * abyss, on the side facing the player, looking at the pit. The landing column is read top-down
+     * with generation (SectionRuntime.generatingReads), so it works before the area was visited.
+     */
+    private static int abyss(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerPlayer player = source.getPlayer();
+        ServerLevel level = source.getLevel();
+        if (player == null) {
+            source.sendFailure(Component.literal("MaxY: /maxy abyss needs a player."));
+            return 0;
+        }
+        if (!com.maxy.world.MaxYWorldTypes.isAbyssWorld(level)) {
+            source.sendFailure(Component.literal("MaxY: this level has no abysses (not a MaxY Abyss world)."));
+            return 0;
+        }
+
+        com.maxy.world.Abyss.Center center = com.maxy.world.Abyss.get().nearest(player.getBlockX(), player.getBlockZ());
+        double dx = player.getX() - center.x();
+        double dz = player.getZ() - center.z();
+        double length = Math.sqrt(dx * dx + dz * dz);
+        if (length < 1.0) {
+            dx = 1.0;
+            dz = 0.0;
+            length = 1.0;
+        }
+        // The ring's crest: a little past the pit's rim (see Abyss#ring).
+        double radius = com.maxy.world.Abyss.TIER_RADIUS[0] + com.maxy.world.Abyss.RING_WIDTH * 0.12;
+        int x = (int) Math.floor(center.x() + dx / length * radius);
+        int z = (int) Math.floor(center.z() + dz / length * radius);
+        int top = level.getMaxBuildHeight() - 1;
+        int bottom = Math.max(level.getMinBuildHeight(), 0);
+        int ground = SectionRuntime.generatingReads(bottom, top, () -> {
+            net.minecraft.core.BlockPos.MutableBlockPos pos = new net.minecraft.core.BlockPos.MutableBlockPos(x, top, z);
+            for (int y = top; y >= bottom; y--) {
+                net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos.setY(y));
+                if (state.blocksMotion() || !state.getFluidState().isEmpty()) {
+                    return y;
+                }
+            }
+            return Integer.MIN_VALUE;
+        });
+        if (ground == Integer.MIN_VALUE) {
+            source.sendFailure(Component.literal("MaxY: no ground found at " + x + ", " + z + "."));
+            return 0;
+        }
+
+        float yaw = (float) Math.toDegrees(Math.atan2(dx, -dz));
+        player.teleportTo(level, x + 0.5D, ground + 1.0D, z + 0.5D, yaw, 20.0F);
+        int distance = (int) Math.round(Math.sqrt(Math.pow(x - center.x(), 2) + Math.pow(z - center.z(), 2)));
+        source.sendSuccess(() -> Component.literal("MaxY: on the ring of the abyss at " + center.x() + ", " + center.z()
+                + " (" + distance + " blocks from its center), at " + x + " " + (ground + 1) + " " + z + "."), false);
+        return 1;
     }
 
     /**

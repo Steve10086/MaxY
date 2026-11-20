@@ -74,10 +74,12 @@ public final class SkyEnvironment {
         DimensionType type = TierRules.at(level, y);
         Shown current = shown;
         FogControl.frame(level, camera, seconds, current == null || current.level() != level);
-        // Biomes tagged maxy:open_sky (World 2's abysses) keep their own sky below y 64.
+        // Biomes tagged maxy:open_sky (World 2's abysses) keep their own sky below y 64, unless the
+        // client's abyssBackground setting asks for the cave look there too.
         boolean cave = type == level.dimensionType() && level.dimensionType().hasSkyLight()
                 && SectionSkyLightSources.defaultSkyLight(SectionPos.blockToSectionCoord(y)) == 0
-                && !level.getBiome(net.minecraft.core.BlockPos.containing(camera.getPosition())).is(com.maxy.world.TierLight.OPEN_SKY);
+                && !(com.maxy.ClientConfig.ABYSS_BACKGROUND.get() == com.maxy.ClientConfig.AbyssBackground.SURFACE
+                        && level.getBiome(net.minecraft.core.BlockPos.containing(camera.getPosition())).is(com.maxy.world.TierLight.OPEN_SKY));
         if (current == null || current.level() != level) {
             shown = shown(level, type);
             darkness = cave ? 1.0F : 0.0F;

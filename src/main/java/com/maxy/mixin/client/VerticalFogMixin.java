@@ -47,6 +47,31 @@ public final class VerticalFogMixin {
     }
 
     /**
+     * Vanilla's fog include, patched as it is read (a resource override would count as a resource
+     * pack modifying shader includes, which Sodium reports): fog_distance decodes the vertical scale.
+     */
+    @Mixin(targets = "net.minecraft.client.renderer.ShaderInstance$1")
+    public abstract static class VanillaFog {
+        private static final String FUNCTION = "float fog_distance(vec3 pos, int shape) {";
+        private static final String REPLACEMENT = FUNCTION + """
+
+                    // MaxY: the fog shape carries a vertical distance scale (shape | round(scale * 256) << 1).
+                    float maxyVerticalScale = shape >= 2 ? float(shape >> 1) / 256.0 : 1.0;
+                    vec3 maxyPos = vec3(pos.x, pos.y * maxyVerticalScale, pos.z);
+                    if ((shape & 1) == 0) {
+                        return length(maxyPos);
+                    }
+                    return max(length(maxyPos.xz), abs(maxyPos.y));
+                }
+                """;
+
+        @Inject(method = "applyImport", at = @At("RETURN"), cancellable = true)
+        private void maxy$verticalFog(boolean useFullPath, String directory, CallbackInfoReturnable<String> cir) {
+            cir.setReturnValue(FogControl.replaceFunction(cir.getReturnValue(), FUNCTION, REPLACEMENT));
+        }
+    }
+
+    /**
      * Sodium reads its shader sources from its own jar, not from resource packs: its fog distance
      * function is replaced with one that decodes the vertical scale. Skipped without Sodium.
      */
@@ -68,17 +93,7 @@ public final class VerticalFogMixin {
 
         @Inject(method = "getShaderSource", at = @At("RETURN"), cancellable = true)
         private static void maxy$verticalFog(ResourceLocation name, CallbackInfoReturnable<String> cir) {
-            String source = cir.getReturnValue();
-            int start = source == null ? -1 : source.indexOf(FUNCTION);
-            if (start < 0) {
-                return;
-            }
-            // The function ends at the first closing brace at the start of a line.
-            int end = source.indexOf("\n}", start);
-            if (end < 0) {
-                return;
-            }
-            cir.setReturnValue(source.substring(0, start) + REPLACEMENT + source.substring(end + 2));
+            cir.setReturnValue(FogControl.replaceFunction(cir.getReturnValue(), FUNCTION, REPLACEMENT));
         }
     }
 }

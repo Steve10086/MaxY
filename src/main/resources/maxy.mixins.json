@@ -87,6 +87,7 @@
   "client": [
     "client.CameraMixin",
     "client.ClientSkyDataMixin",
+    "client.ExperimentalWarningMixin",
     "client.MouseHandlerMixin",
     "client.SkyEnvironmentMixin$DarkSky",
     "client.SkyEnvironmentMixin$Effects",
@@ -99,6 +100,7 @@
     "client.VerticalFogMixin$Clouds",
     "client.VerticalFogMixin$Shape",
     "client.VerticalFogMixin$SodiumFog",
+    "client.VerticalFogMixin$VanillaFog",
     "client.TierRulesClientMixin$Clock",
     "client.TierRulesClientMixin$Compass",
     "client.TierRulesClientMixin$CompassTarget"

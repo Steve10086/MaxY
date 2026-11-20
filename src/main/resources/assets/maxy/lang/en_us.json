@@ -20,5 +20,6 @@
   "biome.maxy.abyss_dripstone": "Dripstone Abyss",
   "biome.maxy.abyss_sculk": "Sculk Abyss",
   "biome.maxy.abyss_depths": "Abyssal Depths",
-  "maxy.configuration.verticalViewDistance": "Vertical View Distance"
+  "maxy.configuration.verticalViewDistance": "Vertical View Distance",
+  "maxy.configuration.abyssBackground": "Abyss Background"
 }

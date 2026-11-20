@@ -71,6 +71,7 @@ public class MaxYMod {
         modEventBus.addListener(this::commonSetup);
         com.maxy.world.MaxYWorldTypes.register(modEventBus);
         modEventBus.addListener(com.maxy.network.VerticalViewPayload::register);
+        modEventBus.addListener(com.maxy.network.SectionBatchPayload::register);
 
         // Dev testing: -Dmaxy.dev.columnWindow=<noise settings id>=<minY>:<maxY> declares a fixed
         // ColumnNoiseWindow for those noise settings, without a separate generator mod.
@@ -106,6 +107,7 @@ public class MaxYMod {
 
         // Register our mod's ModConfigSpec so that FML can create and load the config file for us
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        modContainer.registerConfig(ModConfig.Type.CLIENT, ClientConfig.SPEC);
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) {
             com.maxy.client.MaxYConfigScreen.register(modContainer);
         }

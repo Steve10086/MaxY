@@ -105,6 +105,13 @@ public final class FogControl {
         return index | Math.min(Math.round(scale * 256.0F), 1 << 20) << 1;
     }
 
+    /** {@code source} with the function starting at {@code header} (to its closing brace at a line start) replaced. */
+    public static String replaceFunction(String source, String header, String replacement) {
+        int start = source == null ? -1 : source.indexOf(header);
+        int end = start < 0 ? -1 : source.indexOf("\n}", start);
+        return end < 0 ? source : source.substring(0, start) + replacement + source.substring(end + 2);
+    }
+
     /** Iris's public API, by reflection (Iris is optional). */
     private static final class IrisShaders {
         private static final java.lang.invoke.MethodHandle IN_USE = find();

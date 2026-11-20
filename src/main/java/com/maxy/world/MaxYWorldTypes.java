@@ -141,18 +141,35 @@ public final class MaxYWorldTypes {
         return tiersOf(level) != null || isAbyssWorld(level);
     }
 
+    /** Margin of World 2's abyss windows around the terraces they must contain. */
+    private static final int ABYSS_WINDOW_MARGIN = 16;
+
     /**
-     * World 2's column window: vanilla's overworld window, reaching down to the deepest terrace an
-     * abyss opens in the column.
+     * World 2's column window:
+     * <ul>
+     *   <li>a chunk wholly inside an abyss's pit: only its terraces, from the deepest one the pit
+     *   opens to up to the shallowest (above it the column is the pit's open air, which the window
+     *   contract gives for free);</li>
+     *   <li>a chunk on a pit's wall: vanilla's overworld window reaching down to the deepest
+     *   terrace;</li>
+     *   <li>elsewhere: vanilla's overworld window.</li>
+     * </ul>
      */
     private static com.maxy.api.ColumnNoiseWindow abyssWindow(NoiseGeneratorSettings settings) {
         com.maxy.api.ColumnNoiseWindow surface = com.maxy.section.generation.VanillaColumnWindows.overworldLike(settings);
         return (column, randomState) -> {
+            Abyss abyss = Abyss.get();
+            int deepest = abyss.deepestOpening(column.x, column.z);
+            if (deepest == Integer.MAX_VALUE) {
+                return surface.range(column, randomState);
+            }
+            int open = abyss.openAbove(column.x, column.z);
+            if (open != Integer.MAX_VALUE) {
+                return new com.maxy.api.ColumnNoiseWindow.Range(deepest - ABYSS_WINDOW_MARGIN, open + ABYSS_WINDOW_MARGIN);
+            }
             com.maxy.api.ColumnNoiseWindow.Range range = surface.range(column, randomState);
-            int deepest = Abyss.get().deepestOpening(column.x, column.z);
-            return deepest == Integer.MAX_VALUE || range == null
-                    ? range
-                    : new com.maxy.api.ColumnNoiseWindow.Range(Math.min(range.minY(), deepest - 16), range.maxY());
+            return range == null ? null
+                    : new com.maxy.api.ColumnNoiseWindow.Range(Math.min(range.minY(), deepest - ABYSS_WINDOW_MARGIN), range.maxY());
         };
     }
 

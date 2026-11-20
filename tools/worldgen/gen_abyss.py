@@ -13,13 +13,16 @@ import sys
 
 MIN_Y = -1664
 HEIGHT = 2048
-# (biome, vanilla biome it copies, fog/sky color, water fog color), terraces from the top down.
+# (biome, vanilla biome it copies, water fog color), terraces from the top down.
 ABYSS_BIOMES = [
-    ('abyss_verdant', 'lush_caves', 0x4F7A4A, 0x1F3D2A),
-    ('abyss_dripstone', 'dripstone_caves', 0x6B5A48, 0x2E2418),
-    ('abyss_sculk', 'deep_dark', 0x1E3B44, 0x0B1A20),
-    ('abyss_depths', 'dripstone_caves', 0x241A2E, 0x100A16),
+    ('abyss_verdant', 'lush_caves', 0x1F3D2A),
+    ('abyss_dripstone', 'dripstone_caves', 0x2E2418),
+    ('abyss_sculk', 'deep_dark', 0x0B1A20),
+    ('abyss_depths', 'dripstone_caves', 0x100A16),
 ]
+# Vanilla's plains sky and the overworld's fog color.
+SURFACE_SKY = 7907327
+SURFACE_FOG = 12638463
 OUT = os.path.join(os.path.dirname(__file__), '..', '..', 'src', 'main', 'resources', 'data')
 
 
@@ -67,11 +70,13 @@ def main(vanilla):
     # The abyss biomes, one per terrace from the top down: vanilla cave biomes' features and mobs
     # (so their feature order stays vanilla's), their own colors.
     abyss_biomes = []
-    for name, source, fog, water in ABYSS_BIOMES:
+    for name, source, water in ABYSS_BIOMES:
         with open(os.path.join(vanilla, 'worldgen', 'biome', source + '.json'), encoding='utf-8') as f:
             biome = json.load(f)
-        biome['effects']['fog_color'] = fog
-        biome['effects']['sky_color'] = fog
+        # The abyss is open to the sky: vanilla's surface sky and fog (the client's abyssBackground
+        # setting can still render it as a cave). Each terrace keeps its own water tint.
+        biome['effects']['fog_color'] = SURFACE_FOG
+        biome['effects']['sky_color'] = SURFACE_SKY
         biome['effects']['water_fog_color'] = water
         # No lava in the abysses: drop lava lakes and springs (removing keeps vanilla's order).
         biome['features'] = [[feature for feature in step if 'lava' not in feature] for step in biome['features']]

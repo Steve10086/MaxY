@@ -236,6 +236,27 @@ public final class Abyss {
         return deepest;
     }
 
+    /**
+     * The Y above which every column of chunk (chunkX, chunkZ) is surely the pit's open air up to
+     * the sky (the walls, their roughness included, are farther away at every height down to it),
+     * or {@link Integer#MAX_VALUE} if some column may hold terrain up to the surface.
+     */
+    public int openAbove(int chunkX, int chunkZ) {
+        int minX = chunkX << 4;
+        int minZ = chunkZ << 4;
+        Center center = this.nearest(minX + 8, minZ + 8);
+        double farX = Math.max(Math.abs(center.x() - minX), Math.abs(center.x() - (minX + 15)));
+        double farZ = Math.max(Math.abs(center.z() - minZ), Math.abs(center.z() - (minZ + 15)));
+        double r = Math.sqrt(farX * farX + farZ * farZ);
+        int open = Integer.MAX_VALUE;
+        for (int tier = 0; tier < TIER_RADIUS.length; tier++) {
+            if (r < TIER_RADIUS[tier] - TAPER - WALL_NOISE) {
+                open = tier == TIER_RADIUS.length - 1 ? FLOOR + FLOOR_BOWL : TIER_BOTTOM[tier];
+            }
+        }
+        return open;
+    }
+
     private long hash(int cellX, int cellZ) {
         long h = this.seed ^ (cellX * 0x9E3779B97F4A7C15L) ^ (cellZ * 0xC2B2AE3D27D4EB4FL);
         h = (h ^ (h >>> 30)) * 0xBF58476D1CE4E5B9L;

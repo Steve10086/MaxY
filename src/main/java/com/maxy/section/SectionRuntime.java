@@ -1446,6 +1446,17 @@ public final class SectionRuntime {
 
     private boolean requestGeneratedAccess(long pos, GenerationTrigger trigger) {
         Objects.requireNonNull(trigger, "trigger");
+        if (trigger == GenerationTrigger.ACTIVE_VIEW && !this.admittingViewGeneration && !this.level.players().isEmpty()) {
+            // Admitted in visibility order (admitViewGeneration), not all at once in FIFO order.
+            synchronized (this.generatedAccessLock) {
+                if (this.pendingGeneratedAccess.containsKey(pos)) {
+                    this.generationDeduplicatedRequests++;
+                    return true;
+                }
+            }
+            this.viewGenerationWishes.add(pos);
+            return true;
+        }
         if (!this.isSectionYInRange(pos) || this.isGeneratedFeatureSection(pos)) {
             return false;
         }
@@ -1498,6 +1509,7 @@ public final class SectionRuntime {
             long pos,
             @Nullable SectionGenerationScheduler.RequestResult result,
             @Nullable Throwable error) {
+        this.generationCompletions.incrementAndGet();
         boolean success = error == null
                 && result != null
                 && result.achievedStatus() != null
@@ -2195,6 +2207,7 @@ public final class SectionRuntime {
             }
             this.scheduleUnloads(changed);
         }
+        this.admitViewGeneration();
 
         int batchSize = budgetMs;
         int processed;
@@ -2305,6 +2318,242 @@ public final class SectionRuntime {
     }
 
     /**
+     * View sections waiting to be requested from the generation scheduler. The scheduler admits in
+     * FIFO order and a request, once admitted, keeps its place; so view requests wait here and are
+     * admitted a few at a time in visibility order (VisibilityOrder: what the players can see first,
+     * the 3x3x3 around them always first), re-ordered as players move.
+     */
+    private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet viewGenerationWishes =
+            new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
+    /** Open-face masks of generated sections (VisibilityOrder.World#openFaces), dropped when they change. */
+    private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap sectionFaceMasks =
+            new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+    private boolean admittingViewGeneration;
+    private long[] viewGenerationOrder = new long[0];
+    private long viewGenerationOrderTick = Long.MIN_VALUE / 2;
+    private long viewGenerationOrderKey;
+    private final java.util.Map<UUID, net.minecraft.world.phys.Vec3> lastPlayerPositions = new java.util.HashMap<>();
+    /** View requests admitted from the wishes and not yet complete or cancelled. */
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet viewAdmitted = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+    private final java.util.concurrent.atomic.AtomicLong generationCompletions = new java.util.concurrent.atomic.AtomicLong();
+    private long completionsAtRateTick;
+    private long rateTick = Long.MIN_VALUE / 2;
+    /**
+     * In-flight generation requests the wishes may fill: about {@link #VIEW_GENERATION_BACKLOG_SECONDS}
+     * of the measured completion rate, so the workers stay busy while the order can still change.
+     */
+    private int viewGenerationInFlight = VIEW_GENERATION_MIN_IN_FLIGHT;
+    private static final int VIEW_GENERATION_MIN_IN_FLIGHT = 256;
+    private static final int VIEW_GENERATION_MAX_IN_FLIGHT = 4096;
+    private static final int VIEW_GENERATION_BACKLOG_SECONDS = 2;
+    private static final int VIEW_GENERATION_REORDER_TICKS = 5;
+    /** How far ahead along the players' movement the order looks. */
+    private static final int VIEW_GENERATION_LOOKAHEAD_TICKS = 40;
+
+    private void admitViewGeneration() {
+        if (this.viewGenerationWishes.isEmpty()) {
+            return;
+        }
+        List<ServerPlayer> players = this.level.players();
+        if (players.isEmpty()) {
+            // Nobody to see: request everything, as before.
+            long[] all = this.viewGenerationWishes.toLongArray();
+            this.viewGenerationWishes.clear();
+            this.admit(all, Integer.MAX_VALUE);
+            return;
+        }
+        if (this.tickCount - this.rateTick >= 20) {
+            long completions = this.generationCompletions.get();
+            long perSecond = (completions - this.completionsAtRateTick) * 20L / Math.max(1L, this.tickCount - this.rateTick);
+            this.viewGenerationInFlight = (int) Mth.clamp(perSecond * VIEW_GENERATION_BACKLOG_SECONDS,
+                    VIEW_GENERATION_MIN_IN_FLIGHT, VIEW_GENERATION_MAX_IN_FLIGHT);
+            this.completionsAtRateTick = completions;
+            this.rateTick = this.tickCount;
+        }
+        int inFlight;
+        synchronized (this.generatedAccessLock) {
+            inFlight = this.pendingGeneratedAccess.size();
+            this.viewAdmitted.removeIf(pos -> !this.pendingGeneratedAccess.containsKey(pos));
+        }
+        int capacity = this.viewGenerationInFlight - inFlight;
+        if (capacity <= 0) {
+            return;
+        }
+
+        long key = 0L;
+        for (ServerPlayer player : players) {
+            key = key * 31 + SectionPos.asLong(player.blockPosition());
+        }
+        boolean stale = this.viewGenerationOrder.length == 0
+                || key != this.viewGenerationOrderKey
+                || this.tickCount - this.viewGenerationOrderTick >= VIEW_GENERATION_REORDER_TICKS;
+        if (stale) {
+            this.viewGenerationOrder = this.orderViewGeneration(players);
+            this.viewGenerationOrderKey = key;
+            this.viewGenerationOrderTick = this.tickCount;
+        }
+        int admitted = this.admit(this.viewGenerationOrder, capacity);
+        if (admitted == 0 && !stale) {
+            // The order is used up while wishes remain (added since): order again next tick.
+            this.viewGenerationOrder = new long[0];
+        }
+    }
+
+    /** Requests the wishes among {@code order} that are still in view, up to {@code capacity}. */
+    private int admit(long[] order, int capacity) {
+        int admitted = 0;
+        this.admittingViewGeneration = true;
+        try {
+            for (long pos : order) {
+                if (admitted >= capacity) {
+                    break;
+                }
+                if (!this.viewGenerationWishes.remove(pos) && capacity != Integer.MAX_VALUE) {
+                    continue;
+                }
+                SectionHolder holder = this.sectionMap.getSection(pos);
+                if (holder == null || holder.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL) {
+                    continue;
+                }
+                if (this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW)) {
+                    admitted++;
+                    // Ordered admissions only (players online): those are cancelled when they leave the view.
+                    if (capacity != Integer.MAX_VALUE && this.isGenerationPending(pos)) {
+                        this.viewAdmitted.add(pos);
+                    }
+                }
+            }
+        } finally {
+            this.admittingViewGeneration = false;
+        }
+        return admitted;
+    }
+
+    /**
+     * The wishes in admission order: each player's 3x3x3 first, then what the players can see
+     * (VisibilityOrder), then the rest; within each, nearest to where the players will be
+     * {@link #VIEW_GENERATION_LOOKAHEAD_TICKS} ahead at their current speed, so a flying player's
+     * way ahead comes before what lies behind.
+     */
+    private long[] orderViewGeneration(List<ServerPlayer> players) {
+        int sectionsCount = this.level.getSectionsCount();
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        depths.defaultReturnValue(Integer.MAX_VALUE);
+        double[][] predicted = new double[players.size()][];
+        VisibilityOrder.World world = new VisibilityOrder.World() {
+            @Override
+            public boolean unknown(long pos) {
+                return SectionRuntime.this.viewGenerationWishes.contains(pos) || SectionRuntime.this.isGenerationPending(pos);
+            }
+
+            @Override
+            public int openFaces(long pos) {
+                return SectionRuntime.this.openFaces(pos);
+            }
+        };
+        for (int index = 0; index < players.size(); index++) {
+            ServerPlayer player = players.get(index);
+            int radius = Mth.clamp(player.requestedViewDistance(), 2,
+                    Math.max(2, this.level.getServer().getPlayerList().getViewDistance()));
+            long center = SectionPos.asLong(player.blockPosition());
+            VisibilityOrder.depths(center, radius, verticalRadius(radius, sectionsCount), world)
+                    .long2IntEntrySet().forEach(entry -> {
+                        if (entry.getIntValue() < depths.get(entry.getLongKey())) {
+                            depths.put(entry.getLongKey(), entry.getIntValue());
+                        }
+                    });
+            // Where the player will be, from its movement since the last order.
+            net.minecraft.world.phys.Vec3 position = player.position();
+            net.minecraft.world.phys.Vec3 last = this.lastPlayerPositions.put(player.getUUID(), position);
+            long elapsed = Math.max(1L, this.tickCount - this.viewGenerationOrderTick);
+            net.minecraft.world.phys.Vec3 ahead = last == null || elapsed > 40 ? position
+                    : position.add(position.subtract(last).scale((double) VIEW_GENERATION_LOOKAHEAD_TICKS / elapsed));
+            predicted[index] = new double[] {ahead.x / 16.0, ahead.y / 16.0, ahead.z / 16.0};
+        }
+
+        long[] order = this.viewGenerationWishes.toLongArray();
+        long[] keys = new long[order.length];
+        for (int index = 0; index < order.length; index++) {
+            long pos = order[index];
+            double best = Double.MAX_VALUE;
+            for (double[] ahead : predicted) {
+                double dx = SectionPos.x(pos) + 0.5 - ahead[0];
+                double dy = SectionPos.y(pos) + 0.5 - ahead[1];
+                double dz = SectionPos.z(pos) + 0.5 - ahead[2];
+                best = Math.min(best, dx * dx + dy * dy + dz * dz);
+            }
+            int depth = depths.get(pos);
+            long rank = depth == 0 ? 0L : depth == Integer.MAX_VALUE ? 2L : 1L;
+            keys[index] = rank << 32 | Math.min((long) (best * 16.0), 0xFFFFFFFFL);
+        }
+        Integer[] indices = new Integer[order.length];
+        for (int index = 0; index < indices.length; index++) {
+            indices[index] = index;
+        }
+        java.util.Arrays.sort(indices, (first, second) -> Long.compare(keys[first], keys[second]));
+        long[] sorted = new long[order.length];
+        for (int index = 0; index < indices.length; index++) {
+            sorted[index] = order[indices[index]];
+        }
+        return sorted;
+    }
+
+    private boolean isGenerationPending(long pos) {
+        synchronized (this.generatedAccessLock) {
+            return this.pendingGeneratedAccess.containsKey(pos);
+        }
+    }
+
+    /** The faces of a generated section through which sight passes: any block on the face that does not occlude. */
+    private int openFaces(long pos) {
+        if (this.sectionFaceMasks.containsKey(pos)) {
+            return this.sectionFaceMasks.get(pos);
+        }
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+        int faces = VisibilityOrder.ALL_FACES;
+        if (column != null) {
+            LevelChunk chunk = column.getChunk();
+            int index = sectionIndex(chunk, SectionPos.y(pos));
+            LevelChunkSection section = index < 0 ? null : sectionsOf(chunk)[index];
+            if (section != null && !section.hasOnlyAir()) {
+                faces = faceMask(section);
+            }
+        }
+        this.sectionFaceMasks.put(pos, (byte) faces);
+        return faces;
+    }
+
+    private static int faceMask(LevelChunkSection section) {
+        int faces = 0;
+        for (int a = 0; a < 16; a++) {
+            for (int b = 0; b < 16; b++) {
+                if (!section.getBlockState(a, 0, b).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.DOWN.get3DDataValue();
+                }
+                if (!section.getBlockState(a, 15, b).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.UP.get3DDataValue();
+                }
+                if (!section.getBlockState(a, b, 0).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.NORTH.get3DDataValue();
+                }
+                if (!section.getBlockState(a, b, 15).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.SOUTH.get3DDataValue();
+                }
+                if (!section.getBlockState(0, a, b).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.WEST.get3DDataValue();
+                }
+                if (!section.getBlockState(15, a, b).canOcclude()) {
+                    faces |= 1 << net.minecraft.core.Direction.EAST.get3DDataValue();
+                }
+                if (faces == VisibilityOrder.ALL_FACES) {
+                    return faces;
+                }
+            }
+        }
+        return faces;
+    }
+
+    /**
      * Orders section positions by squared section distance to the nearest player. Without players
      * (GameTest, dedicated server with nobody online) the original order is kept.
      */
@@ -2372,6 +2621,12 @@ public final class SectionRuntime {
         boolean wasActive = this.activeCounts.containsKey(pos);
         int level = holder.getTicketLevel();
         if (level > SectionLevel.FULL_SECTION_LEVEL) {
+            this.viewGenerationWishes.remove(pos);
+            this.sectionFaceMasks.remove(pos);
+            if (this.viewAdmitted.remove(pos) && this.isGenerationPending(pos)) {
+                // Admitted for the view it just left: its slot goes to what the players see now.
+                this.cancelGeneratedSection(pos);
+            }
             if (column != null && this.isSectionMaterialized(pos, column)) {
                 this.dematerializeSection(pos);
             }
@@ -2520,6 +2775,7 @@ public final class SectionRuntime {
 
     private void queueSectionNetwork(LevelChunk chunk, long pos, boolean fullChunk, boolean generated) {
         long chunkKey = chunk.getPos().toLong();
+        this.sectionFaceMasks.remove(pos);
         if (fullChunk) {
             this.pendingNetworkFullChunks.add(chunkKey);
             return;
@@ -2636,6 +2892,7 @@ public final class SectionRuntime {
 
         this.pendingNetworkSections.putAll(retrySections);
         this.pendingNetworkFullChunks.addAll(retryFull);
+        com.maxy.network.SectionBatchPayload.flush();
     }
 
     private boolean isNetworkLightReady(LevelChunk chunk, Set<Long> changedSections) {

@@ -1,0 +1,175 @@
+package com.maxy.client;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import com.maxy.MaxYMod;
+import com.maxy.mixin.ChunkAccessAccessor;
+import com.maxy.mixin.LightEngineAccessor;
+import com.maxy.network.SectionBatchPayload;
+import com.maxy.section.SectionLightStorageAccess;
+
+import io.netty.buffer.Unpooled;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Registry;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.chunk.DataLayer;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+
+/**
+ * Applies a {@link SectionBatchPayload}: replaces the sent sections of columns the client has,
+ * queues their light layers and re-meshes only them and their neighbours (a chunk packet re-meshes
+ * every section of the column). Columns the client does not have yet are skipped: their chunk
+ * packet, built when it is sent, already holds the current sections.
+ */
+public final class SectionBatchClient {
+    private record SectionUpdate(int sectionY, LevelChunkSection section, byte flags, byte[] sky, byte[] block) {
+    }
+
+    private SectionBatchClient() {
+    }
+
+    public static void apply(byte[] data) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null) {
+            return;
+        }
+        Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.wrappedBuffer(data));
+        try {
+            int columns = buffer.readVarInt();
+            for (int column = 0; column < columns; column++) {
+                applyColumn(level, biomes, buffer);
+            }
+        } catch (RuntimeException failure) {
+            MaxYMod.LOGGER.warn("MaxY: malformed section batch", failure);
+        }
+    }
+
+    private static void applyColumn(ClientLevel level, Registry<Biome> biomes, FriendlyByteBuf buffer) {
+        int chunkX = buffer.readVarInt();
+        int chunkZ = buffer.readVarInt();
+
+        int heightmapCount = buffer.readVarInt();
+        Heightmap.Types[] heightmapTypes = new Heightmap.Types[heightmapCount];
+        long[][] heightmapData = new long[heightmapCount][];
+        for (int index = 0; index < heightmapCount; index++) {
+            heightmapTypes[index] = Heightmap.Types.values()[buffer.readVarInt()];
+            heightmapData[index] = buffer.readLongArray();
+        }
+
+        int sectionCount = buffer.readVarInt();
+        List<SectionUpdate> updates = new ArrayList<>(sectionCount);
+        for (int index = 0; index < sectionCount; index++) {
+            int sectionY = buffer.readVarInt();
+            byte flags = buffer.readByte();
+            LevelChunkSection section = new LevelChunkSection(biomes);
+            if ((flags & SectionBatchPayload.LOADED) != 0) {
+                int length = buffer.readVarInt();
+                section.read(new FriendlyByteBuf(buffer.readSlice(length)));
+            }
+            byte[] sky = (flags & SectionBatchPayload.SKY) != 0 ? readLayer(buffer) : null;
+            byte[] block = (flags & SectionBatchPayload.BLOCK) != 0 ? readLayer(buffer) : null;
+            updates.add(new SectionUpdate(sectionY, section, flags, sky, block));
+        }
+
+        int blockEntityCount = buffer.readVarInt();
+        List<BlockPos> blockEntityPositions = new ArrayList<>(blockEntityCount);
+        List<BlockEntityType<?>> blockEntityTypes = new ArrayList<>(blockEntityCount);
+        List<CompoundTag> blockEntityTags = new ArrayList<>(blockEntityCount);
+        for (int index = 0; index < blockEntityCount; index++) {
+            blockEntityPositions.add(BlockPos.of(buffer.readLong()));
+            blockEntityTypes.add(BuiltInRegistries.BLOCK_ENTITY_TYPE.byId(buffer.readVarInt()));
+            blockEntityTags.add(buffer.readNbt());
+        }
+
+        if (!(level.getChunkSource().getChunk(chunkX, chunkZ, ChunkStatus.FULL, false) instanceof LevelChunk chunk)) {
+            return;
+        }
+
+        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+        for (SectionUpdate update : updates) {
+            int index = chunk.getSectionIndexFromSectionY(update.sectionY());
+            if (index < 0 || index >= sections.length) {
+                continue;
+            }
+            int minY = SectionPos.sectionToBlockCoord(update.sectionY());
+            for (BlockPos pos : List.copyOf(chunk.getBlockEntities().keySet())) {
+                if (pos.getY() >= minY && pos.getY() < minY + 16) {
+                    chunk.removeBlockEntity(pos);
+                }
+            }
+            sections[index] = update.section();
+        }
+        for (int index = 0; index < heightmapCount; index++) {
+            chunk.setHeightmap(heightmapTypes[index], heightmapData[index]);
+        }
+        for (int index = 0; index < blockEntityCount; index++) {
+            BlockEntity entity = chunk.getBlockEntity(blockEntityPositions.get(index), LevelChunk.EntityCreationType.IMMEDIATE);
+            CompoundTag tag = blockEntityTags.get(index);
+            if (entity != null && tag != null && entity.getType() == blockEntityTypes.get(index)) {
+                entity.handleUpdateTag(tag, level.registryAccess());
+            }
+        }
+
+        // Like vanilla's chunk packet: light (and then the re-mesh) in the light update phase.
+        level.queueLightUpdate(() -> {
+            LevelLightEngine lightEngine = level.getLightEngine();
+            for (SectionUpdate update : updates) {
+                SectionPos pos = SectionPos.of(chunkX, update.sectionY(), chunkZ);
+                byte flags = update.flags();
+                if ((flags & SectionBatchPayload.LOADED) == 0) {
+                    lightEngine.queueSectionData(LightLayer.SKY, pos, null);
+                    lightEngine.queueSectionData(LightLayer.BLOCK, pos, null);
+                    storage(lightEngine, LightLayer.SKY, storage -> storage.maxy$disableSection(pos.asLong()));
+                    storage(lightEngine, LightLayer.BLOCK, storage -> storage.maxy$disableSection(pos.asLong()));
+                } else {
+                    lightEngine.queueSectionData(LightLayer.SKY, pos, layer(update.sky(), flags, SectionBatchPayload.SKY_EMPTY));
+                    lightEngine.queueSectionData(LightLayer.BLOCK, pos, layer(update.block(), flags, SectionBatchPayload.BLOCK_EMPTY));
+                    boolean empty = update.section().hasOnlyAir();
+                    lightEngine.updateSectionStatus(pos, empty);
+                    if (empty && (flags & (SectionBatchPayload.SKY | SectionBatchPayload.SKY_EMPTY)) != 0) {
+                        // A loaded air section keeps its sky data (as in a chunk packet, ClientSkyDataMixin).
+                        storage(lightEngine, LightLayer.SKY, storage -> storage.maxy$enableSection(pos.asLong()));
+                    }
+                }
+                level.setSectionDirtyWithNeighbors(chunkX, update.sectionY(), chunkZ);
+            }
+        });
+    }
+
+    private static byte[] readLayer(FriendlyByteBuf buffer) {
+        byte[] layer = new byte[DataLayer.SIZE];
+        buffer.readBytes(layer);
+        return layer;
+    }
+
+    private static DataLayer layer(byte[] data, byte flags, byte emptyFlag) {
+        if (data != null) {
+            return new DataLayer(data);
+        }
+        return (flags & emptyFlag) != 0 ? new DataLayer() : null;
+    }
+
+    private static void storage(LevelLightEngine engine, LightLayer layer,
+            java.util.function.Consumer<SectionLightStorageAccess> action) {
+        if (engine.getLayerListener(layer) instanceof LightEngineAccessor accessor
+                && accessor.maxy$getStorage() instanceof SectionLightStorageAccess storage) {
+            action.accept(storage);
+        }
+    }
+}

@@ -50,6 +50,14 @@ public final class SectionNetwork {
 
         ChunkPos chunkPos = chunk.getPos();
         List<ServerPlayer> players = List.copyOf(level.getChunkSource().chunkMap.getPlayers(chunkPos, false));
+        if (changedSectionPositions != null) {
+            // Incremental updates: section batches for clients that take them (SectionBatchPayload).
+            List<ServerPlayer> batched = players.stream().filter(SectionBatchPayload::supports).toList();
+            if (!batched.isEmpty()) {
+                SectionBatchPayload.queue(level, chunk, changedSectionPositions, batched);
+                players = players.stream().filter(player -> !SectionBatchPayload.supports(player)).toList();
+            }
+        }
         if (players.isEmpty()) {
             return;
         }
