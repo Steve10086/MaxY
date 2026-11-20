@@ -1,0 +1,24 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "maxy:abyss",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "maxy:abyss",
+        "biome_source": {
+          "type": "maxy:abyss",
+          "surface": {
+            "type": "minecraft:multi_noise",
+            "preset": "minecraft:overworld"
+          },
+          "abyss": [
+            "maxy:abyss_verdant",
+            "maxy:abyss_dripstone",
+            "maxy:abyss_sculk",
+            "maxy:abyss_depths"
+          ]
+        }
+      }
+    }
+  }
+}

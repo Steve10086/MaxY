@@ -128,6 +128,29 @@ public abstract class ChunkAccessMixin implements com.maxy.section.generation.No
         cir.setReturnValue(com.maxy.section.generation.SectionWorldgenEntry.noiseBiome(level, x, clampedY, z));
     }
 
+    /**
+     * Inside a HeightBand (spawn searches of tiered world types) a loaded column's heightmaps
+     * answer for the band, from its column metadata: the runtime heightmaps cover the whole column.
+     */
+    @Inject(method = "getHeight(Lnet/minecraft/world/level/levelgen/Heightmap$Types;II)I", at = @At("HEAD"), cancellable = true)
+    private void maxy$bandHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z,
+            CallbackInfoReturnable<Integer> cir) {
+        if (com.maxy.section.generation.HeightBand.current() == null
+                || !((Object) this instanceof LevelChunk chunk)
+                || !(chunk.getLevel() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        SectionRuntime runtime = SectionRuntime.get(serverLevel);
+        if (runtime == null) {
+            return;
+        }
+        try {
+            cir.setReturnValue(runtime.getColumnMetadata(chunk.getPos().toLong()).height(type, x & 15, z & 15));
+        } catch (com.maxy.section.generation.ColumnMetadataUnavailableException ignored) {
+            // No metadata: the chunk's own heightmap.
+        }
+    }
+
     @Inject(
             method = "getHighestFilledSectionIndex()I",
             at = @At("HEAD"),

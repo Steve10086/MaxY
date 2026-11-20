@@ -32,6 +32,8 @@ public final class ColumnMetadata {
     private final int minSection;
     private final int maxSection;
     private final Map<Heightmap.Types, int[]> heights;
+    /** Heightmaps of the blocks below each band top (see {@link HeightBand}); empty for ordinary worlds. */
+    private final Map<Integer, Map<Heightmap.Types, int[]>> bandHeights;
     private final Holder<Biome>[] surfaceBiomes;
     @Nullable
     private final ColumnNoiseProfile noiseProfile;
@@ -83,6 +85,18 @@ public final class ColumnMetadata {
             Holder<Biome>[] surfaceBiomes,
             @Nullable ColumnNoiseProfile noiseProfile,
             @Nullable ColumnNoiseBlocks noiseBlocks) {
+        this(columnKey, minSection, maxSection, heights, surfaceBiomes, noiseProfile, noiseBlocks, Map.of());
+    }
+
+    public ColumnMetadata(
+            long columnKey,
+            int minSection,
+            int maxSection,
+            Map<Heightmap.Types, int[]> heights,
+            Holder<Biome>[] surfaceBiomes,
+            @Nullable ColumnNoiseProfile noiseProfile,
+            @Nullable ColumnNoiseBlocks noiseBlocks,
+            Map<Integer, Map<Heightmap.Types, int[]>> bandHeights) {
         if (maxSection <= minSection) {
             throw new IllegalArgumentException("Column section range must not be empty");
         }
@@ -109,6 +123,7 @@ public final class ColumnMetadata {
         this.surfaceBiomes = surfaceBiomes.clone();
         this.noiseProfile = noiseProfile;
         this.noiseBlocks = noiseBlocks;
+        this.bandHeights = Map.copyOf(bandHeights);
         this.minBlockX = ChunkPos.getX(columnKey) * COLUMN_WIDTH;
         this.minBlockZ = ChunkPos.getZ(columnKey) * COLUMN_WIDTH;
     }
@@ -187,6 +202,7 @@ public final class ColumnMetadata {
         Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
         ColumnNoiseProfile noiseProfile = null;
         ColumnNoiseBlocks noiseBlocks = null;
+        Map<Integer, Map<Heightmap.Types, int[]>> bandHeights = Map.of();
         if (generator instanceof NoiseBasedChunkGenerator noiseGenerator) {
             // One shared noise pass yields every heightmap and the raw NOISE-stage profile used
             // by section SURFACE. It is also far cheaper than 256 getBaseHeight calls, so the
@@ -196,6 +212,7 @@ public final class ColumnMetadata {
             heights.putAll(sampled.heights());
             noiseProfile = sampled.noiseProfile();
             noiseBlocks = sampled.blocks();
+            bandHeights = sampled.bandHeights();
         } else {
             int[] surface = new int[SURFACE_VALUE_COUNT];
             for (int z = 0; z < COLUMN_WIDTH; z++) {
@@ -260,7 +277,8 @@ public final class ColumnMetadata {
                 heights,
                 biomes,
                 noiseProfile,
-                noiseBlocks);
+                noiseBlocks,
+                bandHeights);
     }
 
     public long columnKey() {
@@ -288,7 +306,9 @@ public final class ColumnMetadata {
     }
 
     public int height(Heightmap.Types type, int localX, int localZ) {
-        int[] values = this.heights.get(Objects.requireNonNull(type, "type"));
+        Integer band = HeightBand.current();
+        Map<Heightmap.Types, int[]> source = band == null ? this.heights : this.bandHeights.getOrDefault(band, this.heights);
+        int[] values = source.get(Objects.requireNonNull(type, "type"));
         if (values == null) {
             throw new ColumnMetadataUnavailableException(
                     this.columnKey, "missing heightmap " + type);
@@ -336,6 +356,10 @@ public final class ColumnMetadata {
     @Nullable
     public ColumnNoiseBlocks noiseBlocks() {
         return this.noiseBlocks;
+    }
+
+    public Map<Integer, Map<Heightmap.Types, int[]>> bandHeights() {
+        return this.bandHeights;
     }
 
     public int surfaceValueCount() {

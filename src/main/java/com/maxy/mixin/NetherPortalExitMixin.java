@@ -29,7 +29,22 @@ public abstract class NetherPortalExitMixin {
             return original.call(level, entity, pos, exitPos, isNether, border);
         }
         int radius = runtime.verticalViewRadiusBlocks();
-        return SectionRuntime.generatingReads(exitPos.getY() - radius, exitPos.getY() + radius + 15,
-                () -> original.call(level, entity, pos, exitPos, isNether, border));
+        int min = exitPos.getY() - radius;
+        int max = exitPos.getY() + radius + 15;
+        com.maxy.world.MaxYWorldTypes.Tiers tiers = com.maxy.world.MaxYWorldTypes.tiers(level);
+        if (tiers == null) {
+            return SectionRuntime.generatingReads(min, max, () -> original.call(level, entity, pos, exitPos, isNether, border));
+        }
+        // Tiered world types: the search stays in the target tier, which it sees natively (the
+        // new-portal floor is relative to the tier, as vanilla's is to its dimension).
+        com.maxy.world.MaxYWorldTypes.Tier tier = tiers.tierAt(exitPos.getY());
+        int tierMin = Math.max(min, tiers.tierMin(tier));
+        int tierMax = Math.min(max, tiers.tierMax(tier) - 1);
+        com.maxy.world.TierContext.set(com.maxy.world.TierContext.forTier(tiers, tier));
+        try {
+            return SectionRuntime.generatingReads(tierMin, tierMax, () -> original.call(level, entity, pos, exitPos, isNether, border));
+        } finally {
+            com.maxy.world.TierContext.set(null);
+        }
     }
 }

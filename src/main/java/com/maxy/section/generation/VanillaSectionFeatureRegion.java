@@ -187,10 +187,44 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         return Collections.unmodifiableMap(this.deferredBySection);
     }
 
+    /**
+     * Blocks this FEATURES run has written, per block column: vanilla updates the chunk's
+     * heightmaps as features place, so a later feature's heightmap position sees the trees placed
+     * before it (and a tree is not planted again inside an existing one). The column metadata's
+     * heightmaps are the NOISE-stage ones; {@link #getHeight} raises them by these writes.
+     */
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<ColumnWrite>> liveWrites =
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+
+    private record ColumnWrite(int y, BlockState state) {
+    }
+
+    private void recordLiveWrite(BlockPos pos, BlockState state) {
+        if (!state.isAir()) {
+            this.liveWrites.computeIfAbsent(net.minecraft.world.level.ChunkPos.asLong(pos.getX(), pos.getZ()),
+                    ignored -> new java.util.ArrayList<>()).add(new ColumnWrite(pos.getY(), state));
+        }
+    }
+
+    private int liveHeight(Heightmap.Types type, int x, int z, int height) {
+        java.util.List<ColumnWrite> writes = this.liveWrites.get(net.minecraft.world.level.ChunkPos.asLong(x, z));
+        if (writes == null) {
+            return height;
+        }
+        Integer band = HeightBand.current();
+        for (ColumnWrite write : writes) {
+            if (write.y() + 1 > height && (band == null || write.y() < band) && type.isOpaque().test(write.state())) {
+                height = write.y() + 1;
+            }
+        }
+        return height;
+    }
+
     public void beginPlacement() {
         if (this.placementSnapshot != null) {
             throw new IllegalStateException("Feature placement snapshot is already active");
         }
+        this.liveWrites.clear();
         this.touchedBlockEntityPositions.clear();
         this.originalBlockEntities.clear();
         this.provenance = new WriteProvenance();
@@ -250,6 +284,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             return;
         }
         snapshot.restore(this);
+        this.liveWrites.clear();
         this.capturedEntities.subList(this.capturedEntitiesAtPlacement, this.capturedEntities.size()).clear();
         this.placementSnapshot = null;
         this.republishDrainedWrites();
@@ -386,6 +421,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
             this.targetStates.put(posKey, state);
             this.overlay.put(posKey, state);
+            this.recordLiveWrite(pos, state);
             this.targetWrites++;
             this.provenance.markOwn(pos);
             this.captureOriginalBlockEntity(pos, posKey);
@@ -402,6 +438,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             }
 
             this.deferredStates.put(posKey, state);
+            this.recordLiveWrite(pos, state);
             this.overlay.put(posKey, state);
             this.deferredWrites++;
             BlockEntity deferredBlockEntity = state.getBlock() instanceof EntityBlock entityBlock
@@ -426,7 +463,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     @Override
     public int getHeight(Heightmap.Types type, int x, int z) {
-        return this.reader.height(type, x, z);
+        return this.liveHeight(type, x, z, this.reader.height(type, x, z));
     }
 
     @Override
@@ -842,10 +879,9 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
         @Override
         public int getHeight(Heightmap.Types type, int localX, int localZ) {
-            return this.region.reader.height(
-                    type,
-                    this.getPos().getMinBlockX() + localX,
-                    this.getPos().getMinBlockZ() + localZ);
+            int x = this.getPos().getMinBlockX() + localX;
+            int z = this.getPos().getMinBlockZ() + localZ;
+            return this.region.liveHeight(type, x, z, this.region.reader.height(type, x, z));
         }
 
         @Override

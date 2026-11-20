@@ -48,6 +48,7 @@ public final class ColumnMetadataStorage implements AutoCloseable {
     private static final String HEIGHTMAPS_TAG = "heightmaps";
     private static final String BIOMES_TAG = "surface_biomes";
     private static final String NOISE_PROFILE_TAG = "noise_profile";
+    private static final String BAND_HEIGHTMAPS_TAG = "band_heightmaps";
     private static final String NOISE_PROFILE_MIN_Y_TAG = "min_y";
     private static final String NOISE_PROFILE_MAX_Y_TAG = "max_y";
     private static final String NOISE_PROFILE_OFFSETS_TAG = "offsets";
@@ -155,13 +156,30 @@ public final class ColumnMetadataStorage implements AutoCloseable {
                 }
             }
 
+            Map<Integer, Map<Heightmap.Types, int[]>> bandHeights = new java.util.HashMap<>();
+            CompoundTag bands = tag.getCompound(BAND_HEIGHTMAPS_TAG);
+            for (String top : bands.getAllKeys()) {
+                CompoundTag bandTag = bands.getCompound(top);
+                Map<Heightmap.Types, int[]> band = new EnumMap<>(Heightmap.Types.class);
+                for (Heightmap.Types type : Heightmap.Types.values()) {
+                    int[] values = bandTag.getIntArray(type.name());
+                    if (values.length != ColumnMetadata.SURFACE_VALUE_COUNT) {
+                        throw new IOException("Column metadata band heightmap " + top + " " + type + " has wrong size");
+                    }
+                    band.put(type, values);
+                }
+                bandHeights.put(Integer.parseInt(top), band);
+            }
+
             return Optional.of(new ColumnMetadata(
                     columnKey,
                     tag.getInt(MIN_SECTION_TAG),
                     tag.getInt(MAX_SECTION_TAG),
                     heights,
                     biomes,
-                    noiseProfile));
+                    noiseProfile,
+                    null,
+                    bandHeights));
         } catch (Exception exception) {
             LOGGER.error("Failed to load MaxY column metadata {} from {}", columnKey, file, exception);
             return Optional.empty();
@@ -189,6 +207,15 @@ public final class ColumnMetadataStorage implements AutoCloseable {
                 heightmaps.putIntArray(type.name(), values);
             }
             tag.put(HEIGHTMAPS_TAG, heightmaps);
+            if (!metadata.bandHeights().isEmpty()) {
+                CompoundTag bands = new CompoundTag();
+                metadata.bandHeights().forEach((top, band) -> {
+                    CompoundTag bandTag = new CompoundTag();
+                    band.forEach((type, values) -> bandTag.putIntArray(type.name(), values));
+                    bands.put(Integer.toString(top), bandTag);
+                });
+                tag.put(BAND_HEIGHTMAPS_TAG, bands);
+            }
 
             ListTag biomeList = new ListTag();
             for (int z = 0; z < ColumnMetadata.COLUMN_WIDTH; z++) {

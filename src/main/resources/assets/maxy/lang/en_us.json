@@ -2,7 +2,6 @@
   "itemGroup.maxy": "MaxY Tab",
   "block.maxy.example_block": "Example Block",
   "item.maxy.example_item": "Example Item",
-
   "maxy.configuration.title": "MaxY Configs",
   "maxy.configuration.section.maxy.common.toml": "MaxY Configs",
   "maxy.configuration.section.maxy.common.toml.title": "MaxY Configs",
@@ -12,8 +11,14 @@
   "maxy.configuration.magicNumber": "Magic Number",
   "maxy.configuration.debugSectionBorders": "Debug Section Borders",
   "maxy.configuration.debugSectionHud": "Debug Section HUD",
-
+  "generator.maxy.layered": "MaxY Tiers",
   "key.maxy.freecam": "Toggle MaxY Free Camera",
   "maxy.freecam.on": "MaxY freecam: ON (player frozen, mouse look independent)",
-  "maxy.freecam.off": "MaxY freecam: OFF (player restored)"
+  "maxy.freecam.off": "MaxY freecam: OFF (player restored)",
+  "generator.maxy.abyss": "MaxY Abyss",
+  "biome.maxy.abyss_verdant": "Verdant Abyss",
+  "biome.maxy.abyss_dripstone": "Dripstone Abyss",
+  "biome.maxy.abyss_sculk": "Sculk Abyss",
+  "biome.maxy.abyss_depths": "Abyssal Depths",
+  "maxy.configuration.verticalViewDistance": "Vertical View Distance"
 }

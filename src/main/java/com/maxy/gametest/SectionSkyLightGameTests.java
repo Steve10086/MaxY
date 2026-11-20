@@ -81,6 +81,67 @@ public final class SectionSkyLightGameTests {
         });
     }
 
+    /**
+     * Unloaded sections stand in with their default sky light (0 below y 64, full from 64 up): a
+     * loaded section under unloaded sections below y 64 is dark even in an open column, and gets
+     * full sky light once the loaded range reaches y 64.
+     */
+    @GameTest(template = "empty", timeoutTicks = 900, batch = "skyLight")
+    public static void unloadedSectionsBelow64ShadeTheSky(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (!canRun(helper, runtime)) {
+            return;
+        }
+
+        ChunkPos chunkPos = reserveTestChunk(level, helper, 5900);
+        int[] sectionYs = {1, 2, 3, 4};
+        UUID[] viewIds = {UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()};
+        BlockPos samplePos = blockPos(chunkPos, 1, 8, 8, 8);
+        long lowSectionPos = SectionPos.asLong(chunkPos.x, 1, chunkPos.z);
+
+        Runnable cleanup = () -> {
+            for (UUID viewId : viewIds) {
+                runtime.removeView(viewId);
+            }
+            runtime.tick();
+            for (int sectionY : sectionYs) {
+                runtime.getStore().delete(SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z));
+            }
+            releaseTestChunk(level, chunkPos);
+        };
+
+        GameTestSequence sequence = helper.startSequence();
+        sequence.thenExecute(() -> {
+            runtime.updateView(viewIds[0], lowSectionPos, 0);
+            runtime.tick();
+        });
+        sequence.thenWaitUntil(() -> helper.assertTrue(runtime.isSectionLoaded(lowSectionPos), "Waiting for the low section"));
+        sequence.thenWaitUntil(() -> helper.assertTrue(skyBrightness(level, samplePos) == 0,
+                "Expected no sky light under unloaded sections below y 64, got " + skyBrightness(level, samplePos)));
+        sequence.thenExecute(() -> {
+            for (int i = 1; i < sectionYs.length; i++) {
+                runtime.updateView(viewIds[i], SectionPos.asLong(chunkPos.x, sectionYs[i], chunkPos.z), 0);
+            }
+            runtime.tick();
+        });
+        sequence.thenWaitUntil(() -> {
+            SectionSkyLightSources sources = skySource(level.getChunk(chunkPos.x, chunkPos.z));
+            StringBuilder loaded = new StringBuilder();
+            for (int sectionY = -1; sectionY <= 5; sectionY++) {
+                loaded.append(sectionY).append(runtime.isSectionLoaded(SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z)) ? "L " : "- ");
+            }
+            helper.assertTrue(skyBrightness(level, samplePos) == 15,
+                    "Expected full sky light once the loaded range reaches y 64, got " + skyBrightness(level, samplePos)
+                            + " darkTop=" + sources.getDarkTop() + " raw=" + sources.getRawLowestSourceY(8, 8)
+                            + " source=" + sources.getLowestSourceY(8, 8) + " loaded " + loaded);
+        });
+        sequence.thenExecute(() -> {
+            cleanup.run();
+            helper.succeed();
+        });
+    }
+
     @GameTest(template = "empty", timeoutTicks = 700, batch = "skyLight")
     public static void loadedRoofBlocksSky(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
@@ -117,7 +178,8 @@ public final class SectionSkyLightGameTests {
         sequence.thenExecute(() -> level.setBlock(roofPos, Blocks.STONE.defaultBlockState(), 3));
         sequence.thenWaitUntil(() -> helper.assertTrue(
                 skyBrightness(level, samplePos) < 15,
-                "Expected the loaded stone roof to block sky light, got " + skyBrightness(level, samplePos)));
+                "Expected the loaded stone roof to block sky light, got " + skyBrightness(level, samplePos)
+));
         sequence.thenExecute(() -> {
             helper.assertTrue(runtime.isSectionLoaded(roofSectionPos), "Expected the roof section to stay loaded");
             helper.assertTrue(
@@ -525,8 +587,12 @@ public final class SectionSkyLightGameTests {
                     "Expected a whole-column unload to clear the highest loaded section, got "
                             + sources.getHighestLoadedSectionY());
             helper.assertTrue(
-                    sources.getLowestSourceY(8, 8) == level.getMinBuildHeight() - 1,
+                    sources.getRawLowestSourceY(8, 8) == level.getMinBuildHeight() - 1,
                     "Expected a whole-column unload to reset the column map");
+            // Unloaded sections below y 64 default to no sky light: the source stays at y 64.
+            helper.assertTrue(
+                    sources.getLowestSourceY(8, 8) == Math.max(level.getMinBuildHeight() - 1, 64),
+                    "Expected an unloaded column's sky to start at y 64, got " + sources.getLowestSourceY(8, 8));
             helper.assertTrue(
                     sources.getVersion() > versionBefore,
                     "Expected a whole-column unload to advance the shadow version");
@@ -583,10 +649,10 @@ public final class SectionSkyLightGameTests {
                     sources.getScannedBlockCount() == 4096L,
                     "Expected an empty map to scan 16x16x16 blocks, got " + sources.getScannedBlockCount());
             helper.assertTrue(
-                    sources.getLowestSourceY(1, 1) == SectionPos.sectionToBlockCoord(upperSectionY) + 1,
+                    sources.getRawLowestSourceY(1, 1) == SectionPos.sectionToBlockCoord(upperSectionY) + 1,
                     "Expected the upper section block to become the column source");
             helper.assertTrue(
-                    sources.getLowestSourceY(0, 0) == level.getMinBuildHeight() - 1,
+                    sources.getRawLowestSourceY(0, 0) == level.getMinBuildHeight() - 1,
                     "Expected the open upper column to stay source-less");
             helper.assertTrue(
                     sources.getHighestLoadedSectionY() == upperSectionY,

@@ -72,6 +72,11 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
         this.airFrom = this.noise.minY() + this.noise.height() - (amplified ? 0 : SLIDE_TOP_END_OFFSET);
     }
 
+    /** Vanilla's overworld window for other settings built on vanilla's overworld router and surface rules. */
+    public static ColumnNoiseWindow overworldLike(NoiseGeneratorSettings settings) {
+        return new VanillaColumnWindows(settings, false);
+    }
+
     /** Registers the window for each overworld-family key whose entry comes from the vanilla pack. */
     public static void registerFor(RegistryAccess registries) {
         Registry<NoiseGeneratorSettings> registry = registries.registryOrThrow(Registries.NOISE_SETTINGS);

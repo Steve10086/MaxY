@@ -34,6 +34,8 @@ public final class SectionEvents {
     @SubscribeEvent
     public static void onServerAboutToStart(net.neoforged.neoforge.event.server.ServerAboutToStartEvent event) {
         com.maxy.section.generation.VanillaColumnWindows.registerFor(event.getServer().registryAccess());
+        com.maxy.world.MaxYWorldTypes.bind(event.getServer().registryAccess(),
+                event.getServer().getWorldData().worldGenOptions().seed());
     }
 
     @SubscribeEvent

@@ -1239,6 +1239,10 @@ public final class VanillaSectionGenerationSession {
     }
 
     private static Aquifer.FluidPicker globalFluidPicker(NoiseGeneratorSettings settings) {
+        Aquifer.FluidPicker tiered = com.maxy.world.MaxYWorldTypes.fluidPicker(settings);
+        if (tiered != null) {
+            return tiered;
+        }
         Aquifer.FluidStatus lava = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
         int seaLevel = settings.seaLevel();
         Aquifer.FluidStatus water = new Aquifer.FluidStatus(seaLevel, settings.defaultFluid());

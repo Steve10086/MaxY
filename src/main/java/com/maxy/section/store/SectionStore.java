@@ -141,8 +141,13 @@ public final class SectionStore {
         return true;
     }
 
+    /**
+     * The section's data, loaded from storage when it is only on disk; new data only for a section
+     * with none. Creating it over saved data lost the saved blocks: an entity extracted into a
+     * section that was unloaded (in memory: nothing) wrote an entity-only record over them.
+     */
     public SectionData getOrCreate(long pos, SectionStatus status) {
-        SectionData data = this.sections.get(pos);
+        SectionData data = this.load(pos);
         if (data == null) {
             data = new SectionData(pos, status);
             this.sections.put(pos, data);

@@ -1,0 +1,87 @@
+package com.maxy.world;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+
+/**
+ * World 2's deep layer: below y 0 down to the world's bottom it repeats vanilla's deepslate band
+ * [-64, 0) every {@link #BAND} blocks. Generation steps written for vanilla heights see vanilla's
+ * height bounds ({@link #CONTEXT}: anchors such as "above bottom" resolve against -64, not the
+ * world's bottom), and what they place in the band is repeated into every band below:
+ * <ul>
+ *   <li>features placed by height range (ores, geodes, dungeons, cave decoration), each copy at
+ *   its own random spot in the chunk ({@link #repeat});</li>
+ *   <li>ore veins ({@link #foldVeins}), each band at its own horizontal offset;</li>
+ *   <li>lava: the bottom {@link #LAVA} blocks of every band are lava level ({@link #fluid}).</li>
+ * </ul>
+ */
+public final class DeepBands {
+    public static final int BAND = 64;
+    public static final int VANILLA_BOTTOM = -64;
+    public static final int VANILLA_HEIGHT = 384;
+    /** Vanilla's deep lava: the band's bottom 10 blocks (below y -54). */
+    public static final int LAVA = 10;
+    /** Vanilla's height bounds, for generation steps of World 2. */
+    public static final TierContext.Native CONTEXT =
+            new TierContext.Native(MaxYWorldTypes.Tier.OVERWORLD, 0, VANILLA_BOTTOM, VANILLA_HEIGHT);
+    /** Horizontal offset between the ore-vein patterns of two bands. */
+    private static final int VEIN_OFFSET = 4096;
+
+    private DeepBands() {
+    }
+
+    /** Whether the current generation step runs with World 2's vanilla bounds. */
+    public static boolean active() {
+        return TierContext.current() == CONTEXT;
+    }
+
+    /** {@code pos} and, if it lies in vanilla's band, a copy in every band below down to {@code minY}. */
+    public static Stream<BlockPos> repeat(BlockPos pos, RandomSource random, int minY) {
+        if (pos.getY() < VANILLA_BOTTOM || pos.getY() >= 0) {
+            return Stream.of(pos);
+        }
+        List<BlockPos> copies = new ArrayList<>();
+        copies.add(pos);
+        int chunkX = pos.getX() & ~15;
+        int chunkZ = pos.getZ() & ~15;
+        for (int y = pos.getY() - BAND; y >= minY; y -= BAND) {
+            copies.add(new BlockPos(chunkX + random.nextInt(16), y, chunkZ + random.nextInt(16)));
+        }
+        return copies.stream();
+    }
+
+    /** Ore veins: a block below vanilla's band takes the vein of its band's matching height, shifted per band. */
+    public static NoiseChunk.BlockStateFiller foldVeins(NoiseChunk.BlockStateFiller veins) {
+        return context -> {
+            int y = context.blockY();
+            int band = Math.floorDiv(y, BAND);
+            if (band >= -1) {
+                return veins.calculate(context);
+            }
+            int offset = (band + 1) * VEIN_OFFSET;
+            return veins.calculate(new DensityFunction.SinglePointContext(
+                    context.blockX() + offset, Math.floorMod(y, BAND) + VANILLA_BOTTOM, context.blockZ() + offset));
+        };
+    }
+
+    /** Vanilla's fluid picker (sea; lava below -54) with the lava repeated at the bottom of every band. */
+    public static Aquifer.FluidPicker fluid(int seaLevel, Aquifer.FluidStatus sea) {
+        return (x, y, z) -> {
+            if (y < 0 && y < seaLevel) {
+                int bandBottom = Math.floorDiv(y, BAND) * BAND;
+                if (y < bandBottom + LAVA) {
+                    return new Aquifer.FluidStatus(bandBottom + LAVA, Blocks.LAVA.defaultBlockState());
+                }
+            }
+            return sea;
+        };
+    }
+}

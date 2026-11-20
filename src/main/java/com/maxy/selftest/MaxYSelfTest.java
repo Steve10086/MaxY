@@ -954,7 +954,7 @@ public final class MaxYSelfTest {
 
     private static int computeDormantY(ServerLevel level) {
         int horizontalRadius = Math.max(0, level.getServer().getPlayerList().getViewDistance());
-        int verticalRadius = Math.min(horizontalRadius, SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
+        int verticalRadius = SectionRuntime.verticalRadius(horizontalRadius, level.getSectionsCount());
         int gap = Math.max(MIN_DORMANT_GAP, (verticalRadius + 2) * SectionPos.SECTION_SIZE);
         return Math.max(level.getMinBuildHeight() + 16, PLATFORM_Y - gap);
     }

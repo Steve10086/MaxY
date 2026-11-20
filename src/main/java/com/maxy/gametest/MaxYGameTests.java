@@ -330,9 +330,8 @@ public final class MaxYGameTests {
 
         runtime.tick();
         int forcedViewsBefore = runtime.snapshot().forcedViews();
-        int verticalRadius = Math.min(
-                level.getServer().getPlayerList().getViewDistance(),
-                SectionRuntime.maxVerticalRadius(level.getSectionsCount()));
+        int verticalRadius = SectionRuntime.verticalRadius(
+                level.getServer().getPlayerList().getViewDistance(), level.getSectionsCount());
 
         try {
             helper.assertTrue(
@@ -497,7 +496,7 @@ public final class MaxYGameTests {
 
         int sectionsCount = level.getSectionsCount();
         int horizontalRadius = level.getServer().getPlayerList().getViewDistance();
-        int verticalRadius = Math.min(horizontalRadius, SectionRuntime.maxVerticalRadius(sectionsCount));
+        int verticalRadius = SectionRuntime.verticalRadius(horizontalRadius, sectionsCount);
         int minSection = level.getMinSection();
         int maxSection = level.getMaxSection();
         int topCenterY = maxSection - 1;

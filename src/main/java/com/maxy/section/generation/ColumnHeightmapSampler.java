@@ -38,7 +38,8 @@ final class ColumnHeightmapSampler {
     }
 
     /** {@code blocks} is null when not requested. */
-    record Result(Map<Heightmap.Types, int[]> heights, ColumnNoiseProfile noiseProfile, @javax.annotation.Nullable ColumnNoiseBlocks blocks) {
+    record Result(Map<Heightmap.Types, int[]> heights, ColumnNoiseProfile noiseProfile, @javax.annotation.Nullable ColumnNoiseBlocks blocks,
+            Map<Integer, Map<Heightmap.Types, int[]>> bandHeights) {
     }
 
     /**
@@ -108,6 +109,19 @@ final class ColumnHeightmapSampler {
             heights.put(type, values);
         }
 
+        // Height bands (stacked terrains): heightmaps of the blocks below each band top.
+        int[] bandTops = com.maxy.world.MaxYWorldTypes.heightBands(settings);
+        Map<Integer, Map<Heightmap.Types, int[]>> bandHeights = new java.util.HashMap<>();
+        for (int top : bandTops) {
+            Map<Heightmap.Types, int[]> band = new EnumMap<>(Heightmap.Types.class);
+            for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+                int[] values = new int[ColumnMetadata.SURFACE_VALUE_COUNT];
+                java.util.Arrays.fill(values, level.getMinBuildHeight());
+                band.put(type, values);
+            }
+            bandHeights.put(top, band);
+        }
+
         BlockState defaultBlock = settings.defaultBlock();
         ColumnNoiseProfile.Builder profile = new ColumnNoiseProfile.Builder(fullRange.minY(), evaluatedTop);
         ColumnNoiseBlocks.Builder blocks = recordBlocks
@@ -159,6 +173,12 @@ final class ColumnHeightmapSampler {
                                         if (blockY + 1 > values[index]) {
                                             values[index] = blockY + 1;
                                         }
+                                        for (int top : bandTops) {
+                                            int[] band = bandHeights.get(top).get(type);
+                                            if (blockY < top && blockY + 1 > band[index]) {
+                                                band[index] = blockY + 1;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -169,7 +189,7 @@ final class ColumnHeightmapSampler {
             accessor.maxy$swapSlices();
         }
         accessor.maxy$stopInterpolation();
-        return new Result(heights, profile.build(), blocks == null ? null : blocks.build());
+        return new Result(heights, profile.build(), blocks == null ? null : blocks.build(), bandHeights);
     }
 
     static byte category(BlockState state, BlockState defaultBlock) {
@@ -185,6 +205,10 @@ final class ColumnHeightmapSampler {
     }
 
     private static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
+        Aquifer.FluidPicker tiered = com.maxy.world.MaxYWorldTypes.fluidPicker(settings);
+        if (tiered != null) {
+            return tiered;
+        }
         Aquifer.FluidStatus lava = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
         Aquifer.FluidStatus fluid = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
         int cutoff = Math.min(-54, settings.seaLevel());

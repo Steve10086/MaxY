@@ -26,6 +26,19 @@ import net.minecraft.world.level.levelgen.carver.WorldCarver;
  */
 @Mixin(WorldCarver.class)
 public abstract class WorldCarverMixin {
+    /** World 2: carvers leave no lava in an abyss's biome region (Abyss#inBiomeRegion). */
+    @Inject(method = "getCarveState", at = @At("RETURN"), cancellable = true)
+    private void maxy$noAbyssLava(net.minecraft.world.level.levelgen.carver.CarvingContext context,
+            net.minecraft.world.level.levelgen.carver.CarverConfiguration config, net.minecraft.core.BlockPos pos,
+            net.minecraft.world.level.levelgen.Aquifer aquifer,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.world.level.block.state.BlockState> cir) {
+        net.minecraft.world.level.block.state.BlockState state = cir.getReturnValue();
+        if (state != null && state.is(net.minecraft.world.level.block.Blocks.LAVA) && com.maxy.world.DeepBands.active()
+                && com.maxy.world.Abyss.inBiomeRegion(pos.getY(), com.maxy.world.AbyssDensity.distance(pos.getX(), pos.getZ()))) {
+            cir.setReturnValue(net.minecraft.world.level.block.Blocks.CAVE_AIR.defaultBlockState());
+        }
+    }
+
     @Inject(method = "carveEllipsoid", at = @At("HEAD"), cancellable = true)
     private void maxy$recordEllipsoid(
             CarvingContext context,

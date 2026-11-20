@@ -25,9 +25,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 /**
  * Server-side shadow of the vanilla column sky sources built only from loaded sections.
  *
- * <p>Unloaded sections are equivalent to air. The per-column map is updated
- * incrementally when sections load or unload and never reads stored dormant
- * payloads.</p>
+ * <p>The per-column map is updated incrementally when sections load or unload and never reads
+ * stored dormant payloads. An unloaded section stands in with its default sky light
+ * ({@link #defaultSkyLight}): air where the default is full, opaque where it is 0. So sky light
+ * enters from the highest loaded sections, and a cave whose upper sections are not loaded is dark
+ * instead of open to the sky.</p>
  */
 public final class SectionSkyLightSources extends ChunkSkyLightSources {
     private static final int SECTION_SIZE = 16;
@@ -42,10 +44,17 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     private final int[] sourceYs = new int[COLUMN_COUNT];
     private final BitSet loadedSections = new BitSet();
     private final BitSet dirtyColumns = new BitSet(COLUMN_COUNT);
+    /**
+     * Columns exempt from the dark default (biome tag {@code maxy:open_sky} at the top of the
+     * loaded range, e.g. World 2's abysses): unloaded sections over them count as open sky.
+     */
+    private final BitSet openSky = new BitSet(COLUMN_COUNT);
     private final BlockPos.MutableBlockPos mutablePos1 = new BlockPos.MutableBlockPos();
     private final BlockPos.MutableBlockPos mutablePos2 = new BlockPos.MutableBlockPos();
     private int highestLoadedSectionY = Integer.MIN_VALUE;
     private int lowestLoadedSectionY = Integer.MAX_VALUE;
+    /** Top of the highest unloaded section whose default sky light is 0: no source lies below it. */
+    private int darkTop;
     private boolean fullPropagationPending;
     private long version;
     private long scannedBlocks;
@@ -58,6 +67,64 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.minSection = level.getMinSection();
         this.maxSection = level.getMaxSection();
         Arrays.fill(this.sourceYs, this.minY);
+        this.darkTop = this.computeDarkTop();
+    }
+
+    /**
+     * Sky light of an unloaded section, the allocator for every world type: 0 below y 64, full
+     * from y 64 up (per section, by its bottom).
+     */
+    public static int defaultSkyLight(int sectionY) {
+        return SectionPos.sectionToBlockCoord(sectionY) >= 64 ? 15 : 0;
+    }
+
+    private int computeDarkTop() {
+        for (int sectionY = this.maxSection - 1; sectionY >= this.minSection; sectionY--) {
+            int index = this.chunk.getSectionIndexFromSectionY(sectionY);
+            if (!this.loadedSections.get(index) && defaultSkyLight(sectionY) == 0) {
+                return SectionPos.sectionToBlockCoord(sectionY + 1);
+            }
+        }
+        return this.minY;
+    }
+
+    /** Recomputes the dark top after the loaded set changed; every column's source may move with it. */
+    private void refreshDarkTop() {
+        int darkTop = this.computeDarkTop();
+        if (darkTop != this.darkTop) {
+            this.darkTop = darkTop;
+            this.version++;
+            this.dirtyColumns.set(0, COLUMN_COUNT);
+        }
+        this.refreshOpenSky();
+    }
+
+    /** Recomputes the open-sky columns from the biomes at the top of the loaded range. */
+    private void refreshOpenSky() {
+        BitSet open = new BitSet(COLUMN_COUNT);
+        // The loaded section's own biomes: a chunk-level biome read could reach unloaded sections.
+        LevelChunkSection top = this.highestLoadedSectionY == Integer.MIN_VALUE ? null : this.sectionAt(this.highestLoadedSectionY);
+        if (top != null) {
+            for (int qx = 0; qx < 4; qx++) {
+                for (int qz = 0; qz < 4; qz++) {
+                    if (top.getNoiseBiome(qx, 2, qz).is(com.maxy.world.TierLight.OPEN_SKY)) {
+                        for (int x = qx * 4; x < qx * 4 + 4; x++) {
+                            for (int z = qz * 4; z < qz * 4 + 4; z++) {
+                                open.set(index(x, z));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        BitSet changed = (BitSet) open.clone();
+        changed.xor(this.openSky);
+        if (!changed.isEmpty()) {
+            this.openSky.clear();
+            this.openSky.or(open);
+            this.version++;
+            this.dirtyColumns.or(changed);
+        }
     }
 
     @Override
@@ -109,6 +176,9 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
             }
         }
 
+        this.darkTop = this.computeDarkTop();
+        this.openSky.clear();
+        this.refreshOpenSky();
         this.dirtyColumns.set(0, COLUMN_COUNT);
     }
 
@@ -168,13 +238,24 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
 
     @Override
     public int getLowestSourceY(int x, int z) {
+        int index = index(x & (SECTION_SIZE - 1), z & (SECTION_SIZE - 1));
+        return this.openSky.get(index) ? this.sourceYs[index] : Math.max(this.darkTop, this.sourceYs[index]);
+    }
+
+    /** The source from loaded blocks only, before unloaded sections' default sky light applies. */
+    public int getRawLowestSourceY(int x, int z) {
         return this.sourceYs[index(x & (SECTION_SIZE - 1), z & (SECTION_SIZE - 1))];
+    }
+
+    public int getDarkTop() {
+        return this.darkTop;
     }
 
     @Override
     public int getHighestLowestSourceY() {
         int highest = this.minY;
-        for (int sourceY : this.sourceYs) {
+        for (int index = 0; index < COLUMN_COUNT; index++) {
+            int sourceY = this.openSky.get(index) ? this.sourceYs[index] : Math.max(this.darkTop, this.sourceYs[index]);
             if (sourceY > highest) {
                 highest = sourceY;
             }
@@ -202,6 +283,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         if (section != null && !section.hasOnlyAir()) {
             this.applyLoadedSection(sectionY, section, true);
         }
+        this.refreshDarkTop();
     }
 
     public void onSectionUnloaded(long pos) {
@@ -239,6 +321,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
                 }
             }
         }
+        this.refreshDarkTop();
     }
 
     public void onColumnUnloaded() {
@@ -252,8 +335,10 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
 
         this.loadedSections.clear();
         this.dirtyColumns.clear();
+        this.openSky.clear();
         this.highestLoadedSectionY = Integer.MIN_VALUE;
         this.lowestLoadedSectionY = Integer.MAX_VALUE;
+        this.darkTop = this.computeDarkTop();
         this.fullPropagationPending = false;
         if (changed) {
             this.version++;

@@ -96,7 +96,68 @@ public final class MaxYCommands {
                         .then(Commands.literal("setup").executes(MaxYCommands::persistSetup))
                         .then(Commands.literal("check").executes(MaxYCommands::persistCheck))
                         .then(Commands.literal("clear").executes(MaxYCommands::persistClear)))
-                .then(Commands.literal("dim").executes(MaxYCommands::dim)));
+                .then(Commands.literal("dim").executes(MaxYCommands::dim))
+                .then(Commands.literal("probe")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(context -> {
+                                                    ServerLevel level = context.getSource().getLevel();
+                                                    SectionRuntime runtime = SectionRuntime.get(level);
+                                                    long pos = SectionPos.asLong(new net.minecraft.core.BlockPos(
+                                                            IntegerArgumentType.getInteger(context, "x"),
+                                                            IntegerArgumentType.getInteger(context, "y"),
+                                                            IntegerArgumentType.getInteger(context, "z")));
+                                                    String text = "loaded=" + runtime.isSectionLoaded(pos)
+                                                            + " awaiting=" + runtime.isAwaitingGeneration(pos)
+                                                            + " access=" + runtime.ensureSectionAccess(pos, com.maxy.section.FullSectionStatus.FULL).status()
+                                                            + " loadedAfter=" + runtime.isSectionLoaded(pos);
+                                                    context.getSource().sendSuccess(() -> Component.literal(text), false);
+                                                    return 1;
+                                                })))))
+                .then(Commands.literal("column")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .executes(context -> column(context, Integer.MIN_VALUE, Integer.MAX_VALUE))
+                                        .then(Commands.argument("minY", IntegerArgumentType.integer())
+                                                .then(Commands.argument("maxY", IntegerArgumentType.integer())
+                                                        .executes(context -> column(context,
+                                                                IntegerArgumentType.getInteger(context, "minY"),
+                                                                IntegerArgumentType.getInteger(context, "maxY")))))))));
+    }
+
+    /**
+     * Dev: a block column, top-down, run-length encoded, with the biome at each run's top. Reads
+     * generate the sections they touch (SectionRuntime.generatingReads), so any height can be dumped.
+     */
+    private static int column(CommandContext<CommandSourceStack> context, int minY, int maxY) {
+        ServerLevel level = context.getSource().getLevel();
+        int x = IntegerArgumentType.getInteger(context, "x");
+        int z = IntegerArgumentType.getInteger(context, "z");
+        int top = Math.min(maxY, level.getMaxBuildHeight() - 1);
+        int bottom = Math.max(minY, level.getMinBuildHeight());
+        StringBuilder out = new StringBuilder("Column " + x + " " + z + ":");
+        SectionRuntime.generatingReads(bottom, top, () -> {
+            net.minecraft.core.BlockPos.MutableBlockPos pos = new net.minecraft.core.BlockPos.MutableBlockPos(x, top, z);
+            net.minecraft.world.level.block.Block run = null;
+            int runTop = top;
+            for (int y = top; y >= bottom - 1; y--) {
+                net.minecraft.world.level.block.Block block = y < bottom ? null : level.getBlockState(pos.setY(y)).getBlock();
+                if (block != run) {
+                    if (run != null) {
+                        out.append(" | ").append(runTop).append("..").append(y + 1).append(' ')
+                                .append(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(run).getPath())
+                                .append(" [").append(level.getBiome(pos.setY(runTop)).unwrapKey().map(k -> k.location().getPath()).orElse("?")).append(']');
+                    }
+                    run = block;
+                    runTop = y;
+                }
+            }
+            return null;
+        });
+        String text = out.toString();
+        context.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
     }
 
     private static int forcePlayerSection(CommandContext<CommandSourceStack> context) {

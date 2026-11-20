@@ -15,6 +15,8 @@ import net.minecraft.server.level.ServerPlayer;
 public abstract class SpawnSearchMixin {
     @WrapMethod(method = "adjustSpawnLocation")
     private BlockPos maxy$generatingSpawnSearch(ServerLevel level, BlockPos pos, Operation<BlockPos> original) {
-        return SectionRuntime.generatingReads(Integer.MIN_VALUE, Integer.MAX_VALUE, () -> original.call(level, pos));
+        com.maxy.world.MaxYWorldTypes.Tiers tiers = com.maxy.world.MaxYWorldTypes.tiersOf(level);
+        return com.maxy.section.generation.HeightBand.within(tiers == null ? null : tiers.endBottom(), () ->
+                SectionRuntime.generatingReads(Integer.MIN_VALUE, Integer.MAX_VALUE, () -> original.call(level, pos)));
     }
 }

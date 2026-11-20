@@ -18,6 +18,11 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 @EventBusSubscriber(modid = MaxYMod.MODID, value = Dist.CLIENT)
 public final class MaxYClientEvents {
+    static {
+        // Render regions (chunk meshing) read light without a Level; their level is the client's.
+        com.maxy.world.TierLight.clientLevel = () -> net.minecraft.client.Minecraft.getInstance().level;
+    }
+
     private MaxYClientEvents() {
     }
 
@@ -48,6 +53,11 @@ public final class MaxYClientEvents {
         input.right = false;
         input.jumping = false;
         input.shiftKeyDown = false;
+    }
+
+    @SubscribeEvent
+    public static void onLoggingOut(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+        com.maxy.network.VerticalViewPayload.clientSections = -1;
     }
 
     @SubscribeEvent

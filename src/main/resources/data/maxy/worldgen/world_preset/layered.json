@@ -1,0 +1,27 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "maxy:layered",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "maxy:layered",
+        "biome_source": {
+          "type": "maxy:tiered",
+          "nether": {
+            "type": "minecraft:multi_noise",
+            "preset": "minecraft:nether"
+          },
+          "overworld": {
+            "type": "minecraft:multi_noise",
+            "preset": "minecraft:overworld"
+          },
+          "end": {
+            "type": "minecraft:the_end"
+          },
+          "nether_top": -64,
+          "end_bottom": 320
+        }
+      }
+    }
+  }
+}

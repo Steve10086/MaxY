@@ -570,7 +570,9 @@ public final class SectionRuntime {
                     }
                     this.structureColumns.put(chunkKey, VanillaSectionStructureIndex.ColumnStructureData.from(chunk));
                     this.generationDriver.notifyColumnAvailable(chunkKey);
-                }, this.level.getServer());
+                // Server thread, in MaxY's own finish queue: a blocking read's pump (generateNow)
+                // drains it too, but not the server's task queue.
+                }, this.generationFinishes::add);
     }
 
     @Nullable
@@ -1340,7 +1342,7 @@ public final class SectionRuntime {
     /** Vertical view radius in blocks: what a player's view generates above and below them. */
     public int verticalViewRadiusBlocks() {
         int viewDistance = this.level.getServer().getPlayerList().getViewDistance();
-        return 16 * Math.min(viewDistance, maxVerticalRadius(this.level.getSectionsCount()));
+        return 16 * verticalRadius(viewDistance, this.level.getSectionsCount());
     }
 
     /**
@@ -1351,6 +1353,10 @@ public final class SectionRuntime {
     public boolean generateNow(long pos) {
         if (this.isSectionLoaded(pos)) {
             return true;
+        }
+        if (!this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
+            // The column itself is not loaded: load it as vanilla's blocking getChunk would.
+            this.level.getChunk(SectionPosKey.x(pos), SectionPosKey.z(pos));
         }
         long deadline = System.nanoTime() + GENERATE_NOW_TIMEOUT_NANOS;
         boolean[] timedOut = {false};
@@ -1386,7 +1392,7 @@ public final class SectionRuntime {
             if (System.nanoTime() > deadline) {
                 timedOut[0] = true;
                 MaxYMod.LOGGER.warn("MaxY: blocking read of {} gave up: access {}, {}",
-                        formatPos(pos), access.status(), this.generationProgress());
+                        formatPos(pos), access.status(), this.generationProgress(), new Throwable("blocking read"));
                 return;
             }
             // Neighbour columns the section depends on load through the chunk source's executor,
@@ -1420,7 +1426,10 @@ public final class SectionRuntime {
             // empty section that accepted writes (the End podium) and was then replaced by the
             // generated one. Without generated or saved data the section must be generated first;
             // writes meanwhile become pending world writes.
-            return this.store.get(pos) == null && this.store.load(pos) == null;
+            // Data without blocks (entities that entered the section before it was generated) does
+            // not count: the section still has to be generated, keeping those entities.
+            SectionData data = this.store.load(pos);
+            return data == null || (data.getSection() == null && data.getAccess() == null);
         }
         return !this.hasUsableChunkSection(pos, column);
     }
@@ -1695,22 +1704,30 @@ public final class SectionRuntime {
         int serverViewDistance = this.level.getServer().getPlayerList().getViewDistance();
         int viewRadius = Mth.clamp(player.requestedViewDistance(), 2, Math.max(2, serverViewDistance));
         int simulationRadius = this.level.getServer().getPlayerList().getSimulationDistance();
+        int verticalRadius = verticalRadius(viewRadius, this.level.getSectionsCount());
         this.updateView(
                 player.getUUID(),
                 centerSectionPos,
                 viewRadius,
+                verticalRadius,
                 simulationRadius);
+        Integer sent = this.sentVerticalRadius.put(player.getUUID(), verticalRadius);
+        if (sent == null || sent != verticalRadius) {
+            com.maxy.network.VerticalViewPayload.send(player, verticalRadius);
+        }
     }
+
+    /** The vertical view radius last sent to each player of this level (VerticalViewPayload). */
+    private final java.util.Map<UUID, Integer> sentVerticalRadius = new java.util.concurrent.ConcurrentHashMap<>();
 
     public void updateView(UUID viewId, long centerSectionPos) {
         if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
             return;
         }
 
-        this.updateView(
-                viewId,
-                centerSectionPos,
-                this.level.getServer().getPlayerList().getViewDistance());
+        // A view like a player's: the server's view distance, the configured vertical distance.
+        int viewDistance = this.level.getServer().getPlayerList().getViewDistance();
+        this.updateView(viewId, centerSectionPos, viewDistance, verticalRadius(viewDistance, this.level.getSectionsCount()), viewDistance);
     }
 
     public void updateView(UUID viewId, long centerSectionPos, int horizontalRadius) {
@@ -1718,11 +1735,15 @@ public final class SectionRuntime {
         this.updateView(viewId, centerSectionPos, radius, radius);
     }
 
+    /** An explicit radius, the same vertically (at most what the level's height allows). */
     public void updateView(UUID viewId, long centerSectionPos, int viewRadius, int simulationRadius) {
-        int sectionsCount = this.level.getSectionsCount();
-        int maxVerticalRadius = maxVerticalRadius(sectionsCount);
+        this.updateView(viewId, centerSectionPos, viewRadius,
+                SectionVerticalWindow.radiusY(this.level.getSectionsCount(), viewRadius), simulationRadius);
+    }
+
+    private void updateView(UUID viewId, long centerSectionPos, int viewRadius, int verticalRadius, int simulationRadius) {
         int viewRadiusXZ = Math.max(0, viewRadius);
-        int viewRadiusY = Math.min(viewRadiusXZ, maxVerticalRadius);
+        int viewRadiusY = Math.max(0, verticalRadius);
         int simulationRadiusXZ = Math.min(Math.max(0, simulationRadius), viewRadiusXZ);
         int simulationRadiusY = Math.min(Math.max(0, simulationRadius), viewRadiusY);
         int blockRadiusXZ = Math.min(Math.max(0, simulationRadius) + 1, viewRadiusXZ);
@@ -1753,6 +1774,17 @@ public final class SectionRuntime {
 
     public static int maxVerticalRadius(int sectionsCount) {
         return SectionVerticalWindow.maxVerticalRadius(sectionsCount);
+    }
+
+    /**
+     * A view's vertical radius in sections for horizontal radius {@code horizontalRadius}: the
+     * configured vertical view distance ({@link Config#VERTICAL_VIEW_DISTANCE}; -1 = half the
+     * horizontal radius, rounded up), at most what the level's height allows.
+     */
+    public static int verticalRadius(int horizontalRadius, int sectionsCount) {
+        int configured = Config.VERTICAL_VIEW_DISTANCE.get();
+        int radius = configured < 0 ? (Math.max(0, horizontalRadius) + 1) / 2 : configured;
+        return SectionVerticalWindow.radiusY(sectionsCount, radius);
     }
 
     private void updateView(UUID viewId, SectionTrackingView newView) {
@@ -1808,6 +1840,7 @@ public final class SectionRuntime {
     }
 
     public void removeView(UUID viewId) {
+        this.sentVerticalRadius.remove(viewId);
         SectionTrackingView view = this.views.remove(viewId);
         if (view == null) {
             return;
@@ -2680,9 +2713,8 @@ public final class SectionRuntime {
     private SectionTrackingView createForcedView(long chunkKey) {
         int chunkX = ChunkPos.getX(chunkKey);
         int chunkZ = ChunkPos.getZ(chunkKey);
-        int verticalRadius = Math.min(
-                this.level.getServer().getPlayerList().getViewDistance(),
-                maxVerticalRadius(this.level.getSectionsCount()));
+        int verticalRadius = verticalRadius(
+                this.level.getServer().getPlayerList().getViewDistance(), this.level.getSectionsCount());
         int centerY = this.forcedViewCenterSection(chunkX, chunkZ);
         return SectionTrackingView.of(SectionPos.asLong(chunkX, centerY, chunkZ), 0, verticalRadius);
     }
@@ -2783,9 +2815,14 @@ public final class SectionRuntime {
 
     /** Server thread: a vanilla write into a section that is not generated yet (see the mixin). */
     public void recordPendingWorldWrite(BlockPos pos, BlockState state) {
-        this.pendingWorldWrites
-                .computeIfAbsent(SectionPos.asLong(pos), ignored -> new java.util.LinkedHashMap<>())
-                .put(pos.immutable(), state);
+        java.util.LinkedHashMap<BlockPos, BlockState> writes = this.pendingWorldWrites
+                .computeIfAbsent(SectionPos.asLong(pos), ignored -> new java.util.LinkedHashMap<>());
+        // Replay follows the order of the latest writes: a rewritten position moves to the end.
+        // In first-write order a portal filled into a frame was placed before the rest of its
+        // frame and broke.
+        BlockPos key = pos.immutable();
+        writes.remove(key);
+        writes.put(key, state);
     }
 
     private void replayPendingWorldWrites() {
@@ -3037,7 +3074,7 @@ public final class SectionRuntime {
             data = this.store.load(pos);
         }
 
-        if (materializeBlocks && generated == null && data == null && this.isAwaitingGeneration(pos)) {
+        if (materializeBlocks && generated == null && this.isAwaitingGeneration(pos)) {
             // No placeholder for a managed section that is still being generated: generation
             // installs the real section, and a placeholder would accept writes it then replaces.
             return;
@@ -3357,10 +3394,7 @@ public final class SectionRuntime {
                 batched ? captured.blockEntities().get(pos) : null;
 
         if (materializeEntities && SectionEntityBridge.hasExtractableEntities(this.level, pos)) {
-            if (data == null) {
-                data = this.store.getOrCreate(pos, SectionStatus.FULL);
-            }
-
+            data = this.store.getOrCreate(pos, SectionStatus.FULL);
             SectionEntityBridge.extractSectionEntities(this.level, pos, data);
         }
 
@@ -3417,7 +3451,10 @@ public final class SectionRuntime {
     }
 
     private boolean hasNetworkContent(@Nullable SectionData data, @Nullable LevelChunkSection section) {
-        if (section != null && !section.hasOnlyAir()) {
+        // Air sections too: the client's placeholder for an unsent section has default (plains)
+        // biomes, so its biome-dependent lighting, fog and sky were wrong there (the air under an
+        // End island). An air section costs a few bytes.
+        if (section != null) {
             return true;
         }
         if (data == null) {
@@ -4984,7 +5021,11 @@ public final class SectionRuntime {
             int localX = index & 15;
             int localZ = index >> 4;
             int sourceY = sources.getLowestSourceY(localX, localZ);
-            int checkY = Math.max(minBuildHeight, sourceY - 1);
+            // Raised by the dark top: sourceY - 1 lies in an unloaded section, where the light
+            // engine skips the check; the source itself is the bottom of a loaded section.
+            int checkY = sources.getRawLowestSourceY(localX, localZ) < sourceY
+                    ? sourceY
+                    : Math.max(minBuildHeight, sourceY - 1);
             this.level.getChunkSource().getLightEngine().checkBlock(
                     new BlockPos(baseX + localX, checkY, baseZ + localZ));
         });
