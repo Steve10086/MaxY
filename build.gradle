@@ -56,6 +56,14 @@ neoForge {
             client()
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // Mod compatibility testing: a client in its own directory (own mods, saves, config),
+            // see scripts/compat-client.ps1.
+            if (project.hasProperty('maxyClientDir')) {
+                gameDirectory = file(project.property('maxyClientDir').toString())
+                if (project.hasProperty('maxyForceVanilla')) {
+                    systemProperty 'maxy.forceVanilla', 'true'
+                }
+            }
 
             if (project.hasProperty('maxyCommandWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyCommandWorld').toString()

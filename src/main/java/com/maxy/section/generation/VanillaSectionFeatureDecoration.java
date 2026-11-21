@@ -217,26 +217,33 @@ public final class VanillaSectionFeatureDecoration {
         // filter, is not present). Skipping those up front is most of the section's saving.
         Set<PlacedFeature> bandFeatures = this.bandFeatures();
         List<Job> jobs = new ArrayList<>();
-        for (ColumnFeaturePlan.Candidate candidate : plan.anchored(sectionY)) {
-            if (bandFeatures.contains(candidate.placed())) {
-                jobs.add(new Job(candidate, candidate.pos(), 0L, false));
+        List<FeatureSorter.StepFeatureData> steps = plan.featuresPerStep();
+        for (int step = 0; step < steps.size(); step++) {
+            List<PlacedFeature> stepFeatures = steps.get(step).features();
+            for (int index = 0; index < stepFeatures.size(); index++) {
+                if (!bandFeatures.contains(stepFeatures.get(index))) {
+                    continue;
+                }
+                // Expanded the first time any section of the column needs it.
+                ColumnFeaturePlan.Features features = plan.feature(step, index);
+                for (ColumnFeaturePlan.Candidate candidate : features.anchored(sectionY)) {
+                    jobs.add(new Job(candidate, candidate.pos(), 0L, false));
+                }
+                for (ColumnFeaturePlan.Candidate candidate : features.unanchored()) {
+                    jobs.add(new Job(candidate, candidate.pos(), 1L + sectionY, true));
+                }
+                for (ColumnFeaturePlan.Candidate candidate : features.deep()) {
+                    // The one band k >= 1 whose copy of this vanilla-band height lies in this section.
+                    int y = candidate.pos().getY();
+                    int k = Math.max(1, Math.floorDiv(y - bandMax + DeepBands.BAND - 1, DeepBands.BAND));
+                    int copyY = y - k * DeepBands.BAND;
+                    if (copyY < bandMin || copyY > bandMax || copyY < levelMinY) {
+                        continue;
+                    }
+                    BlockPos copy = DeepBands.copy(candidate.pos(), k, candidateRandom(decorationSeed, candidate, Long.MIN_VALUE + k));
+                    jobs.add(new Job(candidate, copy, -1L - k, false));
+                }
             }
-        }
-        for (ColumnFeaturePlan.Candidate candidate : plan.unanchored()) {
-            if (bandFeatures.contains(candidate.placed())) {
-                jobs.add(new Job(candidate, candidate.pos(), 1L + sectionY, true));
-            }
-        }
-        for (ColumnFeaturePlan.Candidate candidate : plan.deep()) {
-            // The one band k >= 1 whose copy of this vanilla-band height lies in this section.
-            int y = candidate.pos().getY();
-            int k = Math.max(1, Math.floorDiv(y - bandMax + DeepBands.BAND - 1, DeepBands.BAND));
-            int copyY = y - k * DeepBands.BAND;
-            if (copyY < bandMin || copyY > bandMax || copyY < levelMinY || !bandFeatures.contains(candidate.placed())) {
-                continue;
-            }
-            BlockPos copy = DeepBands.copy(candidate.pos(), k, candidateRandom(decorationSeed, candidate, Long.MIN_VALUE + k));
-            jobs.add(new Job(candidate, copy, -1L - k, false));
         }
         jobs.sort(JOB_ORDER);
         GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_SETUP, setupStart);

@@ -103,7 +103,8 @@ if (-not (Test-Path -LiteralPath $TestSave)) {
 
 Remove-Item -LiteralPath $ClientLog, $ClientErr -Force -ErrorAction SilentlyContinue
 
-$command = "gradlew.bat runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
+# Full path: cmd does not search the working directory when NoDefaultCurrentDirectoryInExePath is set.
+$command = "$Gradle runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
 if (-not [string]::IsNullOrWhiteSpace($LightTargets)) {
     $command = "$command -PmaxyAutotestLightTargets=$LightTargets"
 }

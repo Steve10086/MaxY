@@ -108,6 +108,10 @@ public final class MaxYCommands {
                                 .then(Commands.argument("from", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
                                         .then(Commands.argument("to", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
                                                 .executes(MaxYCommands::countBlocks)))))
+                .then(Commands.literal("dungeons")
+                        .then(Commands.argument("from", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                                .then(Commands.argument("to", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                                        .executes(MaxYCommands::dungeons))))
                 .then(Commands.literal("compat")
                         .then(Commands.argument("chunkX", IntegerArgumentType.integer())
                                 .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
@@ -360,6 +364,47 @@ public final class MaxYCommands {
         });
         context.getSource().sendSuccess(() -> Component.literal("MaxY count " + block + ": " + count), false);
         return count;
+    }
+
+    /**
+     * Dev: monster rooms (spawners standing on mossy cobblestone or cobblestone) in a box, and how
+     * open each is: air in the 5x3x5 room interior around the spawner (at most 74).
+     */
+    private static int dungeons(CommandContext<CommandSourceStack> context) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerLevel level = context.getSource().getLevel();
+        net.minecraft.world.level.levelgen.structure.BoundingBox box = net.minecraft.world.level.levelgen.structure.BoundingBox.fromCorners(
+                net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "from"),
+                net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "to"));
+        List<String> rooms = SectionRuntime.generatingReads(box.minY() - 1, box.maxY() + 3, () -> {
+            List<String> found = new ArrayList<>();
+            for (net.minecraft.core.BlockPos pos : net.minecraft.core.BlockPos.betweenClosed(
+                    box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ())) {
+                if (!level.getBlockState(pos).is(net.minecraft.world.level.block.Blocks.SPAWNER)) {
+                    continue;
+                }
+                net.minecraft.world.level.block.state.BlockState below = level.getBlockState(pos.below());
+                if (!below.is(net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE)
+                        && !below.is(net.minecraft.world.level.block.Blocks.COBBLESTONE)) {
+                    continue;
+                }
+                int air = 0;
+                for (net.minecraft.core.BlockPos inner : net.minecraft.core.BlockPos.betweenClosed(
+                        pos.getX() - 2, pos.getY(), pos.getZ() - 2, pos.getX() + 2, pos.getY() + 2, pos.getZ() + 2)) {
+                    if (level.getBlockState(inner).isAir()) {
+                        air++;
+                    }
+                }
+                found.add(pos.getX() + "," + pos.getY() + "," + pos.getZ() + "=" + air);
+            }
+            return found;
+        });
+        double mean = rooms.stream().mapToInt(room -> Integer.parseInt(room.substring(room.indexOf('=') + 1))).average().orElse(0);
+        long buried = rooms.stream().filter(room -> Integer.parseInt(room.substring(room.indexOf('=') + 1)) < 37).count();
+        String summary = String.format("MaxY dungeons: %d rooms, mean interior air %.1f of 74, %d under half open: %s",
+                rooms.size(), mean, buried, String.join(" ", rooms));
+        MaxYMod.LOGGER.info(summary);
+        context.getSource().sendSuccess(() -> Component.literal(summary), false);
+        return rooms.size();
     }
 
     private static int forcePlayerSection(CommandContext<CommandSourceStack> context) {

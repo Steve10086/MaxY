@@ -40,7 +40,8 @@ import org.lwjgl.opengl.GL14;
  * arrived (ReceivedSections) while the sections around it have (the outer fog, FrontierFog, covers
  * the generation front itself). Gaps missing for {@link #DELAY_MS} fade in over {@link #FADE_MS};
  * runs of gaps along X merge into one box. Gaps the heightmap shows to be air above the terrain
- * are left out (FrontierFog.KnownAir). Not under shader packs.
+ * are left out (FrontierFog.KnownAir), and so are gaps none of whose six neighbours arrived with
+ * blocks (nothing behind them to hide). Not under shader packs.
  *
  * <p>Drawn in screen space, so any set of boxes becomes one smooth shape: the boxes' projection
  * is drawn into a low-resolution mask ({@link #MASK_WIDTH} pixels wide; shader {@code maxy:gap_mask},
@@ -222,6 +223,31 @@ public final class GapFog {
         buffer.addVertex(dx, dy, dz);
     }
 
+    private static final int[][] NEIGHBOURS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+
+    /**
+     * Whether one of the six neighbours of section {@code (x, y, z)} has arrived with blocks: a gap
+     * whose neighbours are all missing or air shows nothing behind it, so fog there only drew a
+     * box in the open.
+     */
+    private static boolean nextToBlocks(ClientLevel level, int x, int y, int z) {
+        for (int[] offset : NEIGHBOURS) {
+            int nx = x + offset[0];
+            int ny = y + offset[1];
+            int nz = z + offset[2];
+            int index = ny - level.getMinSection();
+            if (index < 0 || index >= level.getSectionsCount()
+                    || !com.maxy.network.ReceivedSections.received(nx, nz, index)) {
+                continue;
+            }
+            if (level.getChunkSource().getChunk(nx, nz, false) instanceof net.minecraft.world.level.chunk.LevelChunk chunk
+                    && !chunk.getSection(index).hasOnlyAir()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The gaps inside the outer fog's clear view, merged along X, nearest first. */
     private static void update(ClientLevel level, Camera camera) {
         int radius = Minecraft.getInstance().options.getEffectiveRenderDistance();
@@ -255,7 +281,8 @@ public final class GapFog {
                 float runFade = 1.0F;
                 for (int x = lowX; x <= highX + 1; x++) {
                     float fade = 0.0F;
-                    if (x <= highX && !air.shown(x, z, y)) {
+                    // Outside the outer fog's disc the outer fog covers it already.
+                    if (x <= highX && FrontierFog.inDisc(x, z) && !air.shown(x, z, y) && nextToBlocks(level, x, y, z)) {
                         long key = SectionPos.asLong(x, y, z);
                         long since = missingSince.getOrDefault(key, now);
                         stillMissing.put(key, since);

@@ -97,20 +97,33 @@ public final class FogControl {
         return index | 2;
     }
 
-    /** GLSL for the fog includes: the box uniforms and the fog distance with the box applied. */
+    /**
+     * GLSL for the fog includes: the shape uniforms and the fog distance with the shape applied.
+     * Two shapes (FrontierFog's from and to), each a horizontal circle between two heights; the
+     * distances are clamped to the fog range, where the fog is linear in them, and mixed by the
+     * fade, so the fog itself fades from one shape to the other.
+     */
     public static final String BOX_GLSL = """
-            // MaxY: the loaded-sections fog box (com.maxy.client.FogControl), camera-relative.
-            uniform vec3 MaxYFogMin;
-            uniform vec3 MaxYFogMax;
-            // x: fog end, y: fog distance per block inside a face (0: no box).
-            uniform vec2 MaxYFogEdge;
+            // MaxY: the loaded-sections fog shapes (com.maxy.client.FogControl), camera-relative.
+            // xy: circle center (x, z), z: radius.
+            uniform vec3 MaxYFogFrom;
+            uniform vec3 MaxYFogTo;
+            // xy: from min y, max y; zw: to min y, max y.
+            uniform vec4 MaxYFogHeights;
+            // x: fog start, y: fog end, z: fog distance per block inside an edge (0: no shape), w: fade.
+            uniform vec4 MaxYFogEdge;
+
+            float maxyShapeDistance(vec3 pos, vec3 circle, vec2 heights, float fogDistance) {
+                float inside = min(circle.z - length(pos.xz - circle.xy), min(pos.y - heights.x, heights.y - pos.y));
+                return clamp(max(fogDistance, MaxYFogEdge.y - inside * MaxYFogEdge.z), MaxYFogEdge.x, MaxYFogEdge.y);
+            }
 
             float maxyBoxDistance(vec3 pos, float fogDistance, int shape) {
-                if ((shape & 2) == 0 || MaxYFogEdge.y <= 0.0) {
+                if ((shape & 2) == 0 || MaxYFogEdge.z <= 0.0) {
                     return fogDistance;
                 }
-                vec3 inside = min(pos - MaxYFogMin, MaxYFogMax - pos);
-                return max(fogDistance, MaxYFogEdge.x - min(min(inside.x, inside.y), inside.z) * MaxYFogEdge.y);
+                return mix(maxyShapeDistance(pos, MaxYFogFrom, MaxYFogHeights.xy, fogDistance),
+                        maxyShapeDistance(pos, MaxYFogTo, MaxYFogHeights.zw, fogDistance), MaxYFogEdge.w);
             }
 
             """;
@@ -125,33 +138,38 @@ public final class FogControl {
      */
     public static void setBoxUniforms(int program, boolean cache) {
         int[] locations = cache ? LOCATIONS.computeIfAbsent(program, FogControl::locations) : locations(program);
-        if (locations[2] < 0) {
+        if (locations[3] < 0) {
             return;
         }
         float fogStart = com.mojang.blaze3d.systems.RenderSystem.getShaderFogStart();
         float fogEnd = com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd();
         if (!FrontierFog.active() || !(fogEnd > fogStart)) {
-            org.lwjgl.opengl.GL20.glUniform2f(locations[2], 0.0F, 0.0F);
+            org.lwjgl.opengl.GL20.glUniform4f(locations[3], 0.0F, 0.0F, 0.0F, 0.0F);
             return;
         }
         net.minecraft.world.phys.Vec3 camera = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
-        double[] faces = FrontierFog.faces();
+        double[] from = FrontierFog.from();
+        double[] to = FrontierFog.to();
         if (locations[0] >= 0) {
-            org.lwjgl.opengl.GL20.glUniform3f(locations[0], (float) (faces[0] - camera.x), (float) (faces[2] - camera.y),
-                    (float) (faces[4] - camera.z));
+            org.lwjgl.opengl.GL20.glUniform3f(locations[0], (float) (from[0] - camera.x), (float) (from[1] - camera.z), (float) from[2]);
         }
         if (locations[1] >= 0) {
-            org.lwjgl.opengl.GL20.glUniform3f(locations[1], (float) (faces[1] - camera.x), (float) (faces[3] - camera.y),
-                    (float) (faces[5] - camera.z));
+            org.lwjgl.opengl.GL20.glUniform3f(locations[1], (float) (to[0] - camera.x), (float) (to[1] - camera.z), (float) to[2]);
         }
-        // Full fog at a face, none TRANSITION blocks inside it, through the same fog curve.
-        org.lwjgl.opengl.GL20.glUniform2f(locations[2], fogEnd, (fogEnd - fogStart) / FrontierFog.TRANSITION);
+        if (locations[2] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform4f(locations[2], (float) (from[3] - camera.y), (float) (from[4] - camera.y),
+                    (float) (to[3] - camera.y), (float) (to[4] - camera.y));
+        }
+        // Full fog at an edge, none TRANSITION blocks inside it, through the same fog curve.
+        org.lwjgl.opengl.GL20.glUniform4f(locations[3], fogStart, fogEnd, (fogEnd - fogStart) / FrontierFog.TRANSITION,
+                FrontierFog.blend());
     }
 
     private static int[] locations(int program) {
         return new int[] {
-                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogMin"),
-                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogMax"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogFrom"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogTo"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogHeights"),
                 org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogEdge")};
     }
 

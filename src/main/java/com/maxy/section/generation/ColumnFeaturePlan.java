@@ -44,6 +44,11 @@ import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
  * band's copy), and the modifiers read heightmaps at single positions. Heightmaps are
  * the column metadata's, so the plan does not depend on which section builds it.</p>
  *
+ * <p>Each feature is expanded on its own, the first time a section needs it (a feature its band's
+ * biomes list): vanilla seeds the feature random per feature, so the order of expansion changes
+ * nothing. A datapack may give a feature thousands of attempts per chunk that only its biome
+ * keeps (Terralith: 8000); expanding every feature up front kept ~100k candidates per column.</p>
+ *
  * <ul>
  *   <li>Anchored candidates (a modifier set their height) belong to the section holding them.</li>
  *   <li>Unanchored ones (the chain reads blocks before choosing a height, such as
@@ -78,26 +83,74 @@ public final class ColumnFeaturePlan {
     public record Candidate(int step, int feature, int index, PlacedFeature placed, BlockPos pos, int rest) {
     }
 
-    private final Int2ObjectOpenHashMap<List<Candidate>> anchored = new Int2ObjectOpenHashMap<>();
-    private final List<Candidate> unanchored = new ArrayList<>();
-    private final List<Candidate> deep = new ArrayList<>();
-    private int candidates;
+    /** One feature's candidates. */
+    public static final class Features {
+        private final Int2ObjectOpenHashMap<List<Candidate>> anchored = new Int2ObjectOpenHashMap<>();
+        private final List<Candidate> unanchored = new ArrayList<>();
+        private final List<Candidate> deep = new ArrayList<>();
+        private int candidates;
 
-    private ColumnFeaturePlan() {
+        /** Candidates whose height lies in section {@code sectionY}. */
+        public List<Candidate> anchored(int sectionY) {
+            return this.anchored.getOrDefault(sectionY, List.of());
+        }
+
+        public List<Candidate> unanchored() {
+            return this.unanchored;
+        }
+
+        /** Deep seeds: {@code pos} is the vanilla-band position, {@code rest} the modifier after the height range. */
+        public List<Candidate> deep() {
+            return this.deep;
+        }
+
+        int size() {
+            return this.candidates + this.unanchored.size() + this.deep.size();
+        }
     }
 
-    /** Candidates whose height lies in section {@code sectionY}. */
-    public List<Candidate> anchored(int sectionY) {
-        return this.anchored.getOrDefault(sectionY, List.of());
+    private final WorldGenLevel level;
+    private final ChunkGenerator generator;
+    private final long decorationSeed;
+    private final BlockPos origin;
+    private final List<FeatureSorter.StepFeatureData> featuresPerStep;
+    /** Flat feature index of each step's first feature. */
+    private final int[] stepStart;
+    private final java.util.concurrent.atomic.AtomicReferenceArray<Features> expanded;
+
+    private ColumnFeaturePlan(WorldGenLevel level, ChunkGenerator generator, long seed, ChunkPos chunk,
+            List<FeatureSorter.StepFeatureData> featuresPerStep) {
+        this.level = level;
+        this.generator = generator;
+        this.decorationSeed = new WorldgenRandom(new XoroshiroRandomSource(0L))
+                .setDecorationSeed(seed, chunk.getMinBlockX(), chunk.getMinBlockZ());
+        this.origin = new BlockPos(chunk.getMinBlockX(), level.getMinBuildHeight(), chunk.getMinBlockZ());
+        this.featuresPerStep = featuresPerStep;
+        this.stepStart = new int[featuresPerStep.size() + 1];
+        for (int step = 0; step < featuresPerStep.size(); step++) {
+            this.stepStart[step + 1] = this.stepStart[step] + featuresPerStep.get(step).features().size();
+        }
+        this.expanded = new java.util.concurrent.atomic.AtomicReferenceArray<>(this.stepStart[featuresPerStep.size()]);
     }
 
-    public List<Candidate> unanchored() {
-        return this.unanchored;
+    public List<FeatureSorter.StepFeatureData> featuresPerStep() {
+        return this.featuresPerStep;
     }
 
-    /** Deep seeds: {@code pos} is the vanilla-band position, {@code rest} the modifier after the height range. */
-    public List<Candidate> deep() {
-        return this.deep;
+    /**
+     * Feature {@code index} of step {@code step}, expanded on first use. Two sections asking at
+     * once may both expand it; the results are identical and the first one stored wins.
+     */
+    public Features feature(int step, int index) {
+        int slot = this.stepStart[step] + index;
+        Features features = this.expanded.get(slot);
+        if (features == null) {
+            features = this.expand(step, index);
+            if (!this.expanded.compareAndSet(slot, null, features)) {
+                features = this.expanded.get(slot);
+            }
+        }
+        return features;
     }
 
     /** The column's plan if it is built already, else null. */
@@ -115,9 +168,8 @@ public final class ColumnFeaturePlan {
     static java.util.concurrent.CompletableFuture<ColumnFeaturePlan> request(net.minecraft.server.level.ServerLevel level,
             ColumnGenerationContext column, ChunkGenerator generator, long seed, ChunkPos chunk,
             java.util.function.Supplier<List<FeatureSorter.StepFeatureData>> featuresPerStep) {
-        return column.computeIfAbsent(CACHE_KEY, () -> java.util.concurrent.CompletableFuture.supplyAsync(
-                () -> build(planLevel(level, column), generator, seed, chunk, featuresPerStep.get()),
-                net.minecraft.Util.backgroundExecutor()));
+        return column.computeIfAbsent(CACHE_KEY, () -> java.util.concurrent.CompletableFuture.completedFuture(
+                new ColumnFeaturePlan(planLevel(level, column), generator, seed, chunk, featuresPerStep.get())));
     }
 
     /**
@@ -160,50 +212,45 @@ public final class ColumnFeaturePlan {
                 });
     }
 
+    /** Candidates of the features expanded so far. */
     public int size() {
-        return this.candidates + this.unanchored.size() + this.deep.size();
+        int size = 0;
+        for (int slot = 0; slot < this.expanded.length(); slot++) {
+            Features features = this.expanded.get(slot);
+            size += features == null ? 0 : features.size();
+        }
+        return size;
     }
 
-    /** Builds the plan; {@code level} answers heightmaps and the height range (planLevel). */
-    static ColumnFeaturePlan build(WorldGenLevel level, ChunkGenerator generator, long seed, ChunkPos chunk,
-            List<FeatureSorter.StepFeatureData> featuresPerStep) {
+    /** One feature's modifiers that do not read blocks, with vanilla's random for that feature. */
+    private Features expand(int step, int index) {
         long started = GenerationTimings.start();
-        ColumnFeaturePlan plan = new ColumnFeaturePlan();
-        int levelMinY = level.getMinBuildHeight();
-        BlockPos origin = new BlockPos(chunk.getMinBlockX(), levelMinY, chunk.getMinBlockZ());
+        PlacedFeature placed = this.featuresPerStep.get(step).features().get(index);
+        Features features = new Features();
         WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(0L));
-        long decorationSeed = random.setDecorationSeed(seed, chunk.getMinBlockX(), chunk.getMinBlockZ());
-        DeepBands.lazily(() -> {
-            for (int step = 0; step < featuresPerStep.size(); step++) {
-                List<PlacedFeature> features = featuresPerStep.get(step).features();
-                for (int index = 0; index < features.size(); index++) {
-                    PlacedFeature placed = features.get(index);
-                    random.setFeatureSeed(decorationSeed, index, step);
-                    Builder builder = new Builder(plan, step, index, placed);
-                    PlacementContext context = new PlacementContext(level, generator, Optional.of(placed));
-                    long featureStart = System.nanoTime();
-                    FeatureContexts.run(placed, generator, levelMinY, origin, true, start -> {
-                        builder.expand(context, random, start, 0, false);
-                        return null;
-                    });
-                    FeatureCosts.record(FeatureCosts.Path.PLAN, placed, featureStart);
-                }
-            }
-            return null;
-        });
+        random.setFeatureSeed(this.decorationSeed, index, step);
+        Builder builder = new Builder(features, step, index, placed);
+        PlacementContext context = new PlacementContext(this.level, this.generator, Optional.of(placed));
+        long featureStart = System.nanoTime();
+        DeepBands.lazily(() -> FeatureContexts.run(placed, this.generator, this.level.getMinBuildHeight(), this.origin, true,
+                start -> {
+                    builder.expand(context, random, start, 0, false);
+                    return null;
+                }));
+        FeatureCosts.record(FeatureCosts.Path.PLAN, placed, featureStart);
         GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_PLAN, started);
-        return plan;
+        return features;
     }
 
     private static final class Builder {
-        private final ColumnFeaturePlan plan;
+        private final Features plan;
         private final int step;
         private final int feature;
         private final PlacedFeature placed;
         private final List<PlacementModifier> modifiers;
         private int next;
 
-        Builder(ColumnFeaturePlan plan, int step, int feature, PlacedFeature placed) {
+        Builder(Features plan, int step, int feature, PlacedFeature placed) {
             this.plan = plan;
             this.step = step;
             this.feature = feature;
