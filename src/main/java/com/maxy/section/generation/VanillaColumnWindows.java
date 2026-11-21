@@ -49,8 +49,12 @@ import net.minecraft.world.level.levelgen.RandomState;
  * deeper than the lowest preliminary surface allows for). Its heightmaps get the level bottom, as
  * {@link ColumnNoiseWindow} declares; surface rules and blocks are unaffected.</p>
  *
- * <p>Only applied while the noise settings entry is vanilla's own (a datapack replacing it brings
- * other density functions and surface rules): see {@link #registerFor}.</p>
+ * <p>Only applied while the noise settings are vanilla's own: the entry must come from the vanilla
+ * pack ({@link #registerFor}), and at first use the live settings, encoded with every density
+ * function, noise and surface rule inlined, must equal vanilla's built-in ones. Mods change the
+ * vanilla entry in place (a wrapped noise router, a surface rule getter, wrapped density function
+ * registry entries); the pack alone does not show that. Otherwise the window covers the whole noise
+ * range (full evaluation).</p>
  */
 public final class VanillaColumnWindows implements ColumnNoiseWindow {
     private static final List<ResourceKey<NoiseGeneratorSettings>> OVERWORLD_FAMILY = List.of(
@@ -62,20 +66,28 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     // ponytail: per random state, cleared when full; one window per chunk column.
     private static final int CAPACITY = 1 << 15;
 
+    private final ResourceKey<NoiseGeneratorSettings> key;
+    private final NoiseGeneratorSettings settings;
     private final NoiseSettings noise;
+    /** Null until the first lookup compares the live settings with vanilla's ({@link #matchesVanilla}). */
+    private volatile Boolean vanilla;
     /** First Y at which the slide makes every block air or fluid. */
     private final int airFrom;
     private final Map<RandomState, Map<Long, Range>> cache = Collections.synchronizedMap(new WeakHashMap<>());
     private volatile Map.Entry<RandomState, Map<Long, Range>> lastWindows;
 
-    private VanillaColumnWindows(NoiseGeneratorSettings settings, boolean amplified) {
+    private VanillaColumnWindows(ResourceKey<NoiseGeneratorSettings> key, NoiseGeneratorSettings settings, boolean amplified) {
+        this.key = key;
+        this.settings = settings;
         this.noise = settings.noiseSettings();
         this.airFrom = this.noise.minY() + this.noise.height() - (amplified ? 0 : SLIDE_TOP_END_OFFSET);
     }
 
     /** Vanilla's overworld window for other settings built on vanilla's overworld router and surface rules. */
     public static ColumnNoiseWindow overworldLike(NoiseGeneratorSettings settings) {
-        return new VanillaColumnWindows(settings, false);
+        VanillaColumnWindows window = new VanillaColumnWindows(NoiseGeneratorSettings.OVERWORLD, settings, false);
+        window.vanilla = true;
+        return window;
     }
 
     /** Registers the window for each overworld-family key whose entry comes from the vanilla pack. */
@@ -88,7 +100,7 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
                     .orElse(false);
             NoiseGeneratorSettings settings = registry.get(key);
             MaxYApi.registerColumnNoiseWindow(key, vanilla && settings != null
-                    ? new VanillaColumnWindows(settings, key == NoiseGeneratorSettings.AMPLIFIED)
+                    ? new VanillaColumnWindows(key, settings, key == NoiseGeneratorSettings.AMPLIFIED)
                     : null);
             if (!vanilla && settings != null) {
                 MaxYMod.LOGGER.info("MaxY: noise settings {} are not vanilla's; no column window for them", key.location());
@@ -98,6 +110,13 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
 
     @Override
     public Range range(ChunkPos column, RandomState randomState) {
+        Boolean vanilla = this.vanilla;
+        if (vanilla == null) {
+            vanilla = this.verify();
+        }
+        if (!vanilla) {
+            return new Range(this.noise.minY(), this.noise.minY() + this.noise.height() - 1);
+        }
         // The synchronized map only when the random state changes (a lock per lookup otherwise).
         Map.Entry<RandomState, Map<Long, Range>> last = this.lastWindows;
         Map<Long, Range> windows;
@@ -117,6 +136,37 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
         }
         windows.put(column.toLong(), range);
         return range;
+    }
+
+    private synchronized boolean verify() {
+        if (this.vanilla == null) {
+            boolean matches = matchesVanilla(this.key, this.settings);
+            if (!matches) {
+                MaxYMod.LOGGER.info("MaxY: noise settings {} were changed in place by a mod; no column window for them",
+                        this.key.location());
+            }
+            this.vanilla = matches;
+        }
+        return this.vanilla;
+    }
+
+    /**
+     * Whether {@code live} equals vanilla's built-in settings for {@code key}, compared as JSON
+     * with every holder inlined (plain {@code JsonOps}: holder codecs encode the value, not the id),
+     * so a changed density function behind a vanilla id counts too. Settings that fail to encode,
+     * or a runtime without vanilla's registry bootstrap, count as changed.
+     */
+    public static boolean matchesVanilla(ResourceKey<NoiseGeneratorSettings> key, NoiseGeneratorSettings live) {
+        try {
+            NoiseGeneratorSettings builtIn = net.minecraft.data.registries.VanillaRegistries.createLookup()
+                    .lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(key).value();
+            var liveJson = NoiseGeneratorSettings.DIRECT_CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, live).result();
+            var builtInJson = NoiseGeneratorSettings.DIRECT_CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, builtIn).result();
+            return liveJson.isPresent() && liveJson.equals(builtInJson);
+        } catch (RuntimeException | LinkageError exception) {
+            MaxYMod.LOGGER.warn("MaxY: cannot compare noise settings {} with vanilla's: {}", key.location(), exception.toString());
+            return false;
+        }
     }
 
     private Range compute(ChunkPos column, RandomState randomState) {

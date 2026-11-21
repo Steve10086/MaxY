@@ -124,6 +124,8 @@ public final class VanillaSectionGeneratedWindowGameTests {
                 belowStatus == null,
                 "The final-state source must not read below CARVERS, got " + belowStatus);
 
+        // The metric is level-wide; tests in the same batch replace sections too.
+        long replacedBefore = runtime.generatedSectionMetrics().replaced();
         helper.assertTrue(
                 runtime.publishGeneratedSection(sectionPos, carvers, SectionStatus.CARVERS),
                 "Expected the CARVERS replacement to be stored");
@@ -131,7 +133,7 @@ public final class VanillaSectionGeneratedWindowGameTests {
                 runtime.generatedSectionWindow().size() == windowAfterNoise,
                 "Replacing a generated section must not grow the window");
         helper.assertTrue(
-                runtime.generatedSectionMetrics().replaced() == 1,
+                runtime.generatedSectionMetrics().replaced() > replacedBefore,
                 "Expected the replacement to be counted");
         helper.assertTrue(
                 runtime.getGeneratedSection(sectionPos, SectionStatus.CARVERS) == carvers,

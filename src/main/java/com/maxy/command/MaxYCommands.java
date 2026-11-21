@@ -103,6 +103,29 @@ public final class MaxYCommands {
                         .then(Commands.literal("check").executes(MaxYCommands::persistCheck))
                         .then(Commands.literal("clear").executes(MaxYCommands::persistClear)))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim))
+                .then(Commands.literal("count")
+                        .then(Commands.argument("block", net.minecraft.commands.arguments.ResourceLocationArgument.id())
+                                .then(Commands.argument("from", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                                        .then(Commands.argument("to", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                                                .executes(MaxYCommands::countBlocks)))))
+                .then(Commands.literal("compat")
+                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                        .then(Commands.argument("grid", IntegerArgumentType.integer(1, 16))
+                                                .then(Commands.argument("spacing", IntegerArgumentType.integer(1, 1000))
+                                                        .executes(context -> {
+                                                            List<String> lines = com.maxy.gametest.CompatProbe.run(
+                                                                    context.getSource().getLevel(),
+                                                                    IntegerArgumentType.getInteger(context, "chunkX"),
+                                                                    IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                                    IntegerArgumentType.getInteger(context, "grid"),
+                                                                    IntegerArgumentType.getInteger(context, "spacing"));
+                                                            MaxYMod.LOGGER.info("MaxY compat: {}", String.join(" | ", lines));
+                                                            for (String line : lines) {
+                                                                context.getSource().sendSuccess(() -> Component.literal(line), false);
+                                                            }
+                                                            return 1;
+                                                        }))))))
                 .then(Commands.literal("probe")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("y", IntegerArgumentType.integer())
@@ -315,6 +338,28 @@ public final class MaxYCommands {
         String text = out.toString();
         context.getSource().sendSuccess(() -> Component.literal(text), false);
         return 1;
+    }
+
+    /** Dev: how many blocks of one type a box holds; reads generate the sections they touch. */
+    private static int countBlocks(CommandContext<CommandSourceStack> context) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerLevel level = context.getSource().getLevel();
+        net.minecraft.world.level.block.Block block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(
+                net.minecraft.commands.arguments.ResourceLocationArgument.getId(context, "block"));
+        net.minecraft.world.level.levelgen.structure.BoundingBox box = net.minecraft.world.level.levelgen.structure.BoundingBox.fromCorners(
+                net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "from"),
+                net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "to"));
+        int count = SectionRuntime.generatingReads(box.minY(), box.maxY(), () -> {
+            int found = 0;
+            for (net.minecraft.core.BlockPos pos : net.minecraft.core.BlockPos.betweenClosed(
+                    box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ())) {
+                if (level.getBlockState(pos).is(block)) {
+                    found++;
+                }
+            }
+            return found;
+        });
+        context.getSource().sendSuccess(() -> Component.literal("MaxY count " + block + ": " + count), false);
+        return count;
     }
 
     private static int forcePlayerSection(CommandContext<CommandSourceStack> context) {

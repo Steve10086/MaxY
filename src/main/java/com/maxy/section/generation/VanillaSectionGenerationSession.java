@@ -166,8 +166,13 @@ public final class VanillaSectionGenerationSession {
                 LevelHeightAccessor.create(minBlockY, 16),
                 level.registryAccess().registryOrThrow(Registries.BIOME),
                 null);
-        return create(level, column, sectionY);
+        VanillaSectionGenerationSession session = create(level, column, sectionY);
+        session.freshColumn = true;
+        return session;
     }
+
+    /** The chunk is a blank stand-in for a column that is not loaded (createFresh). */
+    private boolean freshColumn;
 
     public static VanillaSectionGenerationSession create(
             ServerLevel level,
@@ -818,13 +823,30 @@ public final class VanillaSectionGenerationSession {
                         .getNoiseBiome(quartX, quartY, quartZ, this.randomState.sampler()));
     }
 
+    /**
+     * The structures of the session's chunk. A fresh session's blank chunk has none, and none are
+     * needed before FEATURES (its NOISE comes from the column metadata, whose fill saw the
+     * structures); it is not cached for the column.
+     */
     public VanillaSectionStructureIndex structureIndex() {
+        return this.freshColumn
+                ? VanillaSectionStructureIndex.from(this.chunk, this.structureColumnSource)
+                : this.placementStructureIndex();
+    }
+
+    /**
+     * The structures FEATURES places: the chunk's, or for a fresh session the column's own starts
+     * and references ({@link VanillaSectionStructureIndex#fromColumn}), which wait for the column
+     * to reach STRUCTURE_REFERENCES.
+     */
+    public VanillaSectionStructureIndex placementStructureIndex() {
         if (this.structureIndex != null && this.structureIndex.resolutionComplete()) {
             return this.structureIndex;
         }
 
-        VanillaSectionStructureIndex index =
-                VanillaSectionStructureIndex.from(this.chunk, this.structureColumnSource);
+        VanillaSectionStructureIndex index = this.freshColumn
+                ? VanillaSectionStructureIndex.fromColumn(this.chunk.getPos(), this.structureColumnSource)
+                : VanillaSectionStructureIndex.from(this.chunk, this.structureColumnSource);
         if (index.resolutionComplete()) {
             this.structureIndex = this.column.computeIfAbsent(
                     STRUCTURE_INDEX_CACHE_KEY,
@@ -929,7 +951,7 @@ public final class VanillaSectionGenerationSession {
         if (this.generatorKind() != VanillaSectionGeneratorKind.NOISE || !this.hasNoiseCoverage()) {
             return false;
         }
-        if (!this.structureIndex().resolutionComplete()) {
+        if (!this.placementStructureIndex().resolutionComplete()) {
             return false;
         }
         ChunkPos target = this.chunk.getPos();

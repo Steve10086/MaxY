@@ -57,6 +57,29 @@ public final class VanillaColumnWindowGameTests {
         helper.succeed();
     }
 
+    /**
+     * The window applies only to settings equal to vanilla's built-in ones: the loaded overworld
+     * family matches, the same settings with another surface rule (a mod changing the entry in
+     * place) do not.
+     */
+    @GameTest(template = "empty")
+    public static void vanillaWindowRequiresUnchangedSettings(GameTestHelper helper) {
+        var registry = helper.getLevel().registryAccess().registryOrThrow(Registries.NOISE_SETTINGS);
+        for (ResourceKey<NoiseGeneratorSettings> key : new ResourceKey[] {NoiseGeneratorSettings.OVERWORLD, NoiseGeneratorSettings.LARGE_BIOMES, NoiseGeneratorSettings.AMPLIFIED}) {
+            helper.assertTrue(com.maxy.section.generation.VanillaColumnWindows.matchesVanilla(key, registry.getOrThrow(key)),
+                    key.location() + " should match vanilla");
+        }
+        NoiseGeneratorSettings overworld = registry.getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        NoiseGeneratorSettings changed = new NoiseGeneratorSettings(overworld.noiseSettings(), overworld.defaultBlock(),
+                overworld.defaultFluid(), overworld.noiseRouter(),
+                net.minecraft.world.level.levelgen.SurfaceRules.state(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()),
+                overworld.spawnTarget(), overworld.seaLevel(), overworld.disableMobGeneration(), overworld.aquifersEnabled(),
+                overworld.oreVeinsEnabled(), overworld.useLegacyRandomSource());
+        helper.assertFalse(com.maxy.section.generation.VanillaColumnWindows.matchesVanilla(NoiseGeneratorSettings.OVERWORLD, changed),
+                "changed surface rule should not match vanilla");
+        helper.succeed();
+    }
+
     private static String compare(ServerLevel level, ResourceKey<NoiseGeneratorSettings> key, int grid, StringBuilder report) {
         var registries = level.registryAccess();
         Holder<NoiseGeneratorSettings> settings = registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(key);

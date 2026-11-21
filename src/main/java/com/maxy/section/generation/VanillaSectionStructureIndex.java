@@ -103,15 +103,36 @@ public final class VanillaSectionStructureIndex {
             ChunkAccess chunk,
             ColumnStructureSource neighbourSource) {
         Objects.requireNonNull(chunk, "chunk");
+        return from(chunk.getPos(), chunk.getAllStarts(), chunk.getAllReferences(), neighbourSource);
+    }
+
+    /**
+     * For a column that is not loaded (a fresh session's blank chunk carries no structures): its
+     * own starts and references come from {@code source} too, which brings the column to
+     * STRUCTURE_REFERENCES; until then the index waits for it.
+     */
+    public static VanillaSectionStructureIndex fromColumn(ChunkPos target, ColumnStructureSource source) {
+        Objects.requireNonNull(target, "target");
+        ColumnStructureData own = source.columnAt(target);
+        if (own == null) {
+            return new VanillaSectionStructureIndex(Map.of(), Map.of(), 0, 0, 0, List.of(target), List.of());
+        }
+        return from(target, own.starts(), own.references(), source);
+    }
+
+    private static VanillaSectionStructureIndex from(
+            ChunkPos targetPos,
+            Map<Structure, StructureStart> ownStarts,
+            Map<Structure, LongSet> ownReferences,
+            ColumnStructureSource neighbourSource) {
         Objects.requireNonNull(neighbourSource, "neighbourSource");
-        ChunkPos targetPos = chunk.getPos();
         Map<Structure, LinkedHashMap<Long, StructureStart>> starts = new LinkedHashMap<>();
-        for (Map.Entry<Structure, StructureStart> entry : chunk.getAllStarts().entrySet()) {
+        for (Map.Entry<Structure, StructureStart> entry : ownStarts.entrySet()) {
             addStart(starts, entry.getKey(), entry.getValue());
         }
 
         Map<Structure, LongSet> references = new LinkedHashMap<>();
-        for (Map.Entry<Structure, LongSet> entry : chunk.getAllReferences().entrySet()) {
+        for (Map.Entry<Structure, LongSet> entry : ownReferences.entrySet()) {
             references.put(entry.getKey(), new LongOpenHashSet(entry.getValue()));
         }
 

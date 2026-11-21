@@ -104,11 +104,20 @@ public final class VanillaSectionGenerationTasks {
         }
         // Every section decorates itself from the column's feature plan (ColumnFeaturePlan), placing
         // the candidates it owns; no section places another section's candidates.
+        VanillaSectionStructureIndex structures = session.placementStructureIndex();
+        if (!structures.resolutionComplete()) {
+            // A fresh session's column has not reached STRUCTURE_REFERENCES yet (requested).
+            session.deferFeatures(VanillaSectionFeatureDependencyException.forDependencies(
+                    structures.deferralReason(),
+                    java.util.stream.Stream.concat(structures.waitingColumns().stream(),
+                            structures.missingStartColumns().stream()).toList(),
+                    java.util.List.of()));
+            return CompletableFuture.completedFuture(session.access());
+        }
         long taskStart = GenerationTimings.start();
         VanillaSectionFeatureRegion region = session.featureRegion();
         try {
             region.beginPlacement();
-            VanillaSectionStructureIndex structures = session.structureIndex();
             VanillaSectionFeatureDecoration decoration = new VanillaSectionFeatureDecoration(
                     session,
                     structures,
