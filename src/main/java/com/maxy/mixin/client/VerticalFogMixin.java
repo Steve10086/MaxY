@@ -4,6 +4,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -17,7 +18,7 @@ import net.minecraft.resources.ResourceLocation;
 
 import org.joml.Matrix4f;
 
-/** Vertical fog (FogControl#encodeShape): the scale in the fog shape uniform, decoded by MaxY's fog includes. */
+/** The loaded-sections fog box (FogControl#encodeShape, #setBoxUniforms) in the terrain fog's shaders. */
 public final class VerticalFogMixin {
     private VerticalFogMixin() {
     }
@@ -46,54 +47,69 @@ public final class VerticalFogMixin {
         }
     }
 
+    /** Vanilla programs: the box uniforms once bound (FogControl#setBoxUniforms). */
+    @Mixin(net.minecraft.client.renderer.ShaderInstance.class)
+    public abstract static class VanillaBox {
+        @Inject(method = "apply", at = @At("TAIL"))
+        private void maxy$boxUniforms(CallbackInfo ci) {
+            FogControl.setBoxUniforms(((net.minecraft.client.renderer.ShaderInstance) (Object) this).getId(), true);
+        }
+
+        @Inject(method = "close", at = @At("HEAD"))
+        private void maxy$forget(CallbackInfo ci) {
+            FogControl.forgetProgram(((net.minecraft.client.renderer.ShaderInstance) (Object) this).getId());
+        }
+    }
+
     /**
      * Vanilla's fog include, patched as it is read (a resource override would count as a resource
-     * pack modifying shader includes, which Sodium reports): fog_distance decodes the vertical scale.
+     * pack modifying shader includes, which Sodium reports): fog_distance applies the box.
      */
     @Mixin(targets = "net.minecraft.client.renderer.ShaderInstance$1")
     public abstract static class VanillaFog {
         private static final String FUNCTION = "float fog_distance(vec3 pos, int shape) {";
-        private static final String REPLACEMENT = FUNCTION + """
+        private static final String REPLACEMENT = FogControl.BOX_GLSL + FUNCTION + """
 
-                    // MaxY: the fog shape carries a vertical distance scale (shape | round(scale * 256) << 1).
-                    float maxyVerticalScale = shape >= 2 ? float(shape >> 1) / 256.0 : 1.0;
-                    vec3 maxyPos = vec3(pos.x, pos.y * maxyVerticalScale, pos.z);
-                    if ((shape & 1) == 0) {
-                        return length(maxyPos);
-                    }
-                    return max(length(maxyPos.xz), abs(maxyPos.y));
+                    float fogDistance = (shape & 1) == 0 ? length(pos) : max(length(pos.xz), abs(pos.y));
+                    return maxyBoxDistance(pos, fogDistance, shape);
                 }
                 """;
 
         @Inject(method = "applyImport", at = @At("RETURN"), cancellable = true)
-        private void maxy$verticalFog(boolean useFullPath, String directory, CallbackInfoReturnable<String> cir) {
+        private void maxy$boxFog(boolean useFullPath, String directory, CallbackInfoReturnable<String> cir) {
             cir.setReturnValue(FogControl.replaceFunction(cir.getReturnValue(), FUNCTION, REPLACEMENT));
         }
     }
 
     /**
      * Sodium reads its shader sources from its own jar, not from resource packs: its fog distance
-     * function is replaced with one that decodes the vertical scale. Skipped without Sodium.
+     * function is replaced with one that applies the box. Skipped without Sodium.
      */
     @Pseudo
     @Mixin(targets = "net.caffeinemc.mods.sodium.client.gl.shader.ShaderLoader", remap = false)
     public abstract static class SodiumFog {
         private static final String FUNCTION = "float getFragDistance(int fogShape, vec3 position) {";
-        private static final String REPLACEMENT = FUNCTION + """
+        private static final String REPLACEMENT = FogControl.BOX_GLSL + FUNCTION + """
 
-                    // MaxY: the fog shape carries a vertical distance scale (shape | round(scale * 256) << 1).
-                    float maxyVerticalScale = fogShape >= 2 ? float(fogShape >> 1) / 256.0 : 1.0;
-                    vec3 maxyPosition = vec3(position.x, position.y * maxyVerticalScale, position.z);
-                    if ((fogShape & 1) == FOG_SHAPE_CYLINDRICAL) {
-                        return max(length(maxyPosition.xz), abs(maxyPosition.y));
-                    }
-                    return length(maxyPosition);
+                    float fogDistance = (fogShape & 1) == FOG_SHAPE_CYLINDRICAL
+                            ? max(length(position.xz), abs(position.y)) : length(position);
+                    return maxyBoxDistance(position, fogDistance, fogShape);
                 }
                 """;
 
         @Inject(method = "getShaderSource", at = @At("RETURN"), cancellable = true)
-        private static void maxy$verticalFog(ResourceLocation name, CallbackInfoReturnable<String> cir) {
+        private static void maxy$boxFog(ResourceLocation name, CallbackInfoReturnable<String> cir) {
             cir.setReturnValue(FogControl.replaceFunction(cir.getReturnValue(), FUNCTION, REPLACEMENT));
+        }
+    }
+
+    /** Sodium's chunk programs: the box uniforms once bound (few binds a frame: no cache). */
+    @Pseudo
+    @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.shader.DefaultShaderInterface", remap = false)
+    public abstract static class SodiumBox {
+        @Inject(method = "setupState", at = @At("TAIL"))
+        private void maxy$boxUniforms(CallbackInfo ci) {
+            FogControl.setBoxUniforms(org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM), false);
         }
     }
 }

@@ -30,7 +30,7 @@ public abstract class GeneratorTimingMixin {
             int minCellY,
             int cellCountY,
             Operation<ChunkAccess> original) {
-        long start = System.nanoTime();
+        long start = com.maxy.section.generation.GenerationTimings.start();
         try {
             return original.call(blender, structureManager, random, chunk, minCellY, cellCountY);
         } finally {
@@ -45,7 +45,7 @@ public abstract class GeneratorTimingMixin {
             RandomState random,
             ChunkAccess chunk,
             Operation<Void> original) {
-        long start = System.nanoTime();
+        long start = com.maxy.section.generation.GenerationTimings.start();
         try {
             original.call(level, structureManager, random, chunk);
         } finally {
@@ -63,7 +63,7 @@ public abstract class GeneratorTimingMixin {
             ChunkAccess chunk,
             GenerationStep.Carving step,
             Operation<Void> original) {
-        long start = System.nanoTime();
+        long start = com.maxy.section.generation.GenerationTimings.start();
         try {
             original.call(level, seed, random, biomeManager, structureManager, chunk, step);
         } finally {

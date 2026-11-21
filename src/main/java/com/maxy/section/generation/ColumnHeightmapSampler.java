@@ -54,7 +54,7 @@ final class ColumnHeightmapSampler {
             RandomState randomState,
             net.minecraft.world.level.StructureManager structureManager,
             boolean recordBlocks) {
-        long start = System.nanoTime();
+        long start = GenerationTimings.start();
         try {
             return sampleTimed(level, columnPos, generator, randomState, structureManager, recordBlocks);
         } finally {

@@ -34,9 +34,12 @@ public record VerticalViewPayload(int sections) implements CustomPacketPayload {
         event.registrar("1").optional().playToClient(TYPE, CODEC, (payload, context) -> clientSections = payload.sections());
     }
 
-    public static void send(ServerPlayer player, int sections) {
-        if (player.connection.hasChannel(TYPE)) {
-            PacketDistributor.sendToPlayer(player, new VerticalViewPayload(sections));
+    /** Sends {@code sections} if the client takes the payload (its channels may not be known yet). */
+    public static boolean send(ServerPlayer player, int sections) {
+        if (!player.connection.hasChannel(TYPE)) {
+            return false;
         }
+        PacketDistributor.sendToPlayer(player, new VerticalViewPayload(sections));
+        return true;
     }
 }

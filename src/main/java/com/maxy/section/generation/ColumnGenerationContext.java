@@ -1,6 +1,5 @@
 package com.maxy.section.generation;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -20,7 +19,6 @@ public final class ColumnGenerationContext {
     // Concurrent: section stages for one column may run on worker threads at the same time.
     private final Map<Long, Object> twoDimensionalData = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Long, Object> secondaryData = new java.util.concurrent.ConcurrentHashMap<>();
-    private final ColumnFeaturePlanState featurePlan = new ColumnFeaturePlanState();
 
     public ColumnGenerationContext(long columnKey) {
         this(columnKey, null, null);
@@ -42,18 +40,6 @@ public final class ColumnGenerationContext {
     @Nullable
     public ColumnMetadata metadata() {
         return this.metadata;
-    }
-
-    public ColumnFeaturePlanState featurePlan() {
-        return this.featurePlan;
-    }
-
-    /**
-     * Drops the cached column feature plan after a section rebuild. Two-dimensional metadata stays
-     * valid; only the plan that depended on the replaced section content is invalidated.
-     */
-    public void resetFeaturePlan() {
-        this.featurePlan.reset();
     }
 
     /**

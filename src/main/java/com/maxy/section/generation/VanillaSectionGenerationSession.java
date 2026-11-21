@@ -11,7 +11,6 @@ import javax.annotation.Nullable;
 import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.SectionStatus;
-import com.maxy.section.store.ColumnStore;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -551,9 +550,19 @@ public final class VanillaSectionGenerationSession {
                     this.boundedAccessor(),
                     this.targetSection,
                     this.postProcessing::add);
+            this.targetChunk.setBiomesFilled(() -> this.targetBiomesFilled);
             if (this.hasNoiseCoverage()) {
-                this.prepareNoiseTargetChunk();
-                this.targetChunk.setPreparedNoiseChunk(this.preparedNoiseChunk);
+                this.targetChunk.setSurfaceNoiseChunkSupplier(() -> this.column.computeIfAbsent(SURFACE_NOISE_CHUNK_KEY, () -> {
+                    NoiseGeneratorSettings settings = noiseGenerator().generatorSettings().value();
+                    NoiseChunk shared = NoiseChunk.forChunk(this.noiseFacade(), this.randomState, this.beardifier(), settings,
+                            globalFluidPicker(settings), Blender.empty());
+                    PreliminarySurfaceLevels.install(shared, this.randomState, noiseGenerator(), this.level);
+                    return shared;
+                }));
+                this.targetChunk.setNoiseChunkSupplier(() -> {
+                    this.prepareNoiseTargetChunk();
+                    return this.preparedNoiseChunk;
+                });
             }
         }
         return this.targetChunk;
@@ -564,6 +573,21 @@ public final class VanillaSectionGenerationSession {
      * {@code fillFromNoise} worker must not create the noise chunk itself: {@code Beardifier} can
      * re-enter {@code StructureManager} and wait for the server thread.
      */
+    /** The column's shared SURFACE noise chunk (see VanillaSectionTargetChunkAccess#setSurfaceNoiseChunkSupplier). */
+    private static final long SURFACE_NOISE_CHUNK_KEY = Long.MIN_VALUE + 11L;
+
+    private NoiseSectionTargetChunkAccess noiseFacade() {
+        if (this.noiseTargetChunk == null) {
+            this.noiseTargetChunk = new NoiseSectionTargetChunkAccess(
+                    this.reader(),
+                    this.biomes,
+                    this.boundedAccessor(),
+                    this.targetSection,
+                    this.postProcessing::add);
+        }
+        return this.noiseTargetChunk;
+    }
+
     public NoiseSectionTargetChunkAccess prepareNoiseTargetChunk() {
         if (!this.hasNoiseCoverage()) {
             throw new IllegalStateException("Noise target section is outside the generator height");
@@ -782,6 +806,11 @@ public final class VanillaSectionGenerationSession {
     }
 
     public Holder<Biome> biomeAtQuart(int quartX, int quartY, int quartZ) {
+        // The target section's own biomes were filled from the same source at NOISE.
+        if (this.targetBiomesFilled && (quartY >> 2) == this.sectionY
+                && (quartX >> 2) == this.chunk.getPos().x && (quartZ >> 2) == this.chunk.getPos().z) {
+            return this.targetSection.getNoiseBiome(quartX & 3, quartY & 3, quartZ & 3);
+        }
         long key = net.minecraft.core.BlockPos.asLong(quartX, quartY, quartZ);
         return this.column.computeSecondaryIfAbsent(
                 key,
@@ -1128,7 +1157,12 @@ public final class VanillaSectionGenerationSession {
      * used by the section stages. Without this the facade keeps the default plains biome, which
      * makes surface rules and feature biome selection disagree with the column.
      */
+    // Whether the target section's biomes are the biome source's (filled at NOISE, or a section
+    // from NOISE or later): only then biomeAtQuart reads them instead of sampling.
+    private boolean targetBiomesFilled;
+
     public void fillTargetSectionBiomes() {
+        this.targetBiomesFilled = true;
         int quartX = SectionPos.x(this.sectionPos) * 4;
         int quartY = this.sectionY * 4;
         int quartZ = SectionPos.z(this.sectionPos) * 4;
@@ -1220,8 +1254,10 @@ public final class VanillaSectionGenerationSession {
         return this.targetWriteCount() - this.stageStartTargetWrites;
     }
 
-    public void replaceTargetSection(LevelChunkSection section) {
+    /** {@code biomesFilled}: the section comes from NOISE or later, so its biomes are the source's. */
+    public void replaceTargetSection(LevelChunkSection section, boolean biomesFilled) {
         this.targetSection = Objects.requireNonNull(section, "section");
+        this.targetBiomesFilled = biomesFilled;
         if (this.reader != null) {
             throw new IllegalStateException("Cannot replace the target section after the column reader is created");
         }

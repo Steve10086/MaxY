@@ -13,12 +13,12 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
  * {@code StructureStartMixin}. Outside a pass (vanilla whole-chunk generation) it is absent and
  * the hooks do nothing.
  *
- * <p>Features: every section evaluates the column's placement modifiers exactly like vanilla,
- * then places only the top-level positions whose Y is inside its own 16 blocks. Each top-level
- * position gets its own random, derived from (decoration seed, step, feature index, position
- * index), so a placement's outcome never shifts the positions or outcomes of the others. That is
- * what makes a section's result independent of which other sections exist or ran first. Nested
- * placements (a feature placing another placed feature) run unchanged inside their parent.</p>
+ * <p>Features: the section places its candidates of the column feature plan itself
+ * (VanillaSectionFeatureDecoration), marking each placement ({@link #enterPlacement}) so nested
+ * placements (a feature placing another placed feature) run unchanged inside their parent. A
+ * top-level {@code placeWithContext} reaching PlacedFeatureMixin from elsewhere during a pass
+ * (a structure piece placing a feature) places only positions inside the section's 16 blocks,
+ * each with its own random ({@link #positionRandom}).</p>
  *
  * <p>Structures: pieces are clipped to the section's box by vanilla
  * {@code StructureStart.placeInChunk}; {@code Structure.afterPlace}, which vanilla calls once per
@@ -31,7 +31,6 @@ public final class SectionDecorationContext {
     private final int bandMaxY;
     private final long decorationSeed;
     private final BoundingBox columnBox;
-    private long featureSeed;
     private int positionIndex;
     private int depth;
     private boolean structureOwner;
@@ -58,13 +57,6 @@ public final class SectionDecorationContext {
         return CURRENT.get();
     }
 
-    /** Called before each vanilla {@code placeWithBiomeCheck} of the column's feature list. */
-    public void beginFeature(int step, int featureIndex) {
-        this.featureSeed = RandomSupport.mixStafford13(
-                RandomSupport.mixStafford13(this.decorationSeed + step) + featureIndex);
-        this.positionIndex = 0;
-    }
-
     /** True while the hook is inside a top-level placement it already handled. */
     public boolean nested() {
         return this.depth > 0;
@@ -85,7 +77,7 @@ public final class SectionDecorationContext {
 
     public RandomSource positionRandom(int positionIndex) {
         return new WorldgenRandom(new XoroshiroRandomSource(
-                RandomSupport.mixStafford13(this.featureSeed + positionIndex)));
+                RandomSupport.mixStafford13(this.decorationSeed + positionIndex)));
     }
 
     public void enterPlacement() {

@@ -581,6 +581,20 @@ public final class SectionRuntime {
     }
 
     /**
+     * The column's metadata from memory, or read from its saved record (kept in memory until the
+     * column unloads); null when the column has none. Never generates metadata.
+     */
+    @Nullable
+    public ColumnMetadata loadColumnMetadata(long chunkKey) {
+        try {
+            return this.columnMetadata.load(chunkKey);
+        } catch (RuntimeException failure) {
+            MaxYMod.LOGGER.warn("MaxY: could not read the column metadata of {}", new ChunkPos(chunkKey), failure);
+            return null;
+        }
+    }
+
+    /**
      * Creates the 2D column metadata at the column-generation boundary and persists it. This is
      * the only place allowed to produce a missing metadata snapshot; section stages only read it.
      */
@@ -1037,10 +1051,6 @@ public final class SectionRuntime {
         this.cancelGeneratedSection(sectionPos);
         this.discardGeneratedSection(sectionPos);
 
-        VanillaColumnGenerationContext generationContext = this.generationColumns.get(chunkKey);
-        if (generationContext != null) {
-            generationContext.cache().resetFeaturePlan();
-        }
         this.deferredWriteBus.discardSection(SectionPos.of(sectionPos));
         this.deferredWriteBus.beginRebuild(SectionPos.of(sectionPos));
 
@@ -1444,6 +1454,20 @@ public final class SectionRuntime {
         return index >= 0 && sectionsOf(chunk)[index] != null;
     }
 
+    /**
+     * Bench (maxy gen sbench): requests FEATURES for {@code pos} like an access and returns the
+     * request's future, or null when nothing is requested (already generated, saved, out of range).
+     */
+    @Nullable
+    public CompletableFuture<?> benchGenerate(long pos) {
+        if (!this.requestGeneratedAccess(pos, GenerationTrigger.ACCESS)) {
+            return null;
+        }
+        synchronized (this.generatedAccessLock) {
+            return this.pendingGeneratedAccess.get(pos);
+        }
+    }
+
     private boolean requestGeneratedAccess(long pos, GenerationTrigger trigger) {
         Objects.requireNonNull(trigger, "trigger");
         if (trigger == GenerationTrigger.ACTIVE_VIEW && !this.admittingViewGeneration && !this.level.players().isEmpty()) {
@@ -1723,9 +1747,10 @@ public final class SectionRuntime {
                 viewRadius,
                 verticalRadius,
                 simulationRadius);
-        Integer sent = this.sentVerticalRadius.put(player.getUUID(), verticalRadius);
-        if (sent == null || sent != verticalRadius) {
-            com.maxy.network.VerticalViewPayload.send(player, verticalRadius);
+        Integer sent = this.sentVerticalRadius.get(player.getUUID());
+        // Recorded only once sent: before the client's channels are known nothing goes out.
+        if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
+            this.sentVerticalRadius.put(player.getUUID(), verticalRadius);
         }
     }
 
@@ -2225,6 +2250,7 @@ public final class SectionRuntime {
         this.flushPendingVisibilityChanges();
         this.flushPendingEntityActivations();
         this.flushSectionNetwork(true);
+        this.flushLightChanges();
         this.lastTickNanos = System.nanoTime() - startNanos;
         if (Boolean.getBoolean("maxy.benchmark.instrument")
                 && this.tickCount > 0
@@ -3350,6 +3376,12 @@ public final class SectionRuntime {
                     section = current;
                 } else {
                     section = createEmptySection();
+                }
+                if (storedSection(data) == null && section.hasOnlyAir()) {
+                    // An air section's only content is its biomes, and dematerializing drops it
+                    // with them: the placeholder's default plains became FULL here (plains spots
+                    // in the abyss air). Noise biomes are exactly what generation gives it.
+                    this.fillGeneratorBiomes(section, pos);
                 }
 
                 if (current != section) {
@@ -4594,7 +4626,7 @@ public final class SectionRuntime {
                 // Work on a copy: the window's object stays the CARVERS snapshot that
                 // neighbouring FEATURES read, so their result does not depend on whether this
                 // section ran FEATURES first.
-                session.replaceTargetSection(copySection(seed));
+                session.replaceTargetSection(copySection(seed), fromStatus.isOrAfter(SectionStatus.NOISE));
                 session.resumeFrom(fromStatus);
             }
         } else if (fromStatus.isAfter(SectionStatus.EMPTY)) {
@@ -5221,6 +5253,15 @@ public final class SectionRuntime {
         return new LevelChunkSection(this.level.registryAccess().registryOrThrow(Registries.BIOME));
     }
 
+    private void fillGeneratorBiomes(LevelChunkSection section, long pos) {
+        if (!SectionWorldgenEntry.isManaged(this.level)) {
+            return;
+        }
+        net.minecraft.server.level.ServerChunkCache source = this.level.getChunkSource();
+        section.fillBiomesFromNoise(source.getGenerator().getBiomeSource(), source.randomState().sampler(),
+                SectionPosKey.x(pos) * 4, SectionPosKey.y(pos) * 4, SectionPosKey.z(pos) * 4);
+    }
+
     private void installSkyLightSources(LevelChunk chunk) {
         if (!isBlockMaterializationEnabled()) {
             return;
@@ -5246,6 +5287,58 @@ public final class SectionRuntime {
 
     private void queueSkyLightFlush(LevelChunk chunk) {
         this.pendingSkyLightChunks.add(chunk.getPos().toLong());
+    }
+
+    /** Section light changes from the light engine's thread (LightBroadcastMixin): {sectionPos, layer}. */
+    private final java.util.concurrent.ConcurrentLinkedQueue<long[]> lightChanges = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    public void recordLightChange(LightLayer layer, long sectionPos) {
+        this.lightChanges.add(new long[] {sectionPos, layer == LightLayer.SKY ? 0L : 1L});
+    }
+
+    /**
+     * Sends the light changes of loaded columns that are not ticking: vanilla broadcasts only those
+     * of ticking chunks, and its chunk packets are the only other way light reaches the client.
+     * The server's light is the client's: every change of a column a player tracks is sent.
+     */
+    private void flushLightChanges() {
+        if (this.lightChanges.isEmpty()) {
+            return;
+        }
+        int minLightSection = this.level.getLightEngine().getMinLightSection();
+        it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.BitSet[]> byColumn = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+        long[] change;
+        while ((change = this.lightChanges.poll()) != null) {
+            long chunkKey = SectionPosKey.chunkKey(change[0]);
+            java.util.BitSet[] bits = byColumn.computeIfAbsent(chunkKey, ignored -> new java.util.BitSet[] {new java.util.BitSet(), new java.util.BitSet()});
+            int index = SectionPos.y(change[0]) - minLightSection;
+            if (index >= 0) {
+                bits[(int) change[1]].set(index);
+            }
+        }
+        net.minecraft.server.level.ChunkMap chunkMap = this.level.getChunkSource().chunkMap;
+        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<java.util.BitSet[]> entry : byColumn.long2ObjectEntrySet()) {
+            long chunkKey = entry.getLongKey();
+            if (!this.columns.containsKey(chunkKey)) {
+                continue;
+            }
+            net.minecraft.server.level.ChunkHolder holder =
+                    ((com.maxy.mixin.LightBroadcastMixin.Holders) chunkMap).maxy$visibleHolder(chunkKey);
+            if (holder == null || holder.getTickingChunk() != null) {
+                // Ticking: vanilla's broadcast sends it.
+                continue;
+            }
+            ChunkPos chunkPos = new ChunkPos(chunkKey);
+            List<ServerPlayer> players = chunkMap.getPlayers(chunkPos, false);
+            if (players.isEmpty()) {
+                continue;
+            }
+            net.minecraft.network.protocol.game.ClientboundLightUpdatePacket packet = new net.minecraft.network.protocol.game.ClientboundLightUpdatePacket(
+                    chunkPos, this.level.getLightEngine(), entry.getValue()[0], entry.getValue()[1]);
+            for (ServerPlayer player : players) {
+                player.connection.send(packet);
+            }
+        }
     }
 
     private void flushPendingSkyLight() {

@@ -43,6 +43,41 @@ public final class DeepBands {
         return TierContext.current() == CONTEXT;
     }
 
+    private static final ThreadLocal<Boolean> LAZY = new ThreadLocal<>();
+
+    /**
+     * Section decoration: height-range positions are not repeated eagerly (that list grows with
+     * the world's depth); the column plan keeps one record per position and each section derives
+     * only its own band's copy ({@link #copy}).
+     */
+    public static <T> T lazily(java.util.function.Supplier<T> action) {
+        Boolean outer = LAZY.get();
+        LAZY.set(Boolean.TRUE);
+        try {
+            return action.get();
+        } finally {
+            if (outer == null) {
+                LAZY.remove();
+            } else {
+                LAZY.set(outer);
+            }
+        }
+    }
+
+    public static boolean lazy() {
+        return LAZY.get() != null;
+    }
+
+    /** Whether a height-range position of vanilla's band is repeated into the bands below. */
+    public static boolean repeats(int y) {
+        return y >= VANILLA_BOTTOM && y < 0;
+    }
+
+    /** Band {@code k} (1 = the band right below vanilla's) copy of {@code pos}, at a random spot of its chunk. */
+    public static BlockPos copy(BlockPos pos, int k, RandomSource random) {
+        return new BlockPos((pos.getX() & ~15) + random.nextInt(16), pos.getY() - k * BAND, (pos.getZ() & ~15) + random.nextInt(16));
+    }
+
     /** {@code pos} and, if it lies in vanilla's band, a copy in every band below down to {@code minY}. */
     public static Stream<BlockPos> repeat(BlockPos pos, RandomSource random, int minY) {
         if (pos.getY() < VANILLA_BOTTOM || pos.getY() >= 0) {

@@ -14,13 +14,14 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 /** Times vanilla {@code applyBiomeDecoration} (see {@link GenerationTimings}). Pure measurement. */
 @Mixin(ChunkGenerator.class)
 public abstract class ChunkGeneratorTimingMixin {
+
     @WrapMethod(method = "applyBiomeDecoration")
     private void maxy$timeDecoration(
             WorldGenLevel level,
             ChunkAccess chunk,
             StructureManager structureManager,
             Operation<Void> original) {
-        long start = System.nanoTime();
+        long start = com.maxy.section.generation.GenerationTimings.start();
         try {
             original.call(level, chunk, structureManager);
         } finally {

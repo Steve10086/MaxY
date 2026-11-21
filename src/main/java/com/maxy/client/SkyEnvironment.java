@@ -57,7 +57,12 @@ public final class SkyEnvironment {
     private static volatile Shown shown;
     @Nullable
     private static volatile Cache cache;
+    /** Sky darkness: sky dome, sun, moon, stars and clouds fade (into the fog) and stop being drawn. */
     private static volatile float darkness;
+    /** Fog darkness: the fog (and the background) turns black. */
+    private static volatile float fogDarkness;
+    /** Whether the camera is in a maxy:open_sky biome (kept while its section has not arrived). */
+    private static boolean openSkyCamera;
     private static long lastFrameNanos;
 
     private SkyEnvironment() {
@@ -74,23 +79,35 @@ public final class SkyEnvironment {
         DimensionType type = TierRules.at(level, y);
         Shown current = shown;
         FogControl.frame(level, camera, seconds, current == null || current.level() != level);
-        // Biomes tagged maxy:open_sky (World 2's abysses) keep their own sky below y 64, unless the
-        // client's abyssBackground setting asks for the cave look there too.
+        FrontierFog.frame(level, camera, seconds, current == null || current.level() != level);
+        // The camera's biome, only from a section that has arrived: a section still on its way is
+        // an empty placeholder (plains), which would flip the abyss's look back and forth in flight.
+        net.minecraft.core.BlockPos cameraPos = net.minecraft.core.BlockPos.containing(camera.getPosition());
+        if (com.maxy.network.ReceivedSections.received(SectionPos.blockToSectionCoord(cameraPos.getX()),
+                SectionPos.blockToSectionCoord(cameraPos.getZ()), level.getSectionIndex(cameraPos.getY()))) {
+            openSkyCamera = level.getBiome(cameraPos).is(com.maxy.world.TierLight.OPEN_SKY);
+        }
+        // Below y 64 the sky is a cave's. Biomes tagged maxy:open_sky (World 2's abysses) are a cave
+        // environment too, but keep the surface's fog color, unless the abyssBackground setting
+        // asks for the cave's black there as well.
         boolean cave = type == level.dimensionType() && level.dimensionType().hasSkyLight()
-                && SectionSkyLightSources.defaultSkyLight(SectionPos.blockToSectionCoord(y)) == 0
-                && !(com.maxy.ClientConfig.ABYSS_BACKGROUND.get() == com.maxy.ClientConfig.AbyssBackground.SURFACE
-                        && level.getBiome(net.minecraft.core.BlockPos.containing(camera.getPosition())).is(com.maxy.world.TierLight.OPEN_SKY));
+                && SectionSkyLightSources.defaultSkyLight(SectionPos.blockToSectionCoord(y)) == 0;
+        boolean blackFog = cave && !(openSkyCamera
+                && com.maxy.ClientConfig.ABYSS_BACKGROUND.get() == com.maxy.ClientConfig.AbyssBackground.SURFACE);
         if (current == null || current.level() != level) {
             shown = shown(level, type);
             darkness = cave ? 1.0F : 0.0F;
+            fogDarkness = blackFog ? 1.0F : 0.0F;
         } else if (current.type() != type) {
             darkness = Math.min(1.0F, darkness + step);
+            fogDarkness = Math.min(1.0F, fogDarkness + step);
             if (darkness >= 1.0F) {
                 shown = shown(level, type);
             }
         } else {
-            boolean caveShown = cave && (current.sky() == null || current.sky().skyType() == DimensionSpecialEffects.SkyType.NORMAL);
-            darkness = caveShown ? Math.min(1.0F, darkness + step) : Math.max(0.0F, darkness - step);
+            boolean normalSky = current.sky() == null || current.sky().skyType() == DimensionSpecialEffects.SkyType.NORMAL;
+            darkness = cave && normalSky ? Math.min(1.0F, darkness + step) : Math.max(0.0F, darkness - step);
+            fogDarkness = blackFog && normalSky ? Math.min(1.0F, fogDarkness + step) : Math.max(0.0F, fogDarkness - step);
         }
     }
 
@@ -142,14 +159,30 @@ public final class SkyEnvironment {
         return darkness;
     }
 
-    public static Vec3 darken(Vec3 color) {
-        float d = darkness;
-        return d <= 0.0F ? color : color.scale(1.0F - d);
+    /** 0 = the fog as is, 1 = black. */
+    public static float fogDarkness() {
+        return fogDarkness;
     }
 
-    public static Vector3f darken(Vector3f color) {
+    /**
+     * A sky or cloud color under the darkness: it fades into the fog's color as the sky darkens
+     * (the sky dome is not drawn at all once dark), and with the fog towards black.
+     */
+    public static Vec3 darken(Vec3 color) {
         float d = darkness;
-        return d <= 0.0F ? color : new Vector3f(color).mul(1.0F - d);
+        float fog = fogDarkness;
+        if (d <= 0.0F && fog <= 0.0F) {
+            return color;
+        }
+        float[] fogColor = com.mojang.blaze3d.systems.RenderSystem.getShaderFogColor();
+        Vec3 faded = d <= 0.0F ? color : color.lerp(new Vec3(fogColor[0], fogColor[1], fogColor[2]), d);
+        return fog <= 0.0F ? faded : faded.scale(1.0F - fog);
+    }
+
+    /** The fog color under the fog darkness. */
+    public static Vector3f darken(Vector3f color) {
+        float fog = fogDarkness;
+        return fog <= 0.0F ? color : new Vector3f(color).mul(1.0F - fog);
     }
 
     /** An ARGB color with its RGB darkened. */

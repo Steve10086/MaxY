@@ -99,6 +99,10 @@ public final class VanillaSectionColumnReader {
         return this.targetSectionY;
     }
 
+    public ColumnGenerationContext column() {
+        return this.column;
+    }
+
     public int targetMinY() {
         return this.targetMinY;
     }

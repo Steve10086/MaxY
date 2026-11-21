@@ -43,6 +43,10 @@ public final class WriteProvenance {
         return (dx + 1) * 9 + (dy + 1) * 3 + (dz + 1);
     }
 
+    public boolean isOwn(BlockPos pos) {
+        return this.own.get(index(pos));
+    }
+
     public void markOwn(BlockPos pos) {
         this.own.set(index(pos));
     }

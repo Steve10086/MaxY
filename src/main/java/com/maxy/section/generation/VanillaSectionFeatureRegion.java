@@ -2,12 +2,9 @@ package com.maxy.section.generation;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 import javax.annotation.Nullable;
 
@@ -51,9 +48,10 @@ import net.minecraft.world.level.material.FluidState;
  * feature writes are therefore never silently discarded: they are either applied to the target
  * section or delivered to the owning section's stage.</p>
  *
- * <p>Reads prefer the overlay, then the in-progress target section, then a read-only final-state
- * source for already-loaded columns. This region is strict: a read outside the target section that
- * cannot be satisfied by actual final state throws
+ * <p>Reads of the target section come from the in-progress target section; other reads prefer the
+ * overlay of routed writes, then a read-only final-state source for already-loaded columns. This
+ * region is strict: a read outside the target section that cannot be satisfied by actual final
+ * state throws
  * {@link VanillaSectionFeatureDependencyException}. Base-noise columns are never consulted for
  * feature reads, and placement snapshots are rolled back when a dependency disappears after
  * placement starts.</p>
@@ -75,7 +73,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     private final Long2ObjectOpenHashMap<BlockState> overlay = new Long2ObjectOpenHashMap<>();
     private final List<net.minecraft.nbt.CompoundTag> capturedEntities = new java.util.ArrayList<>();
     private int capturedEntitiesAtPlacement;
-    private final Long2ObjectOpenHashMap<BlockState> targetStates = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates =
             new Long2ObjectLinkedOpenHashMap<>();
     private final Long2ObjectMap<Integer> deferredBySection = new Long2ObjectOpenHashMap<>();
@@ -413,18 +410,20 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         long posKey = pos.asLong();
 
         if (chunkX == this.targetPos.x && chunkZ == this.targetPos.z && sectionY == this.targetSectionY) {
-            BlockState previous = this.targetStates.get(posKey);
-            if (previous == state) {
+            // The target section holds this pass's writes: a repeat of its own last write is one
+            // whose position it owns and whose state is already there.
+            BlockState current = this.session.targetSection().getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+            if (current == state && this.provenance.isOwn(pos)) {
                 this.duplicateWrites++;
                 return true;
             }
 
-            this.targetStates.put(posKey, state);
-            this.overlay.put(posKey, state);
             this.recordLiveWrite(pos, state);
             this.targetWrites++;
             this.provenance.markOwn(pos);
-            this.captureOriginalBlockEntity(pos, posKey);
+            if (current.hasBlockEntity() || state.hasBlockEntity()) {
+                this.captureOriginalBlockEntity(pos, posKey);
+            }
             BlockState replaced = this.session.targetChunk().setBlockState(pos, state, false);
             this.applyBlockEntityAndPostProcessing(pos, replaced, state);
             return true;
@@ -483,6 +482,25 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     @Override
     public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+        // Inside the 3x3x3 window the CARVERS snapshots hold these biomes already (filled from the
+        // same source at NOISE): reading them spares sampling the climate for every biome check.
+        int sectionX = quartX >> 2;
+        int sectionY = quartY >> 2;
+        int sectionZ = quartZ >> 2;
+        if (this.finalStateSource.providesSections()
+                && Math.abs(sectionX - this.targetPos.x) <= 1 && Math.abs(sectionZ - this.targetPos.z) <= 1
+                && Math.abs(sectionY - this.targetSectionY) <= 1
+                && (sectionX != this.targetPos.x || sectionZ != this.targetPos.z || sectionY != this.targetSectionY)) {
+            long key = SectionPos.asLong(sectionX, sectionY, sectionZ);
+            LevelChunkSection section = this.neighbourSections.get(key);
+            if (section == null && !this.neighbourSections.containsKey(key)) {
+                section = this.finalStateSource.section(SectionPos.of(key));
+                this.neighbourSections.put(key, section);
+            }
+            if (section != null) {
+                return section.getNoiseBiome(quartX & 3, quartY & 3, quartZ & 3);
+            }
+        }
         return this.session.biomeAtQuart(quartX, quartY, quartZ);
     }
 
@@ -555,6 +573,12 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     private BlockState blockAt(int x, int y, int z) {
         if (this.isOutsideBuildHeight(y)) {
             return Blocks.AIR.defaultBlockState();
+        }
+        // The target section holds its own writes (setBlock writes it directly; a rollback
+        // restores it with the overlay), so its reads skip the overlay map.
+        if (SectionPos.blockToSectionCoord(y) == this.targetSectionY && SectionPos.blockToSectionCoord(x) == this.targetPos.x
+                && SectionPos.blockToSectionCoord(z) == this.targetPos.z) {
+            return this.session.targetSection().getBlockState(x & 15, y & 15, z & 15);
         }
 
         BlockPos pos = new BlockPos(x, y, z);
@@ -644,7 +668,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     private static final class PlacementSnapshot {
         private final BlockState[] targetStateSnapshot = new BlockState[16 * 16 * 16];
         private final Long2ObjectOpenHashMap<BlockState> overlay;
-        private final Long2ObjectOpenHashMap<BlockState> targetStates;
         private final Long2ObjectLinkedOpenHashMap<BlockState> deferredStates;
         private final Long2ObjectMap<Integer> deferredBySection;
         private final LongSet touchedBlockEntityPositions;
@@ -663,7 +686,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         private PlacementSnapshot(
                 BlockState[] targetStates,
                 Long2ObjectOpenHashMap<BlockState> overlay,
-                Long2ObjectOpenHashMap<BlockState> targetStateMap,
                 Long2ObjectLinkedOpenHashMap<BlockState> deferredStates,
                 Long2ObjectMap<Integer> deferredBySection,
                 LongSet touchedBlockEntityPositions,
@@ -679,7 +701,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
                 int facadeDiscardedWrites) {
             System.arraycopy(targetStates, 0, this.targetStateSnapshot, 0, targetStates.length);
             this.overlay = overlay;
-            this.targetStates = targetStateMap;
             this.deferredStates = deferredStates;
             this.deferredBySection = deferredBySection;
             this.touchedBlockEntityPositions = touchedBlockEntityPositions;
@@ -710,7 +731,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             PlacementSnapshot snapshot = new PlacementSnapshot(
                     states,
                     new Long2ObjectOpenHashMap<>(region.overlay),
-                    new Long2ObjectOpenHashMap<>(region.targetStates),
                     new Long2ObjectLinkedOpenHashMap<>(region.deferredStates),
                     new Long2ObjectOpenHashMap<>(region.deferredBySection),
                     new LongOpenHashSet(region.touchedBlockEntityPositions),
@@ -743,8 +763,6 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             region.overlay.putAll(this.overlay);
             region.deferredBlockEntities.clear();
             region.deferredBlockEntities.putAll(this.deferredBlockEntities);
-            region.targetStates.clear();
-            region.targetStates.putAll(this.targetStates);
             region.deferredStates.clear();
             region.deferredStates.putAll(this.deferredStates);
             region.deferredBySection.clear();
@@ -774,6 +792,7 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
 
     private static final class RoutedSection extends LevelChunkSection {
         private final VanillaSectionFeatureRegion region;
+        private final boolean target;
         private final int minX;
         private final int minY;
         private final int minZ;
@@ -784,10 +803,14 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             this.minX = chunkPos.getMinBlockX();
             this.minY = SectionPos.sectionToBlockCoord(sectionY);
             this.minZ = chunkPos.getMinBlockZ();
+            this.target = chunkPos.equals(region.targetPos) && sectionY == region.targetSectionY;
         }
 
         @Override
         public BlockState getBlockState(int x, int y, int z) {
+            if (this.target) {
+                return this.region.session.targetSection().getBlockState(x, y, z);
+            }
             return this.region.blockAt(this.minX + x, this.minY + y, this.minZ + z);
         }
 

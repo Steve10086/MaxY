@@ -53,6 +53,19 @@ public abstract class SurfaceSystemMixin {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.ceilingStoneBottom(value) : value;
     }
 
+    /** Surface depth and secondary noise per column, shared by the column's section passes (SurfaceColumnCache). */
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "getSurfaceDepth")
+    private int maxy$cachedSurfaceDepth(int x, int z, Operation<Integer> original) {
+        com.maxy.section.generation.SurfaceColumnCache cache = com.maxy.section.generation.SurfaceColumnCache.current(x, z);
+        return cache == null ? original.call(x, z) : cache.depth(x, z, () -> original.call(x, z));
+    }
+
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "getSurfaceSecondary")
+    private double maxy$cachedSurfaceSecondary(int x, int z, Operation<Double> original) {
+        com.maxy.section.generation.SurfaceColumnCache cache = com.maxy.section.generation.SurfaceColumnCache.current(x, z);
+        return cache == null ? original.call(x, z) : cache.secondary(x, z, () -> original.call(x, z));
+    }
+
     @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 0), index = 25)
     private int maxy$seedWaterHeight(int value, @Local(argsOnly = true) ChunkAccess chunk) {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededWaterHeight(value) : value;

@@ -29,6 +29,8 @@ public final class SectionNetwork {
     public static final String SECTION_FLAGS_KEY = "maxy:section_flags";
     public static final String SECTION_LENGTHS_KEY = "maxy:section_lengths";
     public static final byte SECTION_MASK_LOADED = 1;
+    /** Whether the entries are the column's whole loaded set (else only changed sections). */
+    public static final String FULL_SNAPSHOT_KEY = "maxy:full_snapshot";
 
     private static final ThreadLocal<Set<Integer>> CHANGED_SECTIONS = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> FULL_SNAPSHOT = new ThreadLocal<>();

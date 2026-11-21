@@ -20,9 +20,8 @@ import net.minecraft.world.level.material.FogType;
  * the thick fog of foggy skies (the Nether) and boss fights, and switches between them instantly.
  * Here they are the two ends of a {@linkplain #thickness() thickness} that eases towards the
  * strongest {@link Source} request, so the Nether's fog thins out slowly when the camera leaves
- * the Nether tier. Both ends are vanilla's cylindrical or spherical fog, whose vertical reach is
- * the horizontal render distance: a vertical view distance below it (Config.VERTICAL_VIEW_DISTANCE)
- * leaves the loaded range's vertical edges before the fog.
+ * the Nether tier. Both ends are vanilla's cylindrical or spherical fog; terrain fog also closes
+ * in on the faces of the loaded sections' box (FrontierFog), the vertical view's edges included.
  */
 public final class FogControl {
     // ponytail: one fixed fade time; make it a client config if players want to tune it.
@@ -86,23 +85,79 @@ public final class FogControl {
     }
 
     /**
-     * Vertical fog: the loaded range reaches {@code verticalViewDistance} sections above and below
-     * the player (VerticalViewPayload), often less than the render distance. Terrain fog's vertical
-     * distance is scaled by {@code fogEnd / vertical reach}, so the vertical edges fade into fog like
-     * the horizontal ones. The scale rides in the fog shape uniform: {@code shape | round(scale * 256)
-     * << 1}, decoded by MaxY's fog includes (vanilla's fog.glsl, Sodium's getFragDistance). Not for
-     * the sky or clouds, nor under a shader pack (its own shaders read the uniform).
+     * The loaded-sections fog box (FrontierFog): terrain fog also thickens toward the box's faces.
+     * Flagged by bit 1 of the fog shape uniform, read by MaxY's fog includes (vanilla's fog.glsl,
+     * Sodium's getFragDistance), with the box itself in extra uniforms ({@link #setBoxUniforms}).
+     * Not for the sky or clouds, nor under a shader pack (its own shaders read the uniform).
      */
     public static int encodeShape(int index) {
-        int sections = com.maxy.network.VerticalViewPayload.clientSections;
-        if (sections < 0 || clouds || mode != FogRenderer.FogMode.FOG_TERRAIN || IrisShaders.inUse()) {
+        if (clouds || mode != FogRenderer.FogMode.FOG_TERRAIN || !FrontierFog.active()) {
             return index;
         }
-        float scale = com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd() / Math.max(16.0F, sections * 16.0F);
-        if (!(scale > 1.0F)) {
-            return index;
+        return index | 2;
+    }
+
+    /** GLSL for the fog includes: the box uniforms and the fog distance with the box applied. */
+    public static final String BOX_GLSL = """
+            // MaxY: the loaded-sections fog box (com.maxy.client.FogControl), camera-relative.
+            uniform vec3 MaxYFogMin;
+            uniform vec3 MaxYFogMax;
+            // x: fog end, y: fog distance per block inside a face (0: no box).
+            uniform vec2 MaxYFogEdge;
+
+            float maxyBoxDistance(vec3 pos, float fogDistance, int shape) {
+                if ((shape & 2) == 0 || MaxYFogEdge.y <= 0.0) {
+                    return fogDistance;
+                }
+                vec3 inside = min(pos - MaxYFogMin, MaxYFogMax - pos);
+                return max(fogDistance, MaxYFogEdge.x - min(min(inside.x, inside.y), inside.z) * MaxYFogEdge.y);
+            }
+
+            """;
+
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]> LOCATIONS =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+
+    /**
+     * Sets the box uniforms of the bound program {@code program} (render thread), relative to the
+     * camera; programs without them (not using MaxY's fog includes) are skipped. Locations are
+     * cached per program when {@code cache} (the program's deletion calls {@link #forgetProgram}).
+     */
+    public static void setBoxUniforms(int program, boolean cache) {
+        int[] locations = cache ? LOCATIONS.computeIfAbsent(program, FogControl::locations) : locations(program);
+        if (locations[2] < 0) {
+            return;
         }
-        return index | Math.min(Math.round(scale * 256.0F), 1 << 20) << 1;
+        float fogStart = com.mojang.blaze3d.systems.RenderSystem.getShaderFogStart();
+        float fogEnd = com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd();
+        if (!FrontierFog.active() || !(fogEnd > fogStart)) {
+            org.lwjgl.opengl.GL20.glUniform2f(locations[2], 0.0F, 0.0F);
+            return;
+        }
+        net.minecraft.world.phys.Vec3 camera = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        double[] faces = FrontierFog.faces();
+        if (locations[0] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform3f(locations[0], (float) (faces[0] - camera.x), (float) (faces[2] - camera.y),
+                    (float) (faces[4] - camera.z));
+        }
+        if (locations[1] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform3f(locations[1], (float) (faces[1] - camera.x), (float) (faces[3] - camera.y),
+                    (float) (faces[5] - camera.z));
+        }
+        // Full fog at a face, none TRANSITION blocks inside it, through the same fog curve.
+        org.lwjgl.opengl.GL20.glUniform2f(locations[2], fogEnd, (fogEnd - fogStart) / FrontierFog.TRANSITION);
+    }
+
+    private static int[] locations(int program) {
+        return new int[] {
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogMin"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogMax"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogEdge")};
+    }
+
+    /** A deleted program: its id may be reused by another. */
+    public static void forgetProgram(int program) {
+        LOCATIONS.remove(program);
     }
 
     /** {@code source} with the function starting at {@code header} (to its closing brace at a line start) replaced. */
@@ -110,6 +165,11 @@ public final class FogControl {
         int start = source == null ? -1 : source.indexOf(header);
         int end = start < 0 ? -1 : source.indexOf("\n}", start);
         return end < 0 ? source : source.substring(0, start) + replacement + source.substring(end + 2);
+    }
+
+    /** Whether an Iris shader pack renders the world (its own shaders: MaxY's fog extras stand aside). */
+    public static boolean shaderPackInUse() {
+        return IrisShaders.inUse();
     }
 
     /** Iris's public API, by reflection (Iris is optional). */
@@ -150,7 +210,7 @@ public final class FogControl {
         return Mth.lerp(thickness, clear, farPlaneDistance * 0.05F);
     }
 
-    public static float end(float farPlaneDistance) {
+    public static float end(FogRenderer.FogMode mode, float farPlaneDistance) {
         return Mth.lerp(thickness, farPlaneDistance, Math.min(farPlaneDistance, 192.0F) * 0.5F);
     }
 

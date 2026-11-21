@@ -114,6 +114,7 @@ public final class SectionBatchClient {
                 }
             }
             sections[index] = update.section();
+            com.maxy.network.ReceivedSections.section(chunkX, chunkZ, index, (update.flags() & SectionBatchPayload.LOADED) != 0);
         }
         for (int index = 0; index < heightmapCount; index++) {
             chunk.setHeightmap(heightmapTypes[index], heightmapData[index]);

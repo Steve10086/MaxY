@@ -61,6 +61,9 @@ public final class SectionGenRegion extends WorldGenRegion {
                 stepTo(status),
                 Objects.requireNonNull(target, "target"));
         this.target = target;
+        this.nearX = target.getPos().x * 4 - 1;
+        this.nearY = target.targetSectionY() * 4 - 1;
+        this.nearZ = target.getPos().z * 4 - 1;
         this.generator = Objects.requireNonNull(generator, "generator");
         this.randomState = Objects.requireNonNull(randomState, "randomState");
         this.neighbour = neighbour;
@@ -98,8 +101,38 @@ public final class SectionGenRegion extends WorldGenRegion {
         return this.target.getFluidState(pos);
     }
 
+    // The quarts of the target section and one quart around it (biome zoom reads the corners of
+    // each block's cell, half of them outside the section): per pass, filled on first use.
+    private static final int NEAR = 6;
+    @SuppressWarnings("unchecked")
+    private final Holder<Biome>[] near = new Holder[NEAR * NEAR * NEAR];
+    private final int nearX;
+    private final int nearY;
+    private final int nearZ;
+
     @Override
     public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+        int dx = quartX - this.nearX;
+        int dy = quartY - this.nearY;
+        int dz = quartZ - this.nearZ;
+        if ((dx | dy | dz) >= 0 && dx < NEAR && dy < NEAR && dz < NEAR) {
+            int index = (dy * NEAR + dz) * NEAR + dx;
+            Holder<Biome> biome = this.near[index];
+            if (biome == null) {
+                biome = this.lookupBiome(quartX, quartY, quartZ);
+                this.near[index] = biome;
+            }
+            return biome;
+        }
+        return this.lookupBiome(quartX, quartY, quartZ);
+    }
+
+    private Holder<Biome> lookupBiome(int quartX, int quartY, int quartZ) {
+        // The target section's biomes were filled from the same source at NOISE.
+        Holder<Biome> own = this.target.targetBiome(quartX, quartY, quartZ);
+        if (own != null) {
+            return own;
+        }
         long key = BlockPos.asLong(quartX, quartY, quartZ);
         Holder<Biome> cached = this.biomeCache.get(key);
         if (cached != null) {
@@ -118,6 +151,11 @@ public final class SectionGenRegion extends WorldGenRegion {
     private static final java.util.Map<RandomState, java.util.Map<Long, Holder<Biome>>> SHARED_BIOMES =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    private record SharedBiomes(RandomState randomState, java.util.Map<Long, Holder<Biome>> biomes) {
+    }
+
+    private static volatile SharedBiomes lastShared;
+
     /** Shared, lock-free quart biome lookup (see SHARED_BIOMES). */
     static Holder<Biome> sharedBiome(ChunkGenerator generator, RandomState randomState, int quartX, int quartY, int quartZ) {
         return sharedBiome(generator, randomState, quartX, quartY, quartZ, BlockPos.asLong(quartX, quartY, quartZ));
@@ -125,8 +163,15 @@ public final class SectionGenRegion extends WorldGenRegion {
 
     private static Holder<Biome> sharedBiome(
             ChunkGenerator generator, RandomState randomState, int quartX, int quartY, int quartZ, long key) {
-        java.util.Map<Long, Holder<Biome>> cache = SHARED_BIOMES.computeIfAbsent(randomState, state ->
-                new java.util.concurrent.ConcurrentHashMap<>());
+        // The synchronized map only when the random state changes: it took a global lock per lookup.
+        SharedBiomes last = lastShared;
+        java.util.Map<Long, Holder<Biome>> cache;
+        if (last != null && last.randomState() == randomState) {
+            cache = last.biomes();
+        } else {
+            cache = SHARED_BIOMES.computeIfAbsent(randomState, state -> new java.util.concurrent.ConcurrentHashMap<>());
+            lastShared = new SharedBiomes(randomState, cache);
+        }
         Holder<Biome> cached = cache.get(key);
         if (cached != null) {
             return cached;

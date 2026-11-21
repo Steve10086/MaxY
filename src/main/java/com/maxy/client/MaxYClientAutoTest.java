@@ -45,6 +45,8 @@ public final class MaxYClientAutoTest {
     private static final String LIGHT_PLACE = System.getProperty("maxy.autotest.lightPlace", "");
     private static final int WORLD_STABLE_TICKS = 40;
     private static final int LIGHT_ONLY_SETTLE_TICKS = 100;
+    /** Light-only runs: ticks to wait at least before sampling (time for the server's light work). */
+    private static final int LIGHT_ONLY_MIN_TICKS = Integer.getInteger("maxy.autotest.lightMinTicks", 0);
     private static final int LIGHT_ONLY_REPORT_TICKS = 40;
     private static final int FREECAM_STATIC_TICKS = 20;
     private static final int STATIC_TICKS_PER_POSITION = 30;
@@ -375,7 +377,8 @@ public final class MaxYClientAutoTest {
             }
             case LIGHT_ONLY -> {
                 if (!lightChecksDispatched) {
-                    if (stageTicks < LIGHT_ONLY_SETTLE_TICKS && !lightTargetsLoaded(mc)) {
+                    if (stageTicks < LIGHT_ONLY_MIN_TICKS
+                            || stageTicks < LIGHT_ONLY_SETTLE_TICKS && !lightTargetsLoaded(mc)) {
                         return;
                     }
 

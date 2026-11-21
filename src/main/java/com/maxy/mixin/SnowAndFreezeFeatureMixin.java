@@ -73,8 +73,14 @@ public abstract class SnowAndFreezeFeatureMixin {
      * neighbour (or the NOISE-stage surface, if higher) to the block under the band.
      */
     private static int surfaceInBand(WorldGenLevel level, int x, int z, int bandMinY) {
-        int start = Math.min(level.getMaxBuildHeight() - 1,
-                Math.max(level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1, bandMinY + 31));
+        // The NOISE-stage height (with this pass's own writes) is never below the real surface:
+        // carvers only remove blocks. A column whose height is under the band has no surface in it,
+        // without reading a block (air sections above the terrain read none).
+        int height = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+        if (height < bandMinY) {
+            return Integer.MIN_VALUE;
+        }
+        int start = Math.min(level.getMaxBuildHeight() - 1, Math.max(height - 1, bandMinY + 31));
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, start, z);
         for (int y = start; y >= bandMinY - 1 && y >= level.getMinBuildHeight(); y--) {
             if (Heightmap.Types.MOTION_BLOCKING.isOpaque().test(level.getBlockState(pos.setY(y)))) {

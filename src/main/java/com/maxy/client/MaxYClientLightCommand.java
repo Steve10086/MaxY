@@ -32,7 +32,6 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import it.unimi.dsi.fastutil.longs.LongIterator;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -474,7 +473,12 @@ public final class MaxYClientLightCommand {
                     + " dim=" + level.dimension().location()
                     + " chunk=(" + chunkPos.x + "," + chunkPos.z + ")"
                     + " section=(" + sectionPos.x() + "," + sectionPos.y() + "," + sectionPos.z() + ")"
-                    + " local=(" + localX + "," + localY + "," + localZ + ")");
+                    + " local=(" + localX + "," + localY + "," + localZ + ")"
+                    + " biome=" + level.getBiome(pos).unwrapKey().map(key -> key.location().toString()).orElse("?"));
+            lines.add("client fog box " + FrontierFog.describe(Minecraft.getInstance().gameRenderer.getMainCamera())
+                    + " gapBoxes=" + GapFog.boxCount() + " gapsTracked=" + GapFog.trackedGaps()
+                    + " verticalView=" + com.maxy.network.VerticalViewPayload.clientSections
+                    + " received=" + com.maxy.network.ReceivedSections.received(chunkPos.x, chunkPos.z, sectionPos.y() - level.getMinSection()));
             lines.add("client light sky=" + skyBrightness
                     + " block=" + blockBrightness
                     + " raw=" + rawBrightness
@@ -600,7 +604,8 @@ public final class MaxYClientLightCommand {
             lines.add("server available=true dim=" + level.dimension().location()
                     + " chunk=(" + chunkPos.x + "," + chunkPos.z + ")"
                     + " section=(" + sectionPos.x() + "," + sectionPos.y() + "," + sectionPos.z() + ")"
-                    + " local=(" + localX + "," + localY + "," + localZ + ")");
+                    + " local=(" + localX + "," + localY + "," + localZ + ")"
+                    + " biome=" + level.getBiome(pos).unwrapKey().map(key -> key.location().toString()).orElse("?"));
             lines.add("server light sky=" + skyBrightness
                     + " block=" + blockBrightness
                     + " raw=" + rawBrightness

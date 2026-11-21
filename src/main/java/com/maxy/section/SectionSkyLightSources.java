@@ -112,13 +112,23 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         BitSet open = new BitSet(COLUMN_COUNT);
         // The loaded section's own biomes: a chunk-level biome read could reach unloaded sections.
         LevelChunkSection top = this.highestLoadedSectionY == Integer.MIN_VALUE ? null : this.sectionAt(this.highestLoadedSectionY);
-        if (top != null) {
+        // A biome alone does not make the sky open: an abyss biome also covers the pit's walls and
+        // the caves in them. The column must also have no terrain above the loaded range in its
+        // NOISE profile (above the evaluated window it is air by the window contract).
+        SectionRuntime runtime = SectionRuntime.get(this.level);
+        com.maxy.section.generation.ColumnMetadata metadata = runtime == null ? null
+                : runtime.loadColumnMetadata(this.chunk.getPos().toLong());
+        com.maxy.section.generation.ColumnNoiseProfile profile = metadata == null ? null : metadata.noiseProfile();
+        if (top != null && profile != null) {
+            int loadedTop = SectionPos.sectionToBlockCoord(this.highestLoadedSectionY + 1);
             for (int qx = 0; qx < 4; qx++) {
                 for (int qz = 0; qz < 4; qz++) {
                     if (top.getNoiseBiome(qx, 2, qz).is(com.maxy.world.TierLight.OPEN_SKY)) {
                         for (int x = qx * 4; x < qx * 4 + 4; x++) {
                             for (int z = qz * 4; z < qz * 4 + 4; z++) {
-                                open.set(index(x, z));
+                                if (profile.highestNonAir(x, z) < loadedTop) {
+                                    open.set(index(x, z));
+                                }
                             }
                         }
                     }
@@ -253,6 +263,11 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     /** The source from loaded blocks only, before unloaded sections' default sky light applies. */
     public int getRawLowestSourceY(int x, int z) {
         return this.sourceYs[index(x & (SECTION_SIZE - 1), z & (SECTION_SIZE - 1))];
+    }
+
+    /** Whether column (x, z) is exempt from the dark default (open sky above the loaded range). */
+    public boolean isOpenSky(int x, int z) {
+        return this.openSky.get(index(x & (SECTION_SIZE - 1), z & (SECTION_SIZE - 1)));
     }
 
     public int getDarkTop() {

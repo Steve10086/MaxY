@@ -1,7 +1,6 @@
 package com.maxy.section.generation;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,14 +10,20 @@ import java.util.WeakHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
-import it.unimi.dsi.fastutil.ints.IntArraySet;
-import it.unimi.dsi.fastutil.ints.IntSet;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Optional;
+
+import com.maxy.mixin.CountOnEveryLayerAccessor;
+import com.maxy.world.DeepBands;
+import com.maxy.world.FeatureContexts;
+
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
@@ -27,7 +32,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.GenerationStep;
@@ -35,6 +39,17 @@ import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.valueproviders.IntProvider;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.RandomSupport;
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature;
+import net.minecraft.world.level.levelgen.placement.CountOnEveryLayerPlacement;
+import net.minecraft.world.level.levelgen.placement.PlacementContext;
+import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
@@ -43,16 +58,15 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * Section-scoped equivalent of {@link ChunkGenerator#applyBiomeDecoration}.
  *
  * <p>Structures are placed through {@link StructureStart#placeInChunk} with a bounding box clipped
- * to the target section. Features are placed through vanilla {@link PlacedFeature#placeWithBiomeCheck}
- * once for the target chunk origin, matching vanilla {@code applyBiomeDecoration}, while the biome
- * set still covers the full 3x3 chunk neighbourhood. Each vanilla write is routed by owning
- * section, so the target section receives its own writes immediately and every write for another
- * section is published to that section's deferred ledger.</p>
+ * to the target section. Features are split in two: the column's placement modifiers that do not
+ * read blocks run once per column ({@link ColumnFeaturePlan}); each section runs the rest of the
+ * chains for the candidates it owns and places them ({@link #placeFeatures}). Each vanilla write is
+ * routed by owning section, so the target section receives its own writes immediately and every
+ * write for another section is published to that section's deferred ledger.</p>
  */
 public final class VanillaSectionFeatureDecoration {
     private static final Map<ChunkGenerator, List<FeatureSorter.StepFeatureData>> FEATURES_PER_STEP =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final long DECORATION_BIOMES_CACHE_KEY = Long.MIN_VALUE + 1L;
     private static final int CHUNK_BIOME_CACHE_SIZE = 4096;
     private static final Map<ChunkBiomeKey, Set<Holder<Biome>>> CHUNK_BIOMES =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -96,9 +110,11 @@ public final class VanillaSectionFeatureDecoration {
                 SectionPos.sectionToBlockCoord(this.session.sectionY()),
                 decorationSeed,
                 this.region.targetSectionBox());
-        long start = System.nanoTime();
+        long start = GenerationTimings.start();
         try {
+            long structuresStart = GenerationTimings.start();
             this.placeStructures(targetChunk, structuresByStep, stepCount);
+            GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_STRUCTURES, structuresStart);
             this.placeFeatures(targetChunk, featuresPerStep);
         } finally {
             SectionDecorationContext.end();
@@ -168,53 +184,210 @@ public final class VanillaSectionFeatureDecoration {
         }
     }
 
+    /**
+     * Places this section's share of the column's features. The column plan (built once per column,
+     * ColumnFeaturePlan) gives the candidates; this section runs the rest of their modifier chains
+     * on its CARVERS-stage neighbourhood and places them: its own candidates, the unanchored ones
+     * (kept only in its band) and its band's deep copies, in vanilla's feature order. Each candidate
+     * has its own random, so no outcome depends on another candidate or on which sections exist.
+     * Nothing here grows with the column's height.
+     */
     private void placeFeatures(
             ChunkPos targetChunk,
             List<FeatureSorter.StepFeatureData> featuresPerStep) {
-        Set<Holder<Biome>> biomes = this.decorationBiomes(targetChunk);
-        // Vanilla decorates from the level's bottom section origin. A fresh section-bounded
-        // column reports the target section as its build bottom, so use the level directly.
-        int minBuildHeight = this.session.level().getMinBuildHeight();
-        BlockPos origin = new BlockPos(
-                targetChunk.getMinBlockX(), minBuildHeight, targetChunk.getMinBlockZ());
-        WorldgenRandom random = new WorldgenRandom(
-                new XoroshiroRandomSource(net.minecraft.world.level.levelgen.RandomSupport.generateUniqueSeed()));
-        long decorationSeed = random.setDecorationSeed(
+        ChunkGenerator generator = this.session.generator();
+        long planStart = GenerationTimings.start();
+        ColumnFeaturePlan plan;
+        try {
+            plan = requestPlan(this.session).join();
+        } catch (java.util.concurrent.CompletionException exception) {
+            throw exception.getCause() instanceof RuntimeException runtime ? runtime : exception;
+        }
+        GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_PLAN_WAIT, planStart);
+        long setupStart = GenerationTimings.start();
+        long decorationSeed = new WorldgenRandom(new XoroshiroRandomSource(0L)).setDecorationSeed(
                 this.session.seed(), targetChunk.getMinBlockX(), targetChunk.getMinBlockZ());
+        int sectionY = this.session.sectionY();
+        int bandMin = SectionPos.sectionToBlockCoord(sectionY);
+        int bandMax = bandMin + 15;
+        int levelMinY = this.session.level().getMinBuildHeight();
 
-        for (int step = 0; step < featuresPerStep.size(); step++) {
-            FeatureSorter.StepFeatureData stepData = featuresPerStep.get(step);
-            IntSet indexes = new IntArraySet();
-            for (Holder<Biome> biome : biomes) {
-                BiomeGenerationSettings settings =
-                        this.session.generator().getBiomeGenerationSettings(biome);
-                List<HolderSet<PlacedFeature>> featureSets = settings.features();
-                if (step >= featureSets.size()) {
-                    continue;
-                }
-
-                for (Holder<PlacedFeature> feature : featureSets.get(step)) {
-                    int index = stepData.indexMapping().applyAsInt(feature.value());
-                    if (index >= 0 && index < stepData.features().size()) {
-                        indexes.add(index);
-                    }
-                }
-            }
-
-            int[] featureIndexes = indexes.toIntArray();
-            Arrays.sort(featureIndexes);
-            for (int featureIndex : featureIndexes) {
-                PlacedFeature feature = stepData.features().get(featureIndex);
-                random.setFeatureSeed(decorationSeed, featureIndex, step);
-                SectionDecorationContext context = SectionDecorationContext.current();
-                if (context != null) {
-                    context.beginFeature(step, featureIndex);
-                }
-                feature.placeWithBiomeCheck(
-                        this.region, this.session.generator(), random, origin);
-                this.featurePlacements++;
+        // Vanilla iterates only the features of the biomes around the chunk; a candidate of a
+        // feature no biome around this band lists cannot pass its biome filter here (or, without a
+        // filter, is not present). Skipping those up front is most of the section's saving.
+        Set<PlacedFeature> bandFeatures = this.bandFeatures();
+        List<Job> jobs = new ArrayList<>();
+        for (ColumnFeaturePlan.Candidate candidate : plan.anchored(sectionY)) {
+            if (bandFeatures.contains(candidate.placed())) {
+                jobs.add(new Job(candidate, candidate.pos(), 0L, false));
             }
         }
+        for (ColumnFeaturePlan.Candidate candidate : plan.unanchored()) {
+            if (bandFeatures.contains(candidate.placed())) {
+                jobs.add(new Job(candidate, candidate.pos(), 1L + sectionY, true));
+            }
+        }
+        for (ColumnFeaturePlan.Candidate candidate : plan.deep()) {
+            // The one band k >= 1 whose copy of this vanilla-band height lies in this section.
+            int y = candidate.pos().getY();
+            int k = Math.max(1, Math.floorDiv(y - bandMax + DeepBands.BAND - 1, DeepBands.BAND));
+            int copyY = y - k * DeepBands.BAND;
+            if (copyY < bandMin || copyY > bandMax || copyY < levelMinY || !bandFeatures.contains(candidate.placed())) {
+                continue;
+            }
+            BlockPos copy = DeepBands.copy(candidate.pos(), k, candidateRandom(decorationSeed, candidate, Long.MIN_VALUE + k));
+            jobs.add(new Job(candidate, copy, -1L - k, false));
+        }
+        jobs.sort(JOB_ORDER);
+        GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_SETUP, setupStart);
+
+        SectionDecorationContext context = SectionDecorationContext.current();
+        DeepBands.lazily(() -> {
+            // One feature's jobs at a time, in its context (FeatureContexts) and with one placement context.
+            for (int first = 0; first < jobs.size(); ) {
+                PlacedFeature placed = jobs.get(first).candidate().placed();
+                int end = first;
+                while (end < jobs.size() && jobs.get(end).candidate().placed() == placed) {
+                    end++;
+                }
+                List<Job> group = jobs.subList(first, end);
+                first = end;
+                long groupStart = System.nanoTime();
+                ConfiguredFeature<?, ?> feature = placed.feature().value();
+                boolean everySection = feature.feature() instanceof SnowAndFreezeFeature;
+                PlacementContext placement = new PlacementContext(this.region, generator, Optional.of(placed));
+                List<BlockPos> positions = new ArrayList<>();
+                FeatureContexts.run(placed, generator, levelMinY, group.get(0).pos(), false, ignored -> {
+                    for (Job job : group) {
+                        RandomSource random = candidateRandom(decorationSeed, job.candidate(), job.salt());
+                        positions.clear();
+                        rest(placement, random, job.pos(), job.candidate().rest(), bandMin, bandMax, positions);
+                        for (BlockPos position : positions) {
+                            if (job.bandOnly() && !everySection && (position.getY() < bandMin || position.getY() > bandMax)) {
+                                continue;
+                            }
+                            if (context != null) {
+                                context.enterPlacement();
+                            }
+                            try {
+                                feature.place(this.region, generator, random, position);
+                            } finally {
+                                if (context != null) {
+                                    context.exitPlacement();
+                                }
+                            }
+                            this.featurePlacements++;
+                        }
+                    }
+                    return null;
+                });
+                FeatureCosts.record(FeatureCosts.Path.SECTION, placed, groupStart);
+            }
+            return null;
+        });
+    }
+
+    /** The placed features of the biomes around this section's band (decorationBiomes), every step. */
+    private Set<PlacedFeature> bandFeatures() {
+        Set<PlacedFeature> features = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Holder<Biome> biome : this.decorationBiomes(this.session.chunk().getPos())) {
+            for (var step : this.session.generator().getBiomeGenerationSettings(biome).features()) {
+                for (Holder<PlacedFeature> feature : step) {
+                    features.add(feature.value());
+                }
+            }
+        }
+        return features;
+    }
+
+    /** The column's feature plan, started by the first section of the column that asks (see ColumnFeaturePlan#request). */
+    public static java.util.concurrent.CompletableFuture<ColumnFeaturePlan> requestPlan(VanillaSectionGenerationSession session) {
+        return ColumnFeaturePlan.request(session.level(), session.column(), session.generator(), session.seed(),
+                session.chunk().getPos(), () -> featuresPerStep(session.generator()));
+    }
+
+    /** A candidate this section runs: its position (a deep copy's own), its random salt, whether only its band counts. */
+    private record Job(ColumnFeaturePlan.Candidate candidate, BlockPos pos, long salt, boolean bandOnly) {
+    }
+
+    private static final Comparator<Job> JOB_ORDER = Comparator
+            .comparingInt((Job job) -> job.candidate().step())
+            .thenComparingInt(job -> job.candidate().feature())
+            .thenComparingInt(job -> job.candidate().index())
+            .thenComparingLong(Job::salt);
+
+    private static RandomSource candidateRandom(long decorationSeed, ColumnFeaturePlan.Candidate candidate, long salt) {
+        long seed = RandomSupport.mixStafford13(decorationSeed + candidate.step());
+        seed = RandomSupport.mixStafford13(seed + candidate.feature());
+        seed = RandomSupport.mixStafford13(seed + candidate.index());
+        return new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.mixStafford13(seed + salt)));
+    }
+
+    /** The rest of a candidate's modifier chain from {@code at}, depth first like vanilla's stream. */
+    private static void rest(PlacementContext context, RandomSource random, BlockPos pos, int at, int bandMin, int bandMax,
+            List<BlockPos> out) {
+        List<PlacementModifier> modifiers = context.topFeature().orElseThrow().placement();
+        if (at == modifiers.size()) {
+            out.add(pos);
+            return;
+        }
+        PlacementModifier modifier = modifiers.get(at);
+        Iterator<BlockPos> positions = modifier.getClass() == CountOnEveryLayerPlacement.class
+                ? layersInBand(context, random, pos, ((CountOnEveryLayerAccessor) modifier).maxy$count(), bandMin, bandMax).iterator()
+                : modifier.getPositions(context, random, pos).iterator();
+        while (positions.hasNext()) {
+            rest(context, random, positions.next(), at + 1, bandMin, bandMax, out);
+        }
+    }
+
+    /**
+     * {@code count_on_every_layer} on this section's band: vanilla's algorithm (layer i = the i-th
+     * ground under air from the top), with layers counted from the band's top instead of the
+     * column's, so a section never scans the whole column.
+     */
+    private static List<BlockPos> layersInBand(PlacementContext context, RandomSource random, BlockPos pos, IntProvider count,
+            int bandMin, int bandMax) {
+        List<BlockPos> positions = new ArrayList<>();
+        int bottom = Math.max(bandMin, context.getMinBuildHeight() + 1);
+        int layer = 0;
+        boolean found;
+        do {
+            found = false;
+            for (int j = 0; j < count.sample(random); j++) {
+                int x = random.nextInt(16) + pos.getX();
+                int z = random.nextInt(16) + pos.getZ();
+                int top = Math.min(context.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), bandMax + 1);
+                int y = groundInBand(context, x, top, z, layer, bottom);
+                if (y != Integer.MAX_VALUE) {
+                    positions.add(new BlockPos(x, y, z));
+                    found = true;
+                }
+            }
+            layer++;
+        } while (found);
+        return positions;
+    }
+
+    private static int groundInBand(PlacementContext context, int x, int top, int z, int layer, int bottom) {
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(x, top, z);
+        BlockState above = context.getBlockState(cursor);
+        int seen = 0;
+        for (int y = top; y >= bottom; y--) {
+            cursor.setY(y - 1);
+            BlockState below = context.getBlockState(cursor);
+            if (!emptyForLayers(below) && emptyForLayers(above) && !below.is(Blocks.BEDROCK)) {
+                if (seen == layer) {
+                    return y;
+                }
+                seen++;
+            }
+            above = below;
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    private static boolean emptyForLayers(BlockState state) {
+        return state.isAir() || state.is(Blocks.WATER) || state.is(Blocks.LAVA);
     }
 
     public Set<Holder<Biome>> decorationBiomes() {
@@ -243,8 +416,7 @@ public final class VanillaSectionFeatureDecoration {
         for (int quartY = minQuartY; quartY <= maxQuartY; quartY++) {
             for (int quartZ = minQuartZ; quartZ < minQuartZ + 12; quartZ++) {
                 for (int quartX = minQuartX; quartX < minQuartX + 12; quartX++) {
-                    biomes.add(SectionGenRegion.sharedBiome(
-                            this.session.generator(), this.session.randomState(), quartX, quartY, quartZ));
+                    biomes.add(this.region.getNoiseBiome(quartX, quartY, quartZ));
                 }
             }
         }
@@ -254,11 +426,9 @@ public final class VanillaSectionFeatureDecoration {
 
     /**
      * Vanilla {@code applyBiomeDecoration} decorates with every biome stored in the 3x3 chunk
-     * neighbourhood across the column height ({@code getSections()[*].getBiomes().getAll}). The
-     * column feature plan runs once per column, so sampling only the Y band of whichever section
-     * happened to build the plan dropped cave biomes (lush/dripstone/deep dark: moss, dripstone,
-     * sculk replacing stone) when that section was near the surface, and surface biome features
-     * when it was deep. This samples the vanilla quart grid over the generator's noise range,
+     * neighbourhood across the column height ({@code getSections()[*].getBiomes().getAll}). For
+     * generators without a noise range (flat, debug) this samples the vanilla quart grid over the
+     * generator's range,
      * i.e. the range that holds terrain, so the cost is bounded by the noise height rather than the
      * configured level height. Per-chunk results are shared between neighbouring columns.
      */

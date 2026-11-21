@@ -91,6 +91,20 @@ public final class ColumnNoiseProfile {
         return this.categories;
     }
 
+    /**
+     * The top of the highest non-air run of local block column {@code (x, z)} (inclusive), or
+     * {@link Integer#MIN_VALUE} if the column is air throughout its evaluated range.
+     */
+    public int highestNonAir(int localX, int localZ) {
+        int column = column(localX, localZ);
+        for (int run = this.offsets[column]; run < this.offsets[column + 1]; run++) {
+            if (this.categories[run] != AIR) {
+                return this.tops[run];
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
     /** Raw {@code NOISE}-stage category at {@code y} for local block column {@code (x, z)}. */
     public byte category(int localX, int localZ, int y) {
         int column = column(localX, localZ);

@@ -58,12 +58,23 @@ public final class MaxYClientEvents {
     @SubscribeEvent
     public static void onLoggingOut(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
         com.maxy.network.VerticalViewPayload.clientSections = -1;
+        com.maxy.network.ReceivedSections.clear();
+    }
+
+    @SubscribeEvent
+    public static void onChunkUnload(net.neoforged.neoforge.event.level.ChunkEvent.Unload event) {
+        if (event.getLevel().isClientSide()) {
+            com.maxy.network.ReceivedSections.dropColumn(event.getChunk().getPos());
+        }
     }
 
     @SubscribeEvent
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
         if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             SectionDebugRenderer.render(event);
+        }
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+            GapFog.render(event);
         }
     }
 
@@ -74,6 +85,10 @@ public final class MaxYClientEvents {
         lines.add("MaxY freecam: " + (FreeCamera.isActive()
                 ? "ON (player frozen, mouse look independent)"
                 : "OFF"));
+        lines.add(String.format("MaxY fog: box %s gapBoxes=%d gapsTracked=%d verticalView=%d sky=%.2f fogDark=%.2f%s",
+                FrontierFog.describe(mc.gameRenderer.getMainCamera()), GapFog.boxCount(), GapFog.trackedGaps(),
+                com.maxy.network.VerticalViewPayload.clientSections, SkyEnvironment.darkness(), SkyEnvironment.fogDarkness(),
+                FogControl.shaderPackInUse() ? " (shader pack: fog extras off)" : ""));
 
         if (!Config.DEBUG_SECTION_HUD.get()) {
             return;

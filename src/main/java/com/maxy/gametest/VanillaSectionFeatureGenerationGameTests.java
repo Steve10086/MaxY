@@ -4,8 +4,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
-import it.unimi.dsi.fastutil.ints.IntArraySet;
-import it.unimi.dsi.fastutil.ints.IntSet;
 
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionStatus;
@@ -25,7 +23,6 @@ import com.mojang.serialization.MapCodec;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
@@ -40,7 +37,6 @@ import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
-import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
@@ -56,7 +52,6 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
-import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -894,7 +889,7 @@ public final class VanillaSectionFeatureGenerationGameTests {
     }
 
     @GameTest(template = "empty", timeoutTicks = 600)
-    public static void featurePlacementCountMatchesSingleTargetOrigin(GameTestHelper helper) {
+    public static void featuresPlaceFromTheColumnPlan(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         NoiseBasedChunkGenerator generator = noiseGenerator(level);
         RandomState randomState = randomState(level, generator);
@@ -909,19 +904,15 @@ public final class VanillaSectionFeatureGenerationGameTests {
         VanillaSectionGenerationSession session = VanillaSectionGenerationSession.create(
                 level, column, sectionY, generator, randomState, finalState);
         VanillaSectionGenerationResult result = new VanillaSectionGenerationPipeline().generate(session);
-        VanillaSectionFeatureDecoration decoration = new VanillaSectionFeatureDecoration(
-                session, session.structureIndex(), session.featureRegion(), false);
-        Set<Holder<Biome>> biomes = decoration.decorationBiomes();
-        int expectedPlacements = expectedFeaturePlacements(generator, biomes);
+        // The section's features come from the column's plan, built once and cached for the column.
+        com.maxy.section.generation.ColumnFeaturePlan plan =
+                com.maxy.section.generation.ColumnFeaturePlan.cached(session.column());
 
+        helper.assertTrue(plan != null && plan.size() > 0, "Expected a cached, non-empty column feature plan");
         helper.assertTrue(
-                expectedPlacements > 0,
-                "Expected the target chunk biome neighbourhood to contribute at least one feature");
-        helper.assertTrue(
-                result.featurePlacementCount() == expectedPlacements,
-                "Expected placements for exactly one target-chunk origin, got "
-                        + result.featurePlacementCount() + " placements and expected "
-                        + expectedPlacements);
+                result.featurePlacementCount() > 0,
+                "Expected the terrain section to place candidates of the column plan, got "
+                        + result.featurePlacementCount());
         helper.assertTrue(
                 result.status() == SectionStatus.FEATURES && !result.featuresDeferred(),
                 "Expected the single-origin feature stage to complete, got " + result.status());
@@ -1135,35 +1126,6 @@ public final class VanillaSectionFeatureGenerationGameTests {
                 bus.lateAppliedWriteCount() == 1,
                 "Expected the applied-late metric to record the drained write");
         helper.succeed();
-    }
-
-    private static int expectedFeaturePlacements(
-            NoiseBasedChunkGenerator generator,
-            Set<Holder<Biome>> biomes) {
-        List<FeatureSorter.StepFeatureData> featuresPerStep = FeatureSorter.buildFeaturesPerStep(
-                List.copyOf(generator.getBiomeSource().possibleBiomes()),
-                biome -> generator.getBiomeGenerationSettings(biome).features(),
-                true);
-        int placements = 0;
-        for (int step = 0; step < featuresPerStep.size(); step++) {
-            FeatureSorter.StepFeatureData stepData = featuresPerStep.get(step);
-            IntSet indexes = new IntArraySet();
-            for (Holder<Biome> biome : biomes) {
-                List<HolderSet<PlacedFeature>> featureSets =
-                        generator.getBiomeGenerationSettings(biome).features();
-                if (step >= featureSets.size()) {
-                    continue;
-                }
-                for (Holder<PlacedFeature> feature : featureSets.get(step)) {
-                    int index = stepData.indexMapping().applyAsInt(feature.value());
-                    if (index >= 0 && index < stepData.features().size()) {
-                        indexes.add(index);
-                    }
-                }
-            }
-            placements += indexes.size();
-        }
-        return placements;
     }
 
     private static VanillaSectionGenerationResult generateWithFinalState(

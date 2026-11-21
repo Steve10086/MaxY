@@ -9,15 +9,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.maxy.section.generation.HeightBand;
 import com.maxy.world.DeepBands;
-import com.maxy.world.MaxYWorldTypes;
 import com.maxy.world.TierContext;
-import com.maxy.world.TieredBiomeSource;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
@@ -43,36 +39,8 @@ public final class FeatureTierMixin {
     public abstract static class Placed {
         @WrapMethod(method = "placeWithContext")
         private boolean maxy$placeInTier(PlacementContext context, RandomSource random, BlockPos pos, Operation<Boolean> original) {
-            if (HeightBand.current() != null || TierContext.current() != null
-                    || !(context.generator() instanceof NoiseBasedChunkGenerator noise)) {
-                return original.call(context, random, pos);
-            }
-            if (MaxYWorldTypes.isAbyss(noise.generatorSettings().value())) {
-                // World 2: vanilla's height bounds, the deepslate band repeated below (DeepBands).
-                BlockPos origin = pos.getY() == context.getLevel().getMinBuildHeight() ? pos.atY(DeepBands.VANILLA_BOTTOM) : pos;
-                TierContext.set(DeepBands.CONTEXT);
-                try {
-                    return original.call(context, random, origin);
-                } finally {
-                    TierContext.set(null);
-                }
-            }
-            if (!(noise.getBiomeSource() instanceof TieredBiomeSource tiered)) {
-                return original.call(context, random, pos);
-            }
-            MaxYWorldTypes.Tiers tiers = MaxYWorldTypes.tiers(noise.generatorSettings().value());
-            MaxYWorldTypes.Tier tier = tiers == null ? null : tiered.tierOf((PlacedFeature) (Object) this);
-            if (tier == null) {
-                return original.call(context, random, pos);
-            }
-            TierContext.Native nativeTier = TierContext.forTier(tiers, tier);
-            BlockPos origin = pos.getY() == context.getLevel().getMinBuildHeight() ? pos.atY(nativeTier.worldMin()) : pos;
-            TierContext.set(nativeTier);
-            try {
-                return HeightBand.within(MaxYWorldTypes.bandTop(tiers, tier), () -> original.call(context, random, origin));
-            } finally {
-                TierContext.set(null);
-            }
+            return com.maxy.world.FeatureContexts.run((PlacedFeature) (Object) this, context.generator(),
+                    context.getLevel().getMinBuildHeight(), pos, true, origin -> original.call(context, random, origin));
         }
     }
 
@@ -101,7 +69,7 @@ public final class FeatureTierMixin {
         private Stream<BlockPos> maxy$intoTier(PlacementContext context, RandomSource random, BlockPos pos,
                 Operation<Stream<BlockPos>> original) {
             Stream<BlockPos> positions = original.call(context, random, pos);
-            if (DeepBands.active()) {
+            if (DeepBands.active() && !DeepBands.lazy()) {
                 int minY = context.getLevel().getMinBuildHeight();
                 return positions.toList().stream().flatMap(position -> DeepBands.repeat(position, random, minY));
             }

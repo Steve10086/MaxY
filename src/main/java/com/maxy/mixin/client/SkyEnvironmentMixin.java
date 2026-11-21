@@ -78,8 +78,8 @@ public final class SkyEnvironmentMixin {
 
         @WrapOperation(method = "setupFog", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;setShaderFogEnd(F)V"))
         private static void maxy$fogEnd(float end, Operation<Void> original, @Local(argsOnly = true) Camera camera,
-                @Local(argsOnly = true, ordinal = 0) float farPlaneDistance) {
-            original.call(FogControl.controls(camera) ? FogControl.end(farPlaneDistance) : end);
+                @Local(argsOnly = true) FogRenderer.FogMode mode, @Local(argsOnly = true, ordinal = 0) float farPlaneDistance) {
+            original.call(FogControl.controls(camera) ? FogControl.end(mode, farPlaneDistance) : end);
         }
 
         @WrapOperation(method = "setupFog", at = @At(value = "INVOKE",

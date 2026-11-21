@@ -65,6 +65,12 @@ public final class MaxYCommands {
                                 .then(Commands.argument("radius", IntegerArgumentType.integer(1, 32))
                                         .then(Commands.argument("offsetChunks", IntegerArgumentType.integer())
                                                 .executes(MaxYCommands::generationBench))))
+                        .then(Commands.literal("sbench")
+                                .then(Commands.argument("mode", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                        .then(Commands.argument("n", IntegerArgumentType.integer(1, 8))
+                                                .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                                                .executes(MaxYCommands::sectionBench))))))
                         .then(Commands.literal("report").executes(context -> {
                             int dump = generationDump(context);
                             return generationTiming(context) + dump;
@@ -115,7 +121,29 @@ public final class MaxYCommands {
                                                     context.getSource().sendSuccess(() -> Component.literal(text), false);
                                                     return 1;
                                                 })))))
-                .then(Commands.literal("abyss").executes(MaxYCommands::abyss))
+                .then(Commands.literal("biomes")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(MaxYCommands::biomes)))))
+                .then(Commands.literal("light")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(MaxYCommands::light)))))
+                .then(Commands.literal("abyss").executes(MaxYCommands::abyss)
+                        .then(Commands.literal("info")
+                                .then(Commands.argument("x", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .executes(context -> {
+                                                    int x = IntegerArgumentType.getInteger(context, "x");
+                                                    int z = IntegerArgumentType.getInteger(context, "z");
+                                                    com.maxy.world.Abyss.Center center = com.maxy.world.Abyss.get().nearest(x, z);
+                                                    String text = "MaxY: nearest abyss center " + center.x() + ", " + center.z()
+                                                            + ", " + (int) Math.round(center.distance(x, z)) + " blocks from " + x + ", " + z;
+                                                    context.getSource().sendSuccess(() -> Component.literal(text), false);
+                                                    return 1;
+                                                })))))
                 .then(Commands.literal("column")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -125,6 +153,78 @@ public final class MaxYCommands {
                                                         .executes(context -> column(context,
                                                                 IntegerArgumentType.getInteger(context, "minY"),
                                                                 IntegerArgumentType.getInteger(context, "maxY")))))))));
+    }
+
+    /**
+     * Dev: the 64 quart biomes stored in the section holding (x, y, z) against what the biome source
+     * gives for them now; lists every quart that differs. The section is generated or loaded first.
+     */
+    private static int biomes(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(IntegerArgumentType.getInteger(context, "x"),
+                IntegerArgumentType.getInteger(context, "y"), IntegerArgumentType.getInteger(context, "z"));
+        SectionPos section = SectionPos.of(pos);
+        SectionRuntime.generatingReads(pos.getY(), pos.getY(), () -> level.getBlockState(pos));
+        net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunk(section.x(), section.z());
+        int index = chunk.getSectionIndexFromSectionY(section.y());
+        net.minecraft.world.level.chunk.LevelChunkSection stored =
+                ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()[index];
+        net.minecraft.world.level.levelgen.RandomState random = level.getChunkSource().randomState();
+        net.minecraft.world.level.biome.BiomeSource source = level.getChunkSource().getGenerator().getBiomeSource();
+        List<String> lines = new ArrayList<>();
+        int differing = 0;
+        for (int qy = 0; qy < 4; qy++) {
+            for (int qz = 0; qz < 4; qz++) {
+                for (int qx = 0; qx < 4; qx++) {
+                    int quartX = section.x() * 4 + qx;
+                    int quartY = section.y() * 4 + qy;
+                    int quartZ = section.z() * 4 + qz;
+                    String have = stored.getNoiseBiome(qx, qy, qz).unwrapKey().map(key -> key.location().getPath()).orElse("?");
+                    String want = source.getNoiseBiome(quartX, quartY, quartZ, random.sampler())
+                            .unwrapKey().map(key -> key.location().getPath()).orElse("?");
+                    if (!have.equals(want)) {
+                        differing++;
+                        int bx = net.minecraft.core.QuartPos.toBlock(quartX) + 2;
+                        int bz = net.minecraft.core.QuartPos.toBlock(quartZ) + 2;
+                        lines.add("  quart " + qx + "," + qy + "," + qz + " (block " + bx + "," + net.minecraft.core.QuartPos.toBlock(quartY)
+                                + "," + bz + ", r=" + (int) com.maxy.world.AbyssDensity.distance(bx, bz) + "): stored " + have + ", source " + want);
+                    }
+                }
+            }
+        }
+        String head = "Biomes of section " + section.x() + "," + section.y() + "," + section.z() + ": "
+                + differing + " of 64 quarts differ from the biome source"
+                + " (stored at quart 0,0,0: " + stored.getNoiseBiome(0, 0, 0).unwrapKey().map(key -> key.location().getPath()).orElse("?") + ")";
+        context.getSource().sendSuccess(() -> Component.literal(head), false);
+        for (String line : lines) {
+            context.getSource().sendSuccess(() -> Component.literal(line), false);
+        }
+        MaxYMod.LOGGER.info("{}\n{}", head, String.join("\n", lines));
+        return 1;
+    }
+
+    /** Dev: the server's sky light at a block and its column's MaxY sky sources. */
+    private static int light(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(IntegerArgumentType.getInteger(context, "x"),
+                IntegerArgumentType.getInteger(context, "y"), IntegerArgumentType.getInteger(context, "z"));
+        net.minecraft.world.level.chunk.DataLayer layer = level.getLightEngine().getLayerListener(net.minecraft.world.level.LightLayer.SKY)
+                .getDataLayerData(SectionPos.of(pos));
+        StringBuilder text = new StringBuilder("Light " + pos.toShortString() + ": nibble="
+                + (layer == null ? "none" : layer.get(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15))
+                + " brightness=" + level.getBrightness(net.minecraft.world.level.LightLayer.SKY, pos)
+                + " lightWork=" + level.getLightEngine().hasLightWork());
+        net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk != null && ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSkyLightSources()
+                instanceof com.maxy.section.SectionSkyLightSources sources) {
+            text.append(" source=").append(sources.getLowestSourceY(pos.getX(), pos.getZ()))
+                    .append(" raw=").append(sources.getRawLowestSourceY(pos.getX(), pos.getZ()))
+                    .append(" darkTop=").append(sources.getDarkTop())
+                    .append(" openSky=").append(sources.isOpenSky(pos.getX(), pos.getZ()));
+        }
+        String result = text.toString();
+        context.getSource().sendSuccess(() -> Component.literal(result), false);
+        return 1;
     }
 
     /**
@@ -425,12 +525,132 @@ public final class MaxYCommands {
         }
         double elapsedMs = (System.nanoTime() - start) / 1e6;
         List<String> lines = new ArrayList<>(com.maxy.section.generation.GenerationTimings.report(level.getSectionsCount()));
+        lines.addAll(com.maxy.section.generation.GenerationTimings.featureReport(level.registryAccess(), level.getSectionsCount(), 25));
         lines.add(String.format("MaxY gen bench done: %d chunks in %.1f ms (%.2f ms/chunk wall, p3=%s)",
                 chunks, elapsedMs, elapsedMs / chunks, com.maxy.Config.p3Enabled()));
         MaxYMod.LOGGER.info("MaxY gen bench:\n  {}", String.join("\n  ", lines));
         for (String line : lines) {
             source.sendSuccess(() -> Component.literal(line), false);
         }
+        return 1;
+    }
+
+    /**
+     * Same section count (n^3), three arrangements, all requested at once and timed to FEATURES
+     * ({@code full}: n x n whole columns instead, every section of the noise range):
+     * {@code column} n^3 sections stacked in one column, {@code cube} an n x n x n block,
+     * {@code scattered} one section per column, columns 8 chunks apart (no shared neighbours).
+     * Columns are loaded first (timed apart). Use a fresh area per run: generated sections are
+     * not requested again.
+     */
+    private static int sectionBench(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        ServerLevel level = source.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        String mode = com.mojang.brigadier.arguments.StringArgumentType.getString(context, "mode");
+        int n = IntegerArgumentType.getInteger(context, "n");
+        int baseX = IntegerArgumentType.getInteger(context, "chunkX");
+        int baseZ = IntegerArgumentType.getInteger(context, "chunkZ");
+        if (runtime == null) {
+            source.sendFailure(Component.literal("MaxY: no section runtime for this level."));
+            return 0;
+        }
+        int count = n * n * n;
+        int baseY = 2; // blocks 32..47: around the surface in most columns
+        List<Long> positions = new ArrayList<>();
+        switch (mode) {
+            case "column" -> {
+                for (int i = 0; i < count; i++) {
+                    positions.add(SectionPos.asLong(baseX, baseY - count / 2 + i, baseZ));
+                }
+            }
+            case "cube" -> {
+                for (int x = 0; x < n; x++) {
+                    for (int y = 0; y < n; y++) {
+                        for (int z = 0; z < n; z++) {
+                            positions.add(SectionPos.asLong(baseX + x, baseY - n / 2 + y, baseZ + z));
+                        }
+                    }
+                }
+            }
+            case "scattered" -> {
+                int side = (int) Math.ceil(Math.sqrt(count));
+                for (int i = 0; i < count; i++) {
+                    positions.add(SectionPos.asLong(baseX + (i % side) * 8, baseY, baseZ + (i / side) * 8));
+                }
+            }
+            case "full" -> {
+                // n x n whole columns: every section of the generator's noise range.
+                net.minecraft.world.level.levelgen.NoiseSettings noise = level.getChunkSource().getGenerator()
+                        instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator
+                        ? generator.generatorSettings().value().noiseSettings() : null;
+                int low = noise == null ? level.getMinSection() : SectionPos.blockToSectionCoord(noise.minY());
+                int high = noise == null ? level.getMaxSection() - 1 : SectionPos.blockToSectionCoord(noise.minY() + noise.height() - 1);
+                for (int x = 0; x < n; x++) {
+                    for (int z = 0; z < n; z++) {
+                        for (int y = low; y <= high; y++) {
+                            positions.add(SectionPos.asLong(baseX + x, y, baseZ + z));
+                        }
+                    }
+                }
+            }
+            default -> {
+                source.sendFailure(Component.literal("MaxY: mode is column, cube, scattered or full."));
+                return 0;
+            }
+        }
+        com.maxy.section.generation.GenerationTimings.reset();
+        long loadStart = System.nanoTime();
+        java.util.Set<Long> columns = new java.util.LinkedHashSet<>();
+        for (long pos : positions) {
+            columns.add(net.minecraft.world.level.ChunkPos.asLong(SectionPos.x(pos), SectionPos.z(pos)));
+        }
+        for (long column : columns) {
+            // Forced while the bench runs: an unticketed column unloads and cancels its requests.
+            level.setChunkForced(net.minecraft.world.level.ChunkPos.getX(column), net.minecraft.world.level.ChunkPos.getZ(column), true);
+            level.getChunk(net.minecraft.world.level.ChunkPos.getX(column), net.minecraft.world.level.ChunkPos.getZ(column));
+        }
+        double loadMs = (System.nanoTime() - loadStart) / 1e6;
+        long start = System.nanoTime();
+        List<java.util.concurrent.CompletableFuture<?>> futures = new ArrayList<>();
+        int skipped = 0;
+        for (long pos : positions) {
+            java.util.concurrent.CompletableFuture<?> future = runtime.benchGenerate(pos);
+            if (future == null) {
+                skipped++;
+            } else {
+                futures.add(future.handle((result, error) -> error));
+            }
+        }
+        double requestMs = (System.nanoTime() - start) / 1e6;
+        int requested = futures.size();
+        int skippedCount = skipped;
+        java.util.concurrent.CompletableFuture.allOf(futures.toArray(java.util.concurrent.CompletableFuture[]::new))
+                .whenComplete((ignored, unused) -> {
+                    double elapsedMs = (System.nanoTime() - start) / 1e6;
+                    long failed = futures.stream().filter(future -> future.join() != null).count();
+                    String error = failed == 0 ? null : failed + " failed, first: " + futures.stream()
+                            .map(java.util.concurrent.CompletableFuture::join).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                    level.getServer().execute(() -> {
+                        for (long column : columns) {
+                            level.setChunkForced(net.minecraft.world.level.ChunkPos.getX(column),
+                                    net.minecraft.world.level.ChunkPos.getZ(column), false);
+                        }
+                        List<String> lines = new ArrayList<>();
+                        lines.add(String.format("MaxY sbench %s n=%d: %d sections in %d columns, %d requested (%d skipped)%s",
+                                mode, n, positions.size(), columns.size(), requested, skippedCount, error == null ? "" : " FAILED: " + error));
+                        lines.add(String.format("  column load %.1f ms, request %.1f ms, to FEATURES %.1f ms wall = %.2f ms/section",
+                                loadMs, requestMs, elapsedMs, requested == 0 ? 0.0 : elapsedMs / requested));
+                        lines.addAll(com.maxy.section.generation.GenerationTimings.report(level.getSectionsCount()));
+                        lines.addAll(com.maxy.section.generation.GenerationTimings.featureReport(
+                                level.registryAccess(), level.getSectionsCount(), 25));
+                        MaxYMod.LOGGER.info("MaxY sbench: {}", String.join(" | ", lines));
+                        for (String line : lines) {
+                            source.sendSuccess(() -> Component.literal(line), false);
+                        }
+                    });
+                });
+        source.sendSuccess(() -> Component.literal("MaxY sbench " + mode + " started: " + requested + " sections."), false);
         return 1;
     }
 

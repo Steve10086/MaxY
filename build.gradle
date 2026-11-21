@@ -102,6 +102,10 @@ neoForge {
                 systemProperty 'maxy.autotest.lightOnly', project.property('maxyAutotestLightOnly').toString()
             }
 
+            if (project.hasProperty('maxyAutotestLightMinTicks')) {
+                systemProperty 'maxy.autotest.lightMinTicks', project.property('maxyAutotestLightMinTicks').toString()
+            }
+
             if (project.hasProperty('maxyMovementBenchmark')) {
                 systemProperty 'maxy.autotest.skip', 'true'
                 systemProperty 'maxy.autotest.movement', 'true'
@@ -125,6 +129,16 @@ neoForge {
             // Dev testing: a server in its own directory (own server.properties and world).
             if (project.hasProperty('maxyServerDir')) {
                 gameDirectory = file(project.property('maxyServerDir').toString())
+            }
+            if (project.hasProperty('maxyForceVanilla')) {
+                systemProperty 'maxy.forceVanilla', 'true'
+            }
+            // Vanilla's background (worldgen) pool size: 1 for timings without contention.
+            if (project.hasProperty('maxyBgThreads')) {
+                systemProperty 'max.bg.threads', project.property('maxyBgThreads').toString()
+            }
+            if (project.hasProperty('maxyJfr')) {
+                jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
             }
         }
 

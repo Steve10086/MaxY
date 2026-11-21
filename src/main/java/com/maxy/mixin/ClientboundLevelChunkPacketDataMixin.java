@@ -106,6 +106,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
         this.heightmaps.putIntArray(SectionNetwork.SECTION_INDICES_KEY, indices.toIntArray());
         this.heightmaps.putByteArray(SectionNetwork.SECTION_FLAGS_KEY, flags.toByteArray());
         this.heightmaps.putIntArray(SectionNetwork.SECTION_LENGTHS_KEY, lengths.toIntArray());
+        this.heightmaps.putBoolean(SectionNetwork.FULL_SNAPSHOT_KEY, fullSnapshot);
     }
 
     @Redirect(

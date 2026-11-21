@@ -50,6 +50,8 @@ public abstract class LevelChunkMixin {
             Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> outputTagConsumer,
             CallbackInfo callbackInfo) {
         if (!SectionNetwork.hasSectionEntries(tag)) {
+            // A vanilla chunk packet: every section of the column (client fog gaps, ReceivedSections).
+            com.maxy.network.ReceivedSections.wholeColumn(((LevelChunk) (Object) this).getPos());
             return;
         }
 
@@ -60,6 +62,9 @@ public abstract class LevelChunkMixin {
 
         chunk.clearAllBlockEntities();
         this.maxy$readSparseSections(chunk, buffer, tag, sections, biomes);
+        com.maxy.network.ReceivedSections.chunkPacket(chunk.getPos(), tag.getBoolean(SectionNetwork.FULL_SNAPSHOT_KEY),
+                tag.getIntArray(SectionNetwork.SECTION_INDICES_KEY), tag.getByteArray(SectionNetwork.SECTION_FLAGS_KEY),
+                SectionNetwork.SECTION_MASK_LOADED);
 
         for (Heightmap.Types type : Heightmap.Types.values()) {
             String key = type.getSerializationKey();

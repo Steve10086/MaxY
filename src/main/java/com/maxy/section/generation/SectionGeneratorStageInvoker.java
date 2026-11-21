@@ -67,7 +67,9 @@ public final class SectionGeneratorStageInvoker {
                 && this.generator instanceof NoiseBasedChunkGenerator noiseGenerator
                 && this.beginSurfacePass(target, profile, noiseGenerator.generatorSettings().value());
         try {
-            this.generator.buildSurface(region, this.structureManager, this.randomState, target);
+            SurfaceColumnCache.within(
+                    SurfaceColumnCache.of(target.columnContext(), target.getPos().x, target.getPos().z),
+                    () -> this.generator.buildSurface(region, this.structureManager, this.randomState, target));
         } finally {
             if (profiled) {
                 target.endSurfacePass();

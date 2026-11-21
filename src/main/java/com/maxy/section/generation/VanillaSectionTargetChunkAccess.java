@@ -183,12 +183,63 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
         return this.reader.levelHeight();
     }
 
+    public int targetSectionY() {
+        return SectionPos.blockToSectionCoord(this.reader.targetMinY());
+    }
+
+    /** The column's generation context (shared per-column caches). */
+    public ColumnGenerationContext columnContext() {
+        return this.reader.column();
+    }
+
+    @javax.annotation.Nullable
+    private java.util.function.BooleanSupplier biomesFilled;
+
+    public void setBiomesFilled(java.util.function.BooleanSupplier filled) {
+        this.biomesFilled = filled;
+    }
+
+    /** The target section's own biome at a quart inside it once filled from the source, else null. */
+    @javax.annotation.Nullable
+    public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> targetBiome(int quartX, int quartY, int quartZ) {
+        if (this.biomesFilled == null || !this.biomesFilled.getAsBoolean()
+                || (quartX >> 2) != this.getPos().x || (quartZ >> 2) != this.getPos().z
+                || (quartY >> 2) != SectionPos.blockToSectionCoord(this.reader.targetMinY())) {
+            return null;
+        }
+        return this.reader.targetSection().getNoiseBiome(quartX & 3, quartY & 3, quartZ & 3);
+    }
+
     public void setPreparedNoiseChunk(NoiseChunk noiseChunk) {
         this.preparedNoiseChunk = Objects.requireNonNull(noiseChunk, "noiseChunk");
     }
 
+    // Built on first use: FEATURES sessions build this facade but never read the noise chunk,
+    // and wrapping the density functions was a sixth of a section's FEATURES time.
+    @javax.annotation.Nullable
+    private java.util.function.Supplier<NoiseChunk> noiseChunkSupplier;
+
+    public void setNoiseChunkSupplier(java.util.function.Supplier<NoiseChunk> supplier) {
+        this.noiseChunkSupplier = supplier;
+    }
+
+    // SURFACE reads only the preliminary surface from its noise chunk: one per column serves every
+    // section's pass (building it per section, with its eager flat caches, was a fifth of SURFACE).
+    @javax.annotation.Nullable
+    private java.util.function.Supplier<NoiseChunk> surfaceNoiseChunkSupplier;
+
+    public void setSurfaceNoiseChunkSupplier(java.util.function.Supplier<NoiseChunk> supplier) {
+        this.surfaceNoiseChunkSupplier = supplier;
+    }
+
     @Override
     public NoiseChunk getOrCreateNoiseChunk(Function<ChunkAccess, NoiseChunk> noiseChunkCreator) {
+        if (this.surfacePass && this.surfaceNoiseChunkSupplier != null) {
+            return this.surfaceNoiseChunkSupplier.get();
+        }
+        if (this.preparedNoiseChunk == null && this.noiseChunkSupplier != null) {
+            this.preparedNoiseChunk = this.noiseChunkSupplier.get();
+        }
         if (this.preparedNoiseChunk == null) {
             throw new IllegalStateException(
                     "Noise chunk must be prepared on the server thread before stage execution");
@@ -239,11 +290,13 @@ public class VanillaSectionTargetChunkAccess extends ProtoChunk {
         }
 
         this.targetWrites++;
+        // Unlocked: the target section belongs to this generation task alone.
         return this.reader.targetSection().setBlockState(
                 SectionPos.sectionRelative(pos.getX()),
                 SectionPos.sectionRelative(y),
                 SectionPos.sectionRelative(pos.getZ()),
-                state);
+                state,
+                false);
     }
 
     @Override

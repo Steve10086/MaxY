@@ -36,6 +36,10 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.NOISE);
+        if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE) {
+            // Start the column's feature plan now: it is ready when the column's sections decorate.
+            VanillaSectionFeatureDecoration.requestPlan(session);
+        }
         session.fillTargetSectionBiomes();
         switch (session.generatorKind()) {
             case NOISE -> {
@@ -98,9 +102,9 @@ public final class VanillaSectionGenerationTasks {
                 && !session.hasNoiseCoverage()) {
             return CompletableFuture.completedFuture(session.access());
         }
-        // Every section decorates itself: the column's features are evaluated and only the
-        // positions inside this section are placed (SectionDecorationContext). There is no column
-        // feature plan and no section ever places another section's features.
+        // Every section decorates itself from the column's feature plan (ColumnFeaturePlan), placing
+        // the candidates it owns; no section places another section's candidates.
+        long taskStart = GenerationTimings.start();
         VanillaSectionFeatureRegion region = session.featureRegion();
         try {
             region.beginPlacement();
@@ -132,6 +136,7 @@ public final class VanillaSectionGenerationTasks {
         } else {
             region.applyRoutedWrites();
         }
+        GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.FEATURE_TASK, taskStart);
         return CompletableFuture.completedFuture(session.access());
     }
 

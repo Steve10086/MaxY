@@ -66,6 +66,7 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     /** First Y at which the slide makes every block air or fluid. */
     private final int airFrom;
     private final Map<RandomState, Map<Long, Range>> cache = Collections.synchronizedMap(new WeakHashMap<>());
+    private volatile Map.Entry<RandomState, Map<Long, Range>> lastWindows;
 
     private VanillaColumnWindows(NoiseGeneratorSettings settings, boolean amplified) {
         this.noise = settings.noiseSettings();
@@ -97,7 +98,15 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
 
     @Override
     public Range range(ChunkPos column, RandomState randomState) {
-        Map<Long, Range> windows = this.cache.computeIfAbsent(randomState, state -> new ConcurrentHashMap<>());
+        // The synchronized map only when the random state changes (a lock per lookup otherwise).
+        Map.Entry<RandomState, Map<Long, Range>> last = this.lastWindows;
+        Map<Long, Range> windows;
+        if (last != null && last.getKey() == randomState) {
+            windows = last.getValue();
+        } else {
+            windows = this.cache.computeIfAbsent(randomState, state -> new ConcurrentHashMap<>());
+            this.lastWindows = Map.entry(randomState, windows);
+        }
         Range cached = windows.get(column.toLong());
         if (cached != null) {
             return cached;
