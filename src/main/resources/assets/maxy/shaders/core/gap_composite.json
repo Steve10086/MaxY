@@ -1,0 +1,10 @@
+{
+  "vertex": "maxy:gap_screen",
+  "fragment": "maxy:gap_composite",
+  "samplers": [
+    { "name": "Sampler0" }
+  ],
+  "uniforms": [
+    { "name": "FogColor", "type": "float", "count": 4, "values": [ 0.0, 0.0, 0.0, 0.0 ] }
+  ]
+}

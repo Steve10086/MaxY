@@ -20,21 +20,27 @@ import net.minecraft.util.Mth;
  * <p>The box grows from the camera's section one layer of sections at a time on each side while a
  * layer is at most {@link #MISSING_THRESHOLD} missing; single missing sections inside it are the
  * volume fog's (GapFog). A side reaching the view distance, the world's edge, or one layer past the
- * vertical view is open (no face). Faces move toward their targets: in fast, out slowly.
+ * vertical view is open (no face). Faces reach each new box in a fixed time (ANIMATION_NANOS).
  */
 public final class FrontierFog {
     private static final double MISSING_THRESHOLD = 0.1;
     /** Blocks inside a face over which the fog thickens to full. */
     public static final float TRANSITION = 32.0F;
     private static final int UPDATE_TICKS = 4;
-    private static final float SHRINK_PER_SECOND = 160.0F;
-    private static final float GROW_PER_SECOND = 32.0F;
+    /**
+     * Each new box is reached in exactly this time, however far its faces moved (a teleport, a
+     * fast flight): the measurement interval, so a face is in place when the next box arrives.
+     */
+    private static final long ANIMATION_NANOS = UPDATE_TICKS * 50_000_000L;
     /** An open side's face: far outside any view. */
     private static final double OPEN = 1.0e7;
 
     /** Target and shown faces in block coordinates: min x, max x, min y, max y, min z, max z. */
     private static final double[] target = open();
     private static final double[] faces = open();
+    /** The shown faces when the current target arrived: the animation runs from them. */
+    private static final double[] from = open();
+    private static long animationStart;
     /** The box in sections (inclusive), for the volume fog's scan; null before the first measure. */
     private static int[] sectionBox;
     private static boolean active;
@@ -79,12 +85,13 @@ public final class FrontierFog {
     }
 
     /** Once per frame (render thread). */
-    static void frame(ClientLevel level, Camera camera, float seconds, boolean levelChanged) {
+    static void frame(ClientLevel level, Camera camera, boolean levelChanged) {
         active = VerticalViewPayload.clientSections >= 0 && !FogControl.shaderPackInUse();
         long tick = level.getGameTime();
         if (levelChanged || !active) {
             System.arraycopy(open(), 0, target, 0, 6);
             System.arraycopy(open(), 0, faces, 0, 6);
+            System.arraycopy(open(), 0, from, 0, 6);
             sectionBox = null;
             if (!active) {
                 return;
@@ -95,18 +102,17 @@ public final class FrontierFog {
             measure(level, camera);
         }
         double[] origin = {camera.getPosition().x, camera.getPosition().y, camera.getPosition().z};
-        // Open faces are held just outside the view, so a side closing again needs no long trip in.
+        // An open side is drawn just outside the view, so it animates like any face and opens at the end.
         double horizontalLimit = Minecraft.getInstance().options.getEffectiveRenderDistance() * 16.0 + 2 * TRANSITION;
         double verticalLimit = (VerticalViewPayload.clientSections + 2) * 16.0 + 2 * TRANSITION;
+        double progress = Mth.clamp((double) (System.nanoTime() - animationStart) / ANIMATION_NANOS, 0.0, 1.0);
+        double eased = progress * progress * (3.0 - 2.0 * progress);
         for (int i = 0; i < 6; i++) {
             double limit = i / 2 == 1 ? verticalLimit : horizontalLimit;
             double sign = i % 2 == 0 ? -1.0 : 1.0;
-            // Distances outward from the camera: shrinking is the face coming in.
-            double want = Math.min(sign * (target[i] - origin[i / 2]), limit);
-            double have = Math.min(sign * (faces[i] - origin[i / 2]), limit);
-            double next = have > want ? Math.max(want, have - SHRINK_PER_SECOND * seconds)
-                    : Math.min(want, have + GROW_PER_SECOND * seconds);
-            faces[i] = Math.abs(target[i]) >= OPEN && next >= limit ? target[i] : origin[i / 2] + sign * next;
+            double end = Math.abs(target[i]) >= OPEN ? origin[i / 2] + sign * limit : target[i];
+            double start = Math.abs(from[i]) >= OPEN ? origin[i / 2] + sign * limit : from[i];
+            faces[i] = progress >= 1.0 && Math.abs(target[i]) >= OPEN ? target[i] : start + (end - start) * eased;
         }
     }
 
@@ -194,9 +200,16 @@ public final class FrontierFog {
             }
         }
         sectionBox = box.clone();
+        boolean changed = false;
         for (int side = 0; side < 6; side++) {
-            target[side] = opened[side] ? (side % 2 == 0 ? -OPEN : OPEN)
+            double next = opened[side] ? (side % 2 == 0 ? -OPEN : OPEN)
                     : SectionPos.sectionToBlockCoord(box[side] + (side % 2 == 0 ? 0 : 1));
+            changed |= next != target[side];
+            target[side] = next;
+        }
+        if (changed) {
+            System.arraycopy(faces, 0, from, 0, 6);
+            animationStart = System.nanoTime();
         }
     }
 

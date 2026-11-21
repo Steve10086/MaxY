@@ -79,7 +79,7 @@ public final class SkyEnvironment {
         DimensionType type = TierRules.at(level, y);
         Shown current = shown;
         FogControl.frame(level, camera, seconds, current == null || current.level() != level);
-        FrontierFog.frame(level, camera, seconds, current == null || current.level() != level);
+        FrontierFog.frame(level, camera, current == null || current.level() != level);
         // The camera's biome, only from a section that has arrived: a section still on its way is
         // an empty placeholder (plains), which would flip the abyss's look back and forth in flight.
         net.minecraft.core.BlockPos cameraPos = net.minecraft.core.BlockPos.containing(camera.getPosition());

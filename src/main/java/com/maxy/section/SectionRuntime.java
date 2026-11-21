@@ -4540,6 +4540,32 @@ public final class SectionRuntime {
         }
     }
 
+    // ponytail: sync metadata on the server thread, capped per tick; an async path would need a
+    // vanilla NOISE ticket for the column (its step prepares metadata off-thread).
+    private static final int FRESH_METADATA_PER_TICK = 2;
+    private long freshMetadataTick = Long.MIN_VALUE;
+    private int freshMetadataThisTick;
+
+    /** Whether the unloaded column {@code chunkKey} has metadata, creating it within the per-tick cap. */
+    private boolean ensureFreshColumnMetadata(long chunkKey) {
+        if (this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer
+                || !SectionWorldgenEntry.isManaged(this.level)
+                || this.getGenerationColumn(chunkKey) != null) {
+            return true;
+        }
+        long tick = this.level.getGameTime();
+        if (tick != this.freshMetadataTick) {
+            this.freshMetadataTick = tick;
+            this.freshMetadataThisTick = 0;
+        }
+        if (this.freshMetadataThisTick >= FRESH_METADATA_PER_TICK) {
+            return false;
+        }
+        this.freshMetadataThisTick++;
+        this.initializeColumnMetadata(chunkKey);
+        return true;
+    }
+
     private CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> executeScheduledGenerationStage(
             SectionGenerationRun run,
             @Nullable NoiseBasedChunkGenerator generator,
@@ -4579,6 +4605,16 @@ public final class SectionRuntime {
                         run,
                         run.fromStatus(),
                         "column is not loaded for section " + formatPos(sectionPos),
+                        1));
+            }
+            // An unloaded neighbour column vanilla has not taken to its NOISE step has no metadata
+            // yet; without it the session's column context is empty and SURFACE failed on it.
+            // Create it here, as a request does for its own column, a few per tick.
+            if (!this.ensureFreshColumnMetadata(SectionPosKey.chunkKey(sectionPos))) {
+                return CompletableFuture.completedFuture(deferredScheduledGeneration(
+                        run,
+                        run.fromStatus(),
+                        "column metadata is not ready for section " + formatPos(sectionPos),
                         1));
             }
             session = VanillaSectionGenerationSession.createFresh(

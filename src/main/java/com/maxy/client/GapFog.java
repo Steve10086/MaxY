@@ -6,6 +6,9 @@ import java.util.List;
 
 import com.maxy.MaxYMod;
 import com.maxy.network.VerticalViewPayload;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.BufferUploader;
@@ -28,31 +31,46 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
+
 /**
- * The inner fog: a volume of fog over each gap inside the clear view, a section of the view that
- * has not arrived (ReceivedSections) while the sections around it have (the outer fog, FrontierFog,
- * covers the generation front itself). Gaps missing for {@link #DELAY_MS} fade in over
- * {@link #FADE_MS}; runs of gaps along X merge into one box, widened by {@link #MARGIN} blocks over
- * the arrived neighbours, where the density fades out (no hard box edge). Gaps the heightmap
- * shows to be air above the terrain are left out (FrontierFog.KnownAir). Each box is drawn with shader {@code maxy:gap_fog}: the
- * fog colour with the opacity of the view ray's path through the box. Not under shader packs.
+ * The inner fog: fog over each gap inside the clear view, a section of the view that has not
+ * arrived (ReceivedSections) while the sections around it have (the outer fog, FrontierFog, covers
+ * the generation front itself). Gaps missing for {@link #DELAY_MS} fade in over {@link #FADE_MS};
+ * runs of gaps along X merge into one box. Gaps the heightmap shows to be air above the terrain
+ * are left out (FrontierFog.KnownAir). Not under shader packs.
+ *
+ * <p>Drawn in screen space, so any set of boxes becomes one smooth shape: the boxes' projection
+ * is drawn into a low-resolution mask ({@link #MASK_WIDTH} pixels wide; shader {@code maxy:gap_mask},
+ * each pixel the opacity of its view ray's path through a box, cut at the scene depth), the mask
+ * is blurred ({@code maxy:gap_blur}, a separable Gaussian, {@link #BLUR_ROUNDS} rounds) and laid
+ * over the scene in the fog colour, upsampled bilinearly ({@code maxy:gap_composite}).</p>
  */
 @EventBusSubscriber(modid = MaxYMod.MODID, value = Dist.CLIENT)
 public final class GapFog {
     private static final long DELAY_MS = 150L;
     private static final long FADE_MS = 300L;
-    private static final float MARGIN = 8.0F;
-    /** Blocks over which the density fades out toward a box's faces (the margin: gaps stay dense). */
-    private static final float SOFT = MARGIN;
+    /** Blocks the boxes reach over the arrived neighbours: the blur spreads the fog further. */
+    private static final float MARGIN = 2.0F;
     /** Opacity per block of path: a section-wide crossing is about 95% fog. */
     private static final float DENSITY = 0.2F;
     private static final int MAX_BOXES = 512;
     private static final int UPDATE_TICKS = 4;
+    private static final int MASK_WIDTH = 256;
+    /** Mask pixels between blur taps (9 taps); larger spreads the fog further from the gaps. */
+    private static final float BLUR_STEP = 1.5F;
+    private static final int BLUR_ROUNDS = 2;
 
     private record Box(int minX, int maxX, int y, int z, float fade) {
     }
 
-    private static ShaderInstance shader;
+    private static ShaderInstance maskShader;
+    private static ShaderInstance blurShader;
+    private static ShaderInstance compositeShader;
+    private static TextureTarget mask;
+    private static TextureTarget scratch;
     private static List<Box> boxes = List.of();
     private static Long2LongOpenHashMap missingSince = new Long2LongOpenHashMap();
     private static long lastUpdate = Long.MIN_VALUE / 2;
@@ -73,8 +91,14 @@ public final class GapFog {
     @SubscribeEvent
     public static void onRegisterShaders(RegisterShadersEvent event) throws IOException {
         event.registerShader(new ShaderInstance(event.getResourceProvider(),
-                ResourceLocation.fromNamespaceAndPath(MaxYMod.MODID, "gap_fog"), DefaultVertexFormat.POSITION),
-                loaded -> shader = loaded);
+                ResourceLocation.fromNamespaceAndPath(MaxYMod.MODID, "gap_mask"), DefaultVertexFormat.POSITION),
+                loaded -> maskShader = loaded);
+        event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                ResourceLocation.fromNamespaceAndPath(MaxYMod.MODID, "gap_blur"), DefaultVertexFormat.POSITION),
+                loaded -> blurShader = loaded);
+        event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                ResourceLocation.fromNamespaceAndPath(MaxYMod.MODID, "gap_composite"), DefaultVertexFormat.POSITION),
+                loaded -> compositeShader = loaded);
     }
 
     /** After particles: the camera-rotated model-view is set, positions are camera-relative. */
@@ -82,8 +106,8 @@ public final class GapFog {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
         Camera camera = event.getCamera();
-        if (shader == null || level == null || camera == null || FogControl.shaderPackInUse()
-                || VerticalViewPayload.clientSections < 0) {
+        if (maskShader == null || blurShader == null || compositeShader == null || level == null || camera == null
+                || FogControl.shaderPackInUse() || VerticalViewPayload.clientSections < 0) {
             return;
         }
         long tick = level.getGameTime();
@@ -95,13 +119,36 @@ public final class GapFog {
             return;
         }
 
-        Vec3 cameraPos = camera.getPosition();
-        RenderSystem.setShader(() -> shader);
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.enableDepthTest();
+        RenderTarget main = minecraft.getMainRenderTarget();
+        int width = MASK_WIDTH;
+        int height = Math.max(1, Math.round((float) MASK_WIDTH * main.height / Math.max(1, main.width)));
+        if (mask == null) {
+            mask = new TextureTarget(width, height, false, Minecraft.ON_OSX);
+            scratch = new TextureTarget(width, height, false, Minecraft.ON_OSX);
+            mask.setFilterMode(GL11.GL_LINEAR);
+            scratch.setFilterMode(GL11.GL_LINEAR);
+        } else if (mask.width != width || mask.height != height) {
+            mask.resize(width, height, Minecraft.ON_OSX);
+            scratch.resize(width, height, Minecraft.ON_OSX);
+        }
+
+        RenderSystem.disableDepthTest();
         RenderSystem.depthMask(false);
         RenderSystem.disableCull();
+
+        // 1. The boxes' opacity into the mask, combined by max.
+        mask.setClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+        mask.clear(Minecraft.ON_OSX);
+        mask.bindWrite(true);
+        RenderSystem.setShader(() -> maskShader);
+        RenderSystem.setShaderTexture(0, main.getDepthTextureId());
+        maskShader.safeGetUniform("InvProjMat").set(new Matrix4f(RenderSystem.getProjectionMatrix()).invert());
+        maskShader.safeGetUniform("OutSize").set((float) width, (float) height);
+        maskShader.safeGetUniform("Density").set(DENSITY);
+        RenderSystem.enableBlend();
+        RenderSystem.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+        RenderSystem.blendEquation(GL14.GL_MAX);
+        Vec3 cameraPos = camera.getPosition();
         for (Box box : boxes) {
             float x0 = (float) (SectionPos.sectionToBlockCoord(box.minX()) - MARGIN - cameraPos.x);
             float x1 = (float) (SectionPos.sectionToBlockCoord(box.maxX() + 1) + MARGIN - cameraPos.x);
@@ -109,18 +156,53 @@ public final class GapFog {
             float y1 = (float) (SectionPos.sectionToBlockCoord(box.y() + 1) + MARGIN - cameraPos.y);
             float z0 = (float) (SectionPos.sectionToBlockCoord(box.z()) - MARGIN - cameraPos.z);
             float z1 = (float) (SectionPos.sectionToBlockCoord(box.z() + 1) + MARGIN - cameraPos.z);
-            shader.safeGetUniform("BoxMin").set(x0, y0, z0);
-            shader.safeGetUniform("BoxMax").set(x1, y1, z1);
-            shader.safeGetUniform("Density").set(DENSITY);
-            shader.safeGetUniform("Fade").set(box.fade());
-            shader.safeGetUniform("Soft").set(SOFT);
+            maskShader.safeGetUniform("BoxMin").set(x0, y0, z0);
+            maskShader.safeGetUniform("BoxMax").set(x1, y1, z1);
+            maskShader.safeGetUniform("Fade").set(box.fade());
             BufferBuilder buffer = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION);
             cube(buffer, x0, y0, z0, x1, y1, z1);
             BufferUploader.drawWithShader(buffer.buildOrThrow());
         }
+        RenderSystem.blendEquation(GL14.GL_FUNC_ADD);
+        RenderSystem.disableBlend();
+
+        // 2. Blur: horizontal into scratch, vertical back into the mask.
+        RenderSystem.setShader(() -> blurShader);
+        for (int round = 0; round < BLUR_ROUNDS; round++) {
+            blurPass(mask, scratch, BLUR_STEP / width, 0.0F);
+            blurPass(scratch, mask, 0.0F, BLUR_STEP / height);
+        }
+
+        // 3. Over the scene in the fog colour.
+        main.bindWrite(true);
+        RenderSystem.setShader(() -> compositeShader);
+        RenderSystem.setShaderTexture(0, mask.getColorTextureId());
+        float[] fogColor = RenderSystem.getShaderFogColor();
+        compositeShader.safeGetUniform("FogColor").set(fogColor[0], fogColor[1], fogColor[2], 1.0F);
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        screenQuad();
+        RenderSystem.disableBlend();
+
         RenderSystem.enableCull();
         RenderSystem.depthMask(true);
-        RenderSystem.disableBlend();
+        RenderSystem.enableDepthTest();
+    }
+
+    private static void blurPass(TextureTarget from, TextureTarget to, float stepX, float stepY) {
+        to.bindWrite(true);
+        RenderSystem.setShaderTexture(0, from.getColorTextureId());
+        blurShader.safeGetUniform("Direction").set(stepX, stepY);
+        screenQuad();
+    }
+
+    private static void screenQuad() {
+        BufferBuilder buffer = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION);
+        buffer.addVertex(-1.0F, -1.0F, 0.0F);
+        buffer.addVertex(1.0F, -1.0F, 0.0F);
+        buffer.addVertex(1.0F, 1.0F, 0.0F);
+        buffer.addVertex(-1.0F, 1.0F, 0.0F);
+        BufferUploader.drawWithShader(buffer.buildOrThrow());
     }
 
     private static void cube(BufferBuilder buffer, float x0, float y0, float z0, float x1, float y1, float z1) {

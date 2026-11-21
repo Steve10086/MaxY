@@ -1,6 +1,6 @@
 #version 150
 
-// MaxY gap fog (com.maxy.client.GapFog): box vertices relative to the camera.
+// MaxY gap fog mask (com.maxy.client.GapFog): box vertices relative to the camera.
 in vec3 Position;
 
 uniform mat4 ModelViewMat;

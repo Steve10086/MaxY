@@ -67,8 +67,12 @@ public final class ReceivedSections {
         return COLUMNS.containsKey(ChunkPos.asLong(chunkX, chunkZ));
     }
 
-    /** Whether section {@code sectionIndex} of the column has arrived. */
+    /** Whether section {@code sectionIndex} of the column has arrived (never for an index below the level). */
     public static boolean received(int chunkX, int chunkZ, int sectionIndex) {
+        if (sectionIndex < 0) {
+            // The camera can be below the level (falling into the void, a teleport's first frames).
+            return false;
+        }
         BitSet column = COLUMNS.get(ChunkPos.asLong(chunkX, chunkZ));
         return column != null && (column == ALL || column.get(sectionIndex));
     }
