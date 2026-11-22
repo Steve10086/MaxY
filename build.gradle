@@ -147,6 +147,10 @@ neoForge {
             if (project.hasProperty('maxyForceVanilla')) {
                 systemProperty 'maxy.forceVanilla', 'true'
             }
+            // A/B runs of CARVERS persistence (-PmaxyCarverPersistence=false: regenerate instead of restore).
+            if (project.hasProperty('maxyCarverPersistence')) {
+                systemProperty 'maxy.carverPersistence', project.property('maxyCarverPersistence').toString()
+            }
             // Vanilla's background (worldgen) pool size: 1 for timings without contention.
             if (project.hasProperty('maxyBgThreads')) {
                 systemProperty 'max.bg.threads', project.property('maxyBgThreads').toString()

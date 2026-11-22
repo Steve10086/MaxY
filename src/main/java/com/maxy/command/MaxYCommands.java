@@ -97,6 +97,15 @@ public final class MaxYCommands {
                                 .executes(MaxYCommands::loadtestWithCount)))
                 .then(Commands.literal("benchmark").executes(MaxYCommands::benchmark))
                 .then(Commands.literal("save").executes(MaxYCommands::save))
+                .then(Commands.literal("carvertest")
+                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                        .then(Commands.argument("sectionY", IntegerArgumentType.integer())
+                                                .executes(context -> com.maxy.selftest.MaxYCarverTest.start(
+                                                        context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "chunkX"),
+                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                        IntegerArgumentType.getInteger(context, "sectionY")))))))
                 .then(Commands.literal("persisttest")
                         .executes(MaxYCommands::persistUsage)
                         .then(Commands.literal("setup").executes(MaxYCommands::persistSetup))

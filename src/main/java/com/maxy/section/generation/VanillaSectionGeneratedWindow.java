@@ -257,6 +257,16 @@ public final class VanillaSectionGeneratedWindow {
         return entry == null ? null : carversOf(entry);
     }
 
+    /** Diagnostics: the entry's status, pin count and pending discard, or "absent". */
+    public synchronized String describe(SectionPos sectionPos) {
+        Entry entry = this.sections.get(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
+        if (entry == null) {
+            return "absent";
+        }
+        return "status=" + entry.status + " pins=" + entry.pins + " discardPending=" + entry.discardPending
+                + " carvers=" + (entry.carvers != null);
+    }
+
     /**
      * Every CARVERS snapshot the window holds for a column, by section Y: what a column unload
      * persists so a reload need not regenerate NOISE..CARVERS. Sections without one are absent.

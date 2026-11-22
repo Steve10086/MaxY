@@ -98,6 +98,7 @@ public class MaxYMod {
         // Do not add this line if there are no @SubscribeEvent-annotated functions in this class, like onServerStarting() below.
         NeoForge.EVENT_BUS.register(this);
         NeoForge.EVENT_BUS.addListener(MaxYSelfTest::onServerTick);
+        NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYCarverTest::onServerTick);
         NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPre);
         NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPost);
 

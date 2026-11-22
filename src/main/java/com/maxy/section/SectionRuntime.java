@@ -271,7 +271,9 @@ public final class SectionRuntime {
         this.distanceManager = new SectionDistanceManager(this.sectionMap);
         this.store = new SectionStore(createStorage(level));
         this.columnMetadata = new ColumnMetadataStore(createColumnMetadataStorage(level));
-        this.carverSnapshots = this.store.getStorage() == null ? null : createCarverSnapshotStorage(level);
+        this.carverSnapshots = this.store.getStorage() == null || !carverPersistenceEnabled()
+                ? null
+                : createCarverSnapshotStorage(level);
         this.views = new HashMap<>();
         this.simulationViews = new HashMap<>();
         this.blockSimulationViews = new HashMap<>();
@@ -3303,6 +3305,25 @@ public final class SectionRuntime {
         }
         this.generatedSectionLifecycle.discardColumn(chunkKey);
         this.discardGeneratedFeatureSections(chunk);
+    }
+
+    /**
+     * Dev switch for A/B comparisons ({@code -Dmaxy.carverPersistence=false}): without it, unloaded
+     * columns regenerate their CARVERS snapshots instead of restoring them.
+     */
+    private static boolean carverPersistenceEnabled() {
+        return Boolean.parseBoolean(System.getProperty("maxy.carverPersistence", "true"));
+    }
+
+    public boolean carverSnapshotsPersisted() {
+        return this.carverSnapshots != null;
+    }
+
+    /** Waits until queued CARVERS records are on disk (a reload then reads the file, not memory). */
+    public void flushCarverSnapshots() {
+        if (this.carverSnapshots != null) {
+            this.carverSnapshots.flush();
+        }
     }
 
     /**
