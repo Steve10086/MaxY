@@ -14,6 +14,12 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
  * <p>Pure logic with no Minecraft dependency: the runtime supplies each column's surface range.</p>
  */
 public final class FarRingSections {
+    /**
+     * A far holder stays while the player is at most this many chunks past the far ring: moving back
+     * and forth at the edge then keeps the same holders instead of unloading and reloading them.
+     */
+    public static final int HYSTERESIS = 1;
+
     private FarRingSections() {
     }
 
@@ -27,21 +33,28 @@ public final class FarRingSections {
     public record Result(LongOpenHashSet positions, int pendingColumns) {
     }
 
+    /** Without any holders already held: the far ring as it is now. */
+    public static Result compute(long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface) {
+        return compute(center, rings, minSection, maxSection, surface, null);
+    }
+
     /**
      * @param center the player's section position (packed {@link SectionPosKey})
      * @param minSection the level's first section Y (inclusive)
      * @param maxSection the level's section Y bound (exclusive)
+     * @param previous the far holders already held (for the hysteresis), or null
      */
     public static Result compute(
-            long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface) {
+            long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface,
+            @Nullable LongOpenHashSet previous) {
         LongOpenHashSet positions = new LongOpenHashSet();
         int pending = 0;
         int centerX = SectionPosKey.x(center);
         int centerY = SectionPosKey.y(center);
         int centerZ = SectionPosKey.z(center);
-        int far = rings.far();
-        for (int dz = -far; dz <= far; dz++) {
-            for (int dx = -far; dx <= far; dx++) {
+        int reach = rings.far() + HYSTERESIS;
+        for (int dz = -reach; dz <= reach; dz++) {
+            for (int dx = -reach; dx <= reach; dx++) {
                 int columnX = centerX + dx;
                 int columnZ = centerZ + dz;
                 int[] range = surface.surfaceRange(columnX, columnZ);
@@ -52,10 +65,14 @@ public final class FarRingSections {
                 // A heightmap value is the first air block above the surface: the top block is value - 1.
                 int lowest = Math.max(minSection, Math.floorDiv(range[0] - 1, 16));
                 int highest = Math.min(maxSection - 1, Math.floorDiv(range[1] - 1, 16));
-                for (int y = Math.max(lowest, centerY - far); y <= Math.min(highest, centerY + far); y++) {
+                for (int y = Math.max(lowest, centerY - reach); y <= Math.min(highest, centerY + reach); y++) {
                     int distance = Math.max(Math.abs(dx), Math.max(Math.abs(y - centerY), Math.abs(dz)));
-                    if (rings.ringOf(distance) == ViewRings.Ring.FAR) {
-                        positions.add(SectionPosKey.asLong(columnX, y, columnZ));
+                    long pos = SectionPosKey.asLong(columnX, y, columnZ);
+                    boolean far = rings.ringOf(distance) == ViewRings.Ring.FAR;
+                    boolean held = previous != null && previous.contains(pos)
+                            && distance > rings.outer() && distance <= reach;
+                    if (far || held) {
+                        positions.add(pos);
                     }
                 }
             }

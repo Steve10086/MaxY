@@ -3,6 +3,8 @@ package com.maxy.section;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+
 import org.junit.jupiter.api.Test;
 
 class FarRingSectionsTest {
@@ -49,5 +51,27 @@ class FarRingSectionsTest {
 
         assertEquals(1, result.pendingColumns());
         assertTrue(!result.positions().contains(SectionPosKey.asLong(4, 0, 4)));
+    }
+
+    /** Hysteresis: a held far holder one chunk past the far ring stays; two chunks past it goes. */
+    @Test
+    void aHeldFarHolderSurvivesOneChunkPastTheFarRing() {
+        LongOpenHashSet held = new LongOpenHashSet();
+        held.add(SectionPosKey.asLong(5, 0, 0));
+        held.add(SectionPosKey.asLong(6, 0, 0));
+        held.add(SectionPosKey.asLong(3, 0, 0));
+        FarRingSections.Result result = FarRingSections.compute(
+                CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8}, held);
+
+        assertTrue(result.positions().contains(SectionPosKey.asLong(5, 0, 0)), "one chunk past the far ring is kept");
+        assertTrue(!result.positions().contains(SectionPosKey.asLong(6, 0, 0)), "two chunks past it is released");
+        assertTrue(!result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the outer ring is never a far holder");
+    }
+
+    @Test
+    void withoutHeldHoldersTheHysteresisAddsNothing() {
+        FarRingSections.Result result = FarRingSections.compute(CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8});
+
+        assertTrue(!result.positions().contains(SectionPosKey.asLong(5, 0, 0)));
     }
 }

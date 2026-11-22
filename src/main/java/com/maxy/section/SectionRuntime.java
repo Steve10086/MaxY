@@ -1780,14 +1780,13 @@ public final class SectionRuntime {
         int verticalRadius = verticalRadius(rings.inner(), this.level.getSectionsCount());
         this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
         // The view box is the inner ring. The outer ring holds the sections a player can see
-        // (refreshVisibility) and the far ring the sections its surface reaches (updateFarRing).
+        // (refreshVisibility) and the far ring the sections its surface reaches (refreshVisibility).
         this.updateView(
                 player.getUUID(),
                 centerSectionPos,
                 rings.inner(),
                 verticalRadius(rings.inner(), this.level.getSectionsCount()),
                 rings.simulation());
-        this.updateFarRing(player.getUUID(), centerSectionPos, rings);
         Integer sent = this.sentVerticalRadius.get(player.getUUID());
         // Recorded only once sent: before the client's channels are known nothing goes out.
         if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
@@ -1883,7 +1882,7 @@ public final class SectionRuntime {
         newView.difference(
                 oldView,
                 pos -> this.addPlayerView(pos, viewId),
-                pos -> this.removePlayerView(pos, viewId));
+                pos -> this.removeBoxHolder(pos, viewId));
         this.views.put(viewId, newView);
     }
 
@@ -1919,11 +1918,9 @@ public final class SectionRuntime {
             }
         }
         it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap expectedRefs = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-        for (Map.Entry<UUID, OuterRingState> entry : this.outerRingStates.entrySet()) {
-            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().positions(), expectedRefs);
-        }
-        for (Map.Entry<UUID, FarRingState> entry : this.farRingStates.entrySet()) {
-            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().positions(), expectedRefs);
+        for (Map.Entry<UUID, RingHoldings> entry : this.ringHoldings.entrySet()) {
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().outer(), expectedRefs);
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().far(), expectedRefs);
         }
         int refMismatches = 0;
         for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry ref : expectedRefs.long2IntEntrySet()) {
@@ -1946,12 +1943,13 @@ public final class SectionRuntime {
         if (view != null && view.contains(pos)) {
             return true;
         }
-        OuterRingState outer = this.outerRingStates.get(viewId);
-        if (outer != null && outer.positions().contains(pos)) {
-            return true;
-        }
-        FarRingState far = this.farRingStates.get(viewId);
-        return far != null && far.positions().contains(pos);
+        return this.ringClaims(viewId, pos);
+    }
+
+    /** Whether a ring holder (outer or far) of the view claims the position. */
+    private boolean ringClaims(UUID viewId, long pos) {
+        RingHoldings holdings = this.ringHoldings.get(viewId);
+        return holdings != null && (holdings.outer().contains(pos) || holdings.far().contains(pos));
     }
 
     /** Ring holders of a view that the position map does not record for it; also counts their columns. */
@@ -2007,9 +2005,8 @@ public final class SectionRuntime {
                 }
             }
         }
-        LongOpenHashSet outerPositions = this.outerRingStates.containsKey(viewId)
-                ? this.outerRingStates.get(viewId).positions()
-                : new LongOpenHashSet();
+        RingHoldings holdings = this.ringHoldings.get(viewId);
+        LongOpenHashSet outerPositions = holdings == null ? new LongOpenHashSet() : holdings.outer();
         int outerLoaded = 0;
         for (long pos : outerPositions) {
             if (this.isSectionLoaded(pos)) {
@@ -2022,58 +2019,16 @@ public final class SectionRuntime {
                 visibleOuter++;
             }
         }
-        FarRingState far = this.farRingStates.get(viewId);
-        int farHolders = far == null ? 0 : far.positions().size();
+        LongOpenHashSet farPositions = holdings == null ? new LongOpenHashSet() : holdings.far();
+        int farHolders = farPositions.size();
         int farLoaded = 0;
-        if (far != null) {
-            for (long pos : far.positions()) {
-                if (this.isSectionLoaded(pos)) {
-                    farLoaded++;
-                }
+        for (long pos : farPositions) {
+            if (this.isSectionLoaded(pos)) {
+                farLoaded++;
             }
         }
         return new ViewReport(innerTotal, innerLoaded, outerPositions.size(), outerLoaded, visibleOuter,
-                outerRingCells, farHolders, farLoaded, far == null ? 0 : far.pendingColumns());
-    }
-
-    /** A player's far-ring holders, the centre and rings they were computed for, and the retry state. */
-    private record FarRingState(
-            long center, ViewRings rings, it.unimi.dsi.fastutil.longs.LongOpenHashSet positions,
-            int pendingColumns, long computedTick) {
-    }
-
-    private final java.util.Map<UUID, FarRingState> farRingStates = new java.util.HashMap<>();
-    /** Columns whose surface is not known yet are retried this often (ticks). */
-    private static final long FAR_RING_RETRY_TICKS = 10;
-
-    /**
-     * Holds the far ring's sections for a player: in each far column, only the sections its surface
-     * reaches (FarRingSections), as player views. Recomputed when the player's section changes or
-     * while some column's metadata is still pending. Only the holders are created; no section is
-     * loaded for the whole ring.
-     */
-    private void updateFarRing(UUID viewId, long center, ViewRings rings) {
-        FarRingState previous = this.farRingStates.get(viewId);
-        if (previous != null && previous.center() == center && previous.rings().equals(rings)
-                && (previous.pendingColumns() == 0 || this.tickCount - previous.computedTick() < FAR_RING_RETRY_TICKS)) {
-            return;
-        }
-        FarRingSections.Result result = FarRingSections.compute(
-                center, rings, this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange);
-        it.unimi.dsi.fastutil.longs.LongOpenHashSet previousPositions =
-                previous == null ? new it.unimi.dsi.fastutil.longs.LongOpenHashSet() : previous.positions();
-        for (long pos : previousPositions) {
-            if (!result.positions().contains(pos)) {
-                this.removeRingHolder(pos, viewId);
-            }
-        }
-        for (long pos : result.positions()) {
-            if (!previousPositions.contains(pos)) {
-                this.addRingHolder(pos, viewId);
-            }
-        }
-        this.farRingStates.put(viewId, new FarRingState(
-                center, rings, result.positions(), result.pendingColumns(), this.tickCount));
+                outerRingCells, farHolders, farLoaded, holdings == null ? 0 : holdings.pendingColumns());
     }
 
     /**
@@ -2152,17 +2107,14 @@ public final class SectionRuntime {
         this.sentVerticalRadius.remove(viewId);
         this.viewRingStates.remove(viewId);
         this.clientViewRings.remove(viewId);
-        // Before the view's level is forgotten: its far-ring tickets are removed at their level.
-        FarRingState far = this.farRingStates.remove(viewId);
-        if (far != null) {
-            for (long pos : far.positions()) {
-                this.removeRingHolder(pos, viewId);
+        // Before the view's level is forgotten: its ring holders are removed at their level.
+        RingHoldings holdings = this.ringHoldings.remove(viewId);
+        if (holdings != null) {
+            for (long pos : holdings.outer()) {
+                this.dropRingHolder(pos, viewId);
             }
-        }
-        OuterRingState outer = this.outerRingStates.remove(viewId);
-        if (outer != null) {
-            for (long pos : outer.positions()) {
-                this.removeRingHolder(pos, viewId);
+            for (long pos : holdings.far()) {
+                this.dropRingHolder(pos, viewId);
             }
         }
         SectionTrackingView view = this.views.remove(viewId);
@@ -2223,24 +2175,39 @@ public final class SectionRuntime {
         }
     }
 
-    /** A ring holder (outer or far): a player view whose column is kept loaded while it exists. */
+    /**
+     * A ring holder (outer or far): a player view whose column is kept loaded while the holder exists.
+     * Each ring claim retains its column once, whether or not the inner box also claims the position.
+     */
     private void addRingHolder(long pos, UUID viewId) {
         if (!this.isSectionYInRange(pos)) {
             return;
         }
-        Set<UUID> viewIds = this.playerViewsBySection.get(pos);
-        if (viewIds == null || !viewIds.contains(viewId)) {
-            this.retainViewColumn(pos);
-        }
+        this.retainViewColumn(pos);
         this.addPlayerView(pos, viewId);
     }
 
     private void removeRingHolder(long pos, UUID viewId) {
-        Set<UUID> viewIds = this.playerViewsBySection.get(pos);
-        if (viewIds != null && viewIds.contains(viewId)) {
+        if (!this.isSectionYInRange(pos)) {
+            return;
+        }
+        this.releaseViewColumn(pos);
+        this.removeBoxHolder(pos, viewId);
+    }
+
+    /** The view ends: its ring claim goes, whatever else claims the position. */
+    private void dropRingHolder(long pos, UUID viewId) {
+        if (this.isSectionYInRange(pos)) {
             this.releaseViewColumn(pos);
         }
         this.removePlayerView(pos, viewId);
+    }
+
+    /** The inner box gives up a position: the view stops holding it unless a ring still claims it. */
+    private void removeBoxHolder(long pos, UUID viewId) {
+        if (!this.ringClaims(viewId, pos)) {
+            this.removePlayerView(pos, viewId);
+        }
     }
 
     private void removePlayerView(long pos, UUID viewId) {
@@ -2695,11 +2662,19 @@ public final class SectionRuntime {
     /** Each player's visibility search (VisibilityOrder) out to its outer ring, merged: min depth per section. */
     private it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap visibleDepths = noVisibility();
 
-    /** Outer-ring holders of a player: the outer-ring sections its visibility search reaches. */
-    private record OuterRingState(LongOpenHashSet positions) {
+    /**
+     * A player's ring holders: the outer-ring sections its visibility search reaches (kept for a grace
+     * period after they were last visible: lastVisible), the far-ring sections its surface reaches, and
+     * the far columns whose surface is not known yet.
+     */
+    private record RingHoldings(
+            LongOpenHashSet outer, LongOpenHashSet far,
+            it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap lastVisible, int pendingColumns) {
     }
 
-    private final java.util.Map<UUID, OuterRingState> outerRingStates = new java.util.HashMap<>();
+    private final java.util.Map<UUID, RingHoldings> ringHoldings = new java.util.HashMap<>();
+    /** An outer section stays a holder this long after a player last could see it (ticks). */
+    private static final long OUTER_GRACE_TICKS = 200L;
     private long visibilityRefreshTick = Long.MIN_VALUE / 2;
 
     private static it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap noVisibility() {
@@ -2838,6 +2813,12 @@ public final class SectionRuntime {
      * an unloaded section ends it but is itself visible. The outer-ring sections the search reaches
      * get holders, so generation spreads as far as it is visible and no further.
      */
+    private static LongOpenHashSet union(LongOpenHashSet first, LongOpenHashSet second) {
+        LongOpenHashSet union = new LongOpenHashSet(first);
+        union.addAll(second);
+        return union;
+    }
+
     private void refreshVisibility() {
         if (this.viewRingStates.isEmpty()
                 || this.tickCount - this.visibilityRefreshTick < VIEW_GENERATION_REORDER_TICKS) {
@@ -2863,7 +2844,7 @@ public final class SectionRuntime {
             ViewRings rings = state.rings();
             it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = VisibilityOrder.depths(
                     state.center(), rings.outer(), verticalRadius(rings.outer(), sectionsCount), world);
-            LongOpenHashSet outer = new LongOpenHashSet();
+            LongOpenHashSet visibleOuter = new LongOpenHashSet();
             for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry depth : depths.long2IntEntrySet()) {
                 long pos = depth.getLongKey();
                 if (depth.getIntValue() < merged.get(pos)) {
@@ -2871,22 +2852,50 @@ public final class SectionRuntime {
                 }
                 if (this.isSectionYInRange(pos)
                         && rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
-                    outer.add(pos);
+                    visibleOuter.add(pos);
                 }
             }
-            OuterRingState previous = this.outerRingStates.get(viewId);
-            LongOpenHashSet previousPositions = previous == null ? new LongOpenHashSet() : previous.positions();
-            for (long pos : previousPositions) {
-                if (!outer.contains(pos)) {
+            RingHoldings previous = this.ringHoldings.get(viewId);
+            long now = this.tickCount;
+            it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap lastVisible = previous == null
+                    ? new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap()
+                    : new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap(previous.lastVisible());
+            for (long pos : visibleOuter) {
+                lastVisible.put(pos, now);
+            }
+            LongOpenHashSet outer = new LongOpenHashSet(visibleOuter);
+            it.unimi.dsi.fastutil.objects.ObjectIterator<it.unimi.dsi.fastutil.longs.Long2LongMap.Entry> seen =
+                    lastVisible.long2LongEntrySet().iterator();
+            while (seen.hasNext()) {
+                it.unimi.dsi.fastutil.longs.Long2LongMap.Entry seenEntry = seen.next();
+                long pos = seenEntry.getLongKey();
+                boolean keep = now - seenEntry.getLongValue() <= OUTER_GRACE_TICKS
+                        && this.isSectionYInRange(pos)
+                        && rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER;
+                if (keep) {
+                    outer.add(pos);
+                } else {
+                    seen.remove();
+                }
+            }
+            FarRingSections.Result far = FarRingSections.compute(state.center(), rings,
+                    this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange,
+                    previous == null ? null : previous.far());
+            LongOpenHashSet previousHeld = previous == null
+                    ? new LongOpenHashSet() : union(previous.outer(), previous.far());
+            LongOpenHashSet heldNow = union(outer, far.positions());
+            for (long pos : previousHeld) {
+                if (!heldNow.contains(pos)) {
                     this.removeRingHolder(pos, viewId);
                 }
             }
-            for (long pos : outer) {
-                if (!previousPositions.contains(pos)) {
+            for (long pos : heldNow) {
+                if (!previousHeld.contains(pos)) {
                     this.addRingHolder(pos, viewId);
                 }
             }
-            this.outerRingStates.put(viewId, new OuterRingState(outer));
+            this.ringHoldings.put(viewId,
+                    new RingHoldings(outer, far.positions(), lastVisible, far.pendingColumns()));
         }
         this.visibleDepths = merged;
     }
