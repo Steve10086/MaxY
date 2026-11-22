@@ -62,16 +62,6 @@ public class Config {
                     + "materialization and dematerialization instead of receiving whole-column block data.")
             .define("sectionNetworkSyncEnabled", true);
 
-    public static final ModConfigSpec.IntValue OUTER_VIEW_DISTANCE = BUILDER
-            .comment("Outer view ring in chunks, outside the inner ring (the vanilla view distance): only the sections "
-                    + "players can see are generated and loaded there. Below the view distance, the outer ring is cancelled.")
-            .defineInRange("outerViewDistance", 10, 0, 128);
-
-    public static final ModConfigSpec.IntValue FAR_VIEW_DISTANCE = BUILDER
-            .comment("Far view ring in chunks, outside the outer ring: only sections holding the surface and the air "
-                    + "above them are generated there. Below the outer ring, the far ring is cancelled.")
-            .defineInRange("farViewDistance", 15, 0, 128);
-
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")
             .define("debugSectionBorders", false);

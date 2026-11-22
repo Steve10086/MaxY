@@ -97,6 +97,18 @@ public final class MaxYCommands {
                                 .executes(MaxYCommands::loadtestWithCount)))
                 .then(Commands.literal("benchmark").executes(MaxYCommands::benchmark))
                 .then(Commands.literal("save").executes(MaxYCommands::save))
+                .then(Commands.literal("fakeview")
+                        .then(Commands.literal("hold")
+                                .then(Commands.argument("x", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
+                                                        .executes(context -> com.maxy.selftest.MaxYViewTest.hold(
+                                                                context.getSource(),
+                                                                IntegerArgumentType.getInteger(context, "x"),
+                                                                IntegerArgumentType.getInteger(context, "z"),
+                                                                IntegerArgumentType.getInteger(context, "viewDistance")))))))
+                        .then(Commands.literal("release")
+                                .executes(context -> com.maxy.selftest.MaxYViewTest.releaseHeld(context.getSource()))))
                 .then(Commands.literal("viewtest")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())

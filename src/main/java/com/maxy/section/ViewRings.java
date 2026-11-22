@@ -12,6 +12,10 @@ package com.maxy.section;
  * radius collapses onto the inner boundary, so it covers nothing.</p>
  */
 public record ViewRings(int simulation, int inner, int outer, int far) {
+    /** Outer and far ring radii of a player whose client has not sent its rings (chunks). */
+    public static final int DEFAULT_OUTER = 10;
+    public static final int DEFAULT_FAR = 15;
+
     public ViewRings {
         if (simulation < 0 || inner < simulation || outer < inner || far < outer) {
             throw new IllegalArgumentException("View rings must satisfy 0 <= simulation <= inner <= outer <= far, got "

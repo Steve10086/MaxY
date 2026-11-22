@@ -70,6 +70,7 @@ public class MaxYMod {
         modEventBus.addListener(this::commonSetup);
         com.maxy.world.MaxYWorldTypes.register(modEventBus);
         modEventBus.addListener(com.maxy.network.VerticalViewPayload::register);
+        modEventBus.addListener(com.maxy.network.ViewRingsPayload::register);
         modEventBus.addListener(com.maxy.network.SectionBatchPayload::register);
 
         // Dev testing: -Dmaxy.dev.columnWindow=<noise settings id>=<minY>:<maxY> declares a fixed
@@ -111,6 +112,9 @@ public class MaxYMod {
         modContainer.registerConfig(ModConfig.Type.CLIENT, ClientConfig.SPEC);
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) {
             com.maxy.client.MaxYConfigScreen.register(modContainer);
+            NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onScreenInit);
+            NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onScreenClosing);
+            NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onLoggingIn);
         }
     }
 

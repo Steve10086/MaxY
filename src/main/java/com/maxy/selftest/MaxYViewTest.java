@@ -225,8 +225,46 @@ public final class MaxYViewTest {
     }
 
     private static void removePlayer(ServerPlayer player) {
-        runtime.removeView(player.getUUID());
-        level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
+        ServerLevel playerLevel = player.serverLevel();
+        SectionRuntime playerRuntime = SectionRuntime.get(playerLevel);
+        if (playerRuntime != null) {
+            playerRuntime.removeView(player.getUUID());
+        }
+        playerLevel.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
+    }
+
+    /** Fake players kept in the level for measurements (/maxy fakeview hold): not part of a run. */
+    private static final List<ServerPlayer> HELD = new ArrayList<>();
+
+    public static int hold(CommandSourceStack source, int blockX, int blockZ, int viewDistance) {
+        ServerLevel serverLevel = source.getLevel();
+        if (SectionRuntime.get(serverLevel) == null) {
+            source.sendFailure(Component.literal("VIEWTEST this level has no section runtime"));
+            return 0;
+        }
+        serverLevel.getChunk(blockX >> 4, blockZ >> 4);
+        int y = serverLevel.getHeight(Heightmap.Types.WORLD_SURFACE, blockX, blockZ) + 1;
+        int index = HELD.size();
+        GameProfile profile = new GameProfile(
+                UUID.nameUUIDFromBytes(("maxy-held-" + index).getBytes(StandardCharsets.UTF_8)),
+                "MaxYHeld" + index);
+        FakePlayer fake = FakePlayerFactory.get(serverLevel, profile);
+        setRequestedViewDistance(fake, viewDistance);
+        fake.setPos(blockX + 0.5D, y, blockZ + 0.5D);
+        serverLevel.addNewPlayer(fake);
+        HELD.add(fake);
+        say("held player " + index + " at " + blockX + " " + y + " " + blockZ + " viewDistance=" + viewDistance);
+        return 1;
+    }
+
+    public static int releaseHeld(CommandSourceStack source) {
+        int count = HELD.size();
+        for (ServerPlayer player : List.copyOf(HELD)) {
+            HELD.remove(player);
+            removePlayer(player);
+        }
+        say("released " + count + " held players");
+        return count;
     }
 
     private static void finish() {

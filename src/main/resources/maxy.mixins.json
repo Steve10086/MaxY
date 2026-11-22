@@ -95,6 +95,8 @@
   ],
   "client": [
     "client.CameraMixin",
+    "client.IntegratedServerViewRingMixin",
+    "client.OptionsViewRingMixin",
     "client.ClientSkyDataMixin",
     "client.ExperimentalWarningMixin",
     "client.MouseHandlerMixin",

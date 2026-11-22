@@ -1769,10 +1769,14 @@ public final class SectionRuntime {
         int serverViewDistance = this.level.getServer().getPlayerList().getViewDistance();
         int viewRadius = Mth.clamp(player.requestedViewDistance(), 2, Math.max(2, serverViewDistance));
         int simulationRadius = this.level.getServer().getPlayerList().getSimulationDistance();
-        // Inner ring: the player's view distance. Outer and far rings: the settings. The view box is
-        // the far ring, so its holders exist for every ring; generation is gated per ring (ringVerdict).
+        // The three rings come from the player's own settings (the client sends them: ViewRingsPayload).
+        // Without them the inner ring is the requested view distance and the outer and far rings the defaults.
+        int[] clientRings = this.clientViewRings.get(player.getUUID());
         ViewRings rings = ViewRings.of(
-                viewRadius, Config.OUTER_VIEW_DISTANCE.get(), Config.FAR_VIEW_DISTANCE.get(), simulationRadius);
+                clientRings != null ? clientRings[0] : viewRadius,
+                clientRings != null ? clientRings[1] : ViewRings.DEFAULT_OUTER,
+                clientRings != null ? clientRings[2] : ViewRings.DEFAULT_FAR,
+                simulationRadius);
         int verticalRadius = verticalRadius(rings.inner(), this.level.getSectionsCount());
         this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
         // The view box is the inner ring. The outer ring holds the sections a player can see
@@ -1789,6 +1793,18 @@ public final class SectionRuntime {
         if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
             this.sentVerticalRadius.put(player.getUUID(), verticalRadius);
         }
+    }
+
+    /** Each player's three ring radii as its client sent them (inner, outer, far), by view id. */
+    private final java.util.Map<UUID, int[]> clientViewRings = new java.util.HashMap<>();
+
+    /** A player's client sent its ring radii (chunks); clamped to the supported range. */
+    public void setClientViewRings(UUID viewId, int inner, int outer, int far) {
+        this.clientViewRings.put(viewId, new int[] {clampRing(inner), clampRing(outer), clampRing(far)});
+    }
+
+    private static int clampRing(int chunks) {
+        return Math.max(2, Math.min(32, chunks));
     }
 
     /** The vertical view radius last sent to each player of this level (VerticalViewPayload). */
@@ -2135,6 +2151,7 @@ public final class SectionRuntime {
     public void removeView(UUID viewId) {
         this.sentVerticalRadius.remove(viewId);
         this.viewRingStates.remove(viewId);
+        this.clientViewRings.remove(viewId);
         // Before the view's level is forgotten: its far-ring tickets are removed at their level.
         FarRingState far = this.farRingStates.remove(viewId);
         if (far != null) {
