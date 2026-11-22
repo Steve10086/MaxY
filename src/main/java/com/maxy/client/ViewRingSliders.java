@@ -3,6 +3,7 @@ package com.maxy.client;
 import java.util.function.IntConsumer;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.network.chat.Component;
@@ -14,21 +15,33 @@ public final class ViewRingSliders {
     private ViewRingSliders() {
     }
 
+    /** Sodium's video options (optional mod: matched by name, not by type). */
+    private static final String SODIUM_OPTIONS = "net.caffeinemc.mods.sodium.client.gui.SodiumOptionsGUI";
+
     public static void onScreenInit(ScreenEvent.Init.Post event) {
-        if (!(event.getScreen() instanceof VideoSettingsScreen screen)) {
-            return;
+        Screen screen = event.getScreen();
+        if (screen instanceof VideoSettingsScreen) {
+            // Vanilla video settings: beside the inner ring slider (the vanilla view distance).
+            int y = screen.height - 52;
+            int left = screen.width / 2 - 155;
+            addSliders(event, left, y, left + 160, y);
+        } else if (SODIUM_OPTIONS.equals(screen.getClass().getName())) {
+            // Sodium's video options: its render distance slider is the inner ring; these sit beside it.
+            addSliders(event, 10, screen.height - 80, 10, screen.height - 56);
         }
-        int y = screen.height - 52;
-        int left = screen.width / 2 - 155;
-        event.addListener(new Slider(left, y, Component.translatable("maxy.view_ring.outer"),
+    }
+
+    private static void addSliders(ScreenEvent.Init.Post event, int outerX, int outerY, int farX, int farY) {
+        event.addListener(new Slider(outerX, outerY, Component.translatable("maxy.view_ring.outer"),
                 ViewRingSettings.outer(), ViewRingSettings::setOuter));
-        event.addListener(new Slider(left + 160, y, Component.translatable("maxy.view_ring.far"),
+        event.addListener(new Slider(farX, farY, Component.translatable("maxy.view_ring.far"),
                 ViewRingSettings.far(), ViewRingSettings::setFar));
     }
 
-    /** Leaving video settings applies the inner ring too: the options are broadcast and the rings sent. */
+    /** Leaving the video options applies the inner ring too: the options are broadcast and the rings sent. */
     public static void onScreenClosing(ScreenEvent.Closing event) {
-        if (event.getScreen() instanceof VideoSettingsScreen) {
+        Screen screen = event.getScreen();
+        if (screen instanceof VideoSettingsScreen || SODIUM_OPTIONS.equals(screen.getClass().getName())) {
             Minecraft.getInstance().options.broadcastOptions();
             ViewRingSettings.sendToServer();
         }
