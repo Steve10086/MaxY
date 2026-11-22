@@ -16,7 +16,12 @@ import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
  *
  * <p>An abyss is an open pit of {@link #TIER_RADIUS}[0] blocks from the sky down to
  * {@link #FLOOR}, narrowing in four terraces: each tier's wall tapers inward and ends on a shelf
- * where the next, narrower tier begins. Around the pit a ring of mountains rises.</p>
+ * where the next, narrower tier begins. Around the pit a ring of mountains rises: it is added to
+ * vanilla's terrain ({@link #mountain}), not a level it replaces, so its outer edge fades into the
+ * terrain instead of cutting down to the sea.</p>
+ *
+ * <p>Water never fills a cell with pit air beside or below it ({@link #hasPitAirBesideOrBelow}):
+ * the caves in the walls keep their shape, but no water surface lies open to the pit.</p>
  */
 public final class Abyss {
     public static final int CELL = 2000;
@@ -36,12 +41,15 @@ public final class Abyss {
     public static final int WALL_NOISE = 14;
     /** The floor's bowl: how much higher the floor is at the bottom tier's wall than at the center. */
     private static final int FLOOR_BOWL = 24;
-    /** Mountain ring: from the pit's rim outwards, its height above {@link #RING_BASE}. */
+    /** Mountain ring: from the pit's rim outwards to where it fades out. */
     public static final int RING_WIDTH = 260;
+    /** Height of the tallest peak above {@link #RING_BASE}. */
     private static final int RING_HEIGHT = 120;
     private static final int RING_BASE = 64;
-    /** The ring only raises terrain from here up: caves under it stay. */
+    /** The ring fades in from here up: caves under it stay. */
     private static final int RING_FROM_Y = 30;
+    /** Cell size of the jittered peaks: one peak per cell, at a random spot in it. */
+    private static final int PEAK_CELL = 96;
     /** Density gradient: blocks per unit of density at walls, floor and ring. */
     private static final double GRADIENT = 8.0;
 
@@ -59,6 +67,7 @@ public final class Abyss {
     private final ImprovedNoise wall;
     private final ImprovedNoise wallDetail;
     private final ImprovedNoise ring;
+    private final ImprovedNoise ringDetail;
 
     private Abyss(long seed) {
         this.seed = seed;
@@ -66,6 +75,7 @@ public final class Abyss {
         this.wall = new ImprovedNoise(random);
         this.wallDetail = new ImprovedNoise(random);
         this.ring = new ImprovedNoise(random);
+        this.ringDetail = new ImprovedNoise(random);
     }
 
     /** Server start: the world seed. */
@@ -203,17 +213,83 @@ public final class Abyss {
         return Math.max(wall, floor);
     }
 
-    /** The mountain ring as a density (positive below its top), or -infinity where it adds nothing. */
-    public double ring(int x, int y, int z, double r) {
+    /**
+     * The mountain ring as a density added to vanilla's terrain (positive where it adds solid, 0
+     * outside the ring). Its strength fades to zero at the ring's outer edge and fades in above
+     * {@link #RING_FROM_Y}, so nothing cuts the terrain off. Inside, a column's solid runs up to
+     * the ring's top at (x, z), which is a jittered peak ({@link #peak}) scaled by a 2D noise, and
+     * a 3D noise makes its flanks uneven, with overhangs.
+     */
+    public double mountain(int x, int y, int z, double r) {
         double d = r - TIER_RADIUS[0];
-        if (y < RING_FROM_Y || d <= 0.0 || d >= RING_WIDTH) {
-            return Double.NEGATIVE_INFINITY;
+        if (d <= 0.0 || d >= RING_WIDTH || y >= RING_BASE + RING_HEIGHT * 2) {
+            return 0.0;
         }
-        double t = d / RING_WIDTH;
-        double bump = t < 0.12 ? t / 0.12 : Math.pow((1.0 - t) / 0.88, 1.5);
+        double s = 1.0 - d / RING_WIDTH;
+        double fade = s * s * (3.0 - 2.0 * s);
+        double low = Mth.clamp((y - RING_FROM_Y) / 16.0, 0.0, 1.0);
         double variation = 0.7 + 0.6 * (0.5 + 0.5 * this.ring.noise(x / 90.0, 0.0, z / 90.0));
-        double top = RING_BASE + RING_HEIGHT * bump * variation;
-        return (top - y) / GRADIENT;
+        double top = RING_BASE + RING_HEIGHT * (0.15 + this.peak(x, z)) * variation;
+        double detail = 1.5 * this.ringDetail.noise(x / 24.0, y / 18.0, z / 24.0);
+        return fade * low * ((top - y) / GRADIENT + detail);
+    }
+
+    /** Jittered peaks: the highest of the cells' peaks around (x, z), each a cone of one cell's size, in [0, 1]. */
+    private double peak(int x, int z) {
+        int cellX = Math.floorDiv(x, PEAK_CELL);
+        int cellZ = Math.floorDiv(z, PEAK_CELL);
+        double best = 0.0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long hash = this.hash(cellX + dx, cellZ + dz);
+                double px = (cellX + dx) * (double) PEAK_CELL + unit(hash, 0) * PEAK_CELL;
+                double pz = (cellZ + dz) * (double) PEAK_CELL + unit(hash, 1) * PEAK_CELL;
+                double height = 0.45 + 0.55 * unit(hash, 2);
+                double reach = PEAK_CELL * 1.6;
+                double distance = Math.sqrt(Mth.square(x - px) + Mth.square(z - pz));
+                double falloff = Math.max(0.0, 1.0 - distance / reach);
+                best = Math.max(best, height * falloff * falloff);
+            }
+        }
+        return best;
+    }
+
+    /** The rock of the terrace at {@code y}: the biome's own stone kinds, picked per block. */
+    public static net.minecraft.world.level.block.state.BlockState rockAt(int x, int y, int z) {
+        net.minecraft.world.level.block.Block[] rocks = ROCKS[biomeTier(y)];
+        long h = (x * 0x9E3779B97F4A7C15L) ^ (y * 0xC2B2AE3D27D4EB4FL) ^ (z * 0x165667B19E3779F9L);
+        h = (h ^ (h >>> 29)) * 0xBF58476D1CE4E5B9L;
+        return rocks[(int) ((h >>> 33) % rocks.length)].defaultBlockState();
+    }
+
+    /** Each terrace's biome's rock kinds (verdant, dripstone, sculk, depths). */
+    private static final net.minecraft.world.level.block.Block[][] ROCKS = {
+        {net.minecraft.world.level.block.Blocks.STONE, net.minecraft.world.level.block.Blocks.ANDESITE,
+            net.minecraft.world.level.block.Blocks.DIORITE, net.minecraft.world.level.block.Blocks.GRANITE,
+            net.minecraft.world.level.block.Blocks.TUFF},
+        {net.minecraft.world.level.block.Blocks.STONE, net.minecraft.world.level.block.Blocks.ANDESITE,
+            net.minecraft.world.level.block.Blocks.CALCITE, net.minecraft.world.level.block.Blocks.TUFF},
+        {net.minecraft.world.level.block.Blocks.DEEPSLATE, net.minecraft.world.level.block.Blocks.TUFF,
+            net.minecraft.world.level.block.Blocks.STONE},
+        {net.minecraft.world.level.block.Blocks.DEEPSLATE, net.minecraft.world.level.block.Blocks.TUFF,
+            net.minecraft.world.level.block.Blocks.STONE},
+    };
+
+    /**
+     * Whether a fluid at (x, y, z) would have the pit's open air beside it (the four sides) or
+     * below it. Water there would show as a surface over the pit, so the cell is rock instead
+     * ({@link #rockAt}), not air: air would expose the next layer of water the same way.
+     * Above it is fine (a pool's surface, its air above).
+     */
+    public static boolean hasPitAirBesideOrBelow(int x, int y, int z) {
+        Abyss abyss = get();
+        return abyss.pitAir(x + 1, y, z) || abyss.pitAir(x - 1, y, z)
+                || abyss.pitAir(x, y, z + 1) || abyss.pitAir(x, y, z - 1)
+                || abyss.pitAir(x, y - 1, z);
+    }
+
+    private boolean pitAir(int x, int y, int z) {
+        return this.carve(x, y, z, AbyssDensity.distance(x, z)) <= 0.0;
     }
 
     /**

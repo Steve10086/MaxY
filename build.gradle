@@ -58,6 +58,9 @@ neoForge {
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
             // Mod compatibility testing: a client in its own directory (own mods, saves, config),
             // see scripts/compat-client.ps1.
+            if (project.hasProperty('maxyNetStat')) {
+                systemProperty 'maxy.netstat', 'true'
+            }
             if (project.hasProperty('maxyClientDir')) {
                 gameDirectory = file(project.property('maxyClientDir').toString())
                 if (project.hasProperty('maxyForceVanilla')) {
@@ -133,6 +136,9 @@ neoForge {
         server {
             server()
             programArgument '--nogui'
+            if (project.hasProperty('maxyNetStat')) {
+                systemProperty 'maxy.netstat', 'true'
+            }
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
             // Dev testing: a server in its own directory (own server.properties and world).
             if (project.hasProperty('maxyServerDir')) {

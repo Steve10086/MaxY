@@ -7,8 +7,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 
 /**
  * {@code maxy:abyss}: World 2's final density. {@code argument} (vanilla's terrain) with the
- * abysses' mountain rings raised on it and their pits carved out of it ({@link Abyss}):
- * {@code min(max(argument, ring), carve)}.
+ * abysses' mountain rings added to it and their pits carved out of it ({@link Abyss}):
+ * {@code min(argument + mountain, carve)}.
  */
 public record AbyssDensity(DensityFunction argument) implements DensityFunction {
     public static final MapCodec<AbyssDensity> DATA_CODEC = DensityFunction.HOLDER_HELPER_CODEC
@@ -25,7 +25,7 @@ public record AbyssDensity(DensityFunction argument) implements DensityFunction 
         int z = context.blockZ();
         double r = distance(x, z);
         Abyss abyss = Abyss.get();
-        double density = Math.max(this.argument.compute(context), abyss.ring(x, y, z, r));
+        double density = this.argument.compute(context) + abyss.mountain(x, y, z, r);
         return Math.min(density, abyss.carve(x, y, z, r));
     }
 
@@ -50,14 +50,17 @@ public record AbyssDensity(DensityFunction argument) implements DensityFunction 
         return visitor.apply(new AbyssDensity(this.argument.mapAll(visitor)));
     }
 
+    /** The mountain adds up to a few hundred blocks' worth of density, and subtracts below its top. */
+    private static final double MOUNTAIN_RANGE = 48.0;
+
     @Override
     public double minValue() {
-        return Math.min(this.argument.minValue(), -64.0);
+        return Math.min(this.argument.minValue() - MOUNTAIN_RANGE, -64.0);
     }
 
     @Override
     public double maxValue() {
-        return Math.max(this.argument.maxValue(), 64.0);
+        return Math.max(this.argument.maxValue() + MOUNTAIN_RANGE, 64.0);
     }
 
     @Override

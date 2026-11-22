@@ -44,6 +44,17 @@ public final class SectionBatchClient {
     }
 
     public static void apply(byte[] data) {
+        if (!com.maxy.network.NetStats.ENABLED) {
+            applyBatch(data);
+            return;
+        }
+        long start = System.nanoTime();
+        applyBatch(data);
+        com.maxy.MaxYMod.LOGGER.info("MaxY netstat client: batch {} KB applied in {} ms",
+                data.length / 1024, String.format("%.2f", (System.nanoTime() - start) / 1e6));
+    }
+
+    private static void applyBatch(byte[] data) {
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null) {
             return;

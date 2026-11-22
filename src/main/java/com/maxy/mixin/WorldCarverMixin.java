@@ -26,16 +26,31 @@ import net.minecraft.world.level.levelgen.carver.WorldCarver;
  */
 @Mixin(WorldCarver.class)
 public abstract class WorldCarverMixin {
-    /** World 2: carvers leave no lava in an abyss's biome region (Abyss#inBiomeRegion). */
+    /**
+     * World 2, around an abyss: no water where the pit's open air is beside or below it (Abyss#
+     * hasPitAirBesideOrBelow), and where carvers would carve lava in its biome region they leave
+     * stone instead of air: a wall where a lake was cut in half.
+     */
     @Inject(method = "getCarveState", at = @At("RETURN"), cancellable = true)
-    private void maxy$noAbyssLava(net.minecraft.world.level.levelgen.carver.CarvingContext context,
+    private void maxy$abyssWalls(net.minecraft.world.level.levelgen.carver.CarvingContext context,
             net.minecraft.world.level.levelgen.carver.CarverConfiguration config, net.minecraft.core.BlockPos pos,
             net.minecraft.world.level.levelgen.Aquifer aquifer,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.world.level.block.state.BlockState> cir) {
+        if (!com.maxy.world.DeepBands.active()) {
+            return;
+        }
         net.minecraft.world.level.block.state.BlockState state = cir.getReturnValue();
-        if (state != null && state.is(net.minecraft.world.level.block.Blocks.LAVA) && com.maxy.world.DeepBands.active()
+        if (state == null) {
+            return;
+        }
+        if (state.is(net.minecraft.world.level.block.Blocks.WATER)
+                && com.maxy.world.Abyss.hasPitAirBesideOrBelow(pos.getX(), pos.getY(), pos.getZ())) {
+            cir.setReturnValue(com.maxy.world.Abyss.rockAt(pos.getX(), pos.getY(), pos.getZ()));
+            return;
+        }
+        if (state.is(net.minecraft.world.level.block.Blocks.LAVA)
                 && com.maxy.world.Abyss.inBiomeRegion(pos.getY(), com.maxy.world.AbyssDensity.distance(pos.getX(), pos.getZ()))) {
-            cir.setReturnValue(net.minecraft.world.level.block.Blocks.CAVE_AIR.defaultBlockState());
+            cir.setReturnValue(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
         }
     }
 

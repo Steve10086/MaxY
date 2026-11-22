@@ -107,12 +107,19 @@ public final class DeepBands {
         };
     }
 
-    /** Vanilla's fluid picker (sea; lava below -54) with the lava repeated at the bottom of every band. */
+    /** World 2's bottom: the bottom band's lava is the only lava of the deep layer ({@link #fluid}). */
+    public static final int WORLD_BOTTOM = -1664;
+
+    /**
+     * Vanilla's fluid picker (sea; lava below -54) with the lava repeated at the bottom of every
+     * band, but only in the world's bottom band: the lava of every other band is cancelled (sea
+     * instead), so the deepened layers above the bottom carry no lava lakes.
+     */
     public static Aquifer.FluidPicker fluid(int seaLevel, Aquifer.FluidStatus sea) {
         return (x, y, z) -> {
             if (y < 0 && y < seaLevel) {
                 int bandBottom = Math.floorDiv(y, BAND) * BAND;
-                if (y < bandBottom + LAVA) {
+                if (bandBottom == WORLD_BOTTOM && y < bandBottom + LAVA) {
                     return new Aquifer.FluidStatus(bandBottom + LAVA, Blocks.LAVA.defaultBlockState());
                 }
             }

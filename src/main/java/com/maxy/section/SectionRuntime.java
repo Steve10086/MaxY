@@ -5372,6 +5372,7 @@ public final class SectionRuntime {
             net.minecraft.network.protocol.game.ClientboundLightUpdatePacket packet = new net.minecraft.network.protocol.game.ClientboundLightUpdatePacket(
                     chunkPos, this.level.getLightEngine(), entry.getValue()[0], entry.getValue()[1]);
             for (ServerPlayer player : players) {
+                com.maxy.network.NetStats.lightSent();
                 player.connection.send(packet);
             }
         }

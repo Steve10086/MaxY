@@ -174,8 +174,9 @@ public final class MaxYWorldTypes {
     }
 
     /**
-     * World 2's aquifers: none inside an abyss's pit (its open air is not a cave to flood), no lava
-     * in an abyss's biome region (air instead), vanilla's elsewhere.
+     * World 2's aquifers: none inside an abyss's pit (its open air is not a cave to flood), no water
+     * beside or below the pit's air, no lava in an abyss's biome region (stone instead, walling it
+     * off), vanilla's elsewhere.
      */
     public static Aquifer abyssAquifer(Aquifer aquifer) {
         return new Aquifer() {
@@ -194,10 +195,16 @@ public final class MaxYWorldTypes {
                 }
                 BlockState state = aquifer.computeSubstance(context, substance);
                 this.scheduleUpdate = aquifer.shouldScheduleFluidUpdate();
+                if (state != null && state.is(Blocks.WATER)
+                        && Abyss.hasPitAirBesideOrBelow(context.blockX(), context.blockY(), context.blockZ())) {
+                    this.scheduleUpdate = false;
+                    return Abyss.rockAt(context.blockX(), context.blockY(), context.blockZ());
+                }
                 if (state != null && state.is(Blocks.LAVA)
                         && Abyss.inBiomeRegion(context.blockY(), AbyssDensity.distance(context.blockX(), context.blockZ()))) {
+                    // Stone, not air: where a lake is cut in half, the cut is a wall.
                     this.scheduleUpdate = false;
-                    return Blocks.AIR.defaultBlockState();
+                    return Blocks.STONE.defaultBlockState();
                 }
                 return state;
             }

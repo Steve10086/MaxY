@@ -102,6 +102,7 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
     public static void flush() {
         BATCHES.forEach(SectionBatchPayload::send);
         BATCHES.clear();
+        NetStats.logFlush("server");
     }
 
     private static void send(ServerPlayer player, Batch batch) {
@@ -113,6 +114,7 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
         out.writeBytes(batch.buffer);
         byte[] data = new byte[out.readableBytes()];
         out.readBytes(data);
+        NetStats.batchSent(batch.columns, data.length);
         PacketDistributor.sendToPlayer(player, new SectionBatchPayload(data));
     }
 
