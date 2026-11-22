@@ -1773,14 +1773,16 @@ public final class SectionRuntime {
         // the far ring, so its holders exist for every ring; generation is gated per ring (ringVerdict).
         ViewRings rings = ViewRings.of(
                 viewRadius, Config.OUTER_VIEW_DISTANCE.get(), Config.FAR_VIEW_DISTANCE.get(), simulationRadius);
-        int verticalRadius = verticalRadius(rings.far(), this.level.getSectionsCount());
+        int verticalRadius = verticalRadius(rings.outer(), this.level.getSectionsCount());
         this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
+        // The view box is the outer ring; the far ring holds only the sections its surface reaches.
         this.updateView(
                 player.getUUID(),
                 centerSectionPos,
-                rings.far(),
+                rings.outer(),
                 verticalRadius,
                 rings.simulation());
+        this.updateFarRing(player.getUUID(), centerSectionPos, rings);
         Integer sent = this.sentVerticalRadius.get(player.getUUID());
         // Recorded only once sent: before the client's channels are known nothing goes out.
         if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
@@ -1868,6 +1870,79 @@ public final class SectionRuntime {
         this.views.put(viewId, newView);
     }
 
+    /** A player's far-ring holders, the centre and rings they were computed for, and the retry state. */
+    private record FarRingState(
+            long center, ViewRings rings, it.unimi.dsi.fastutil.longs.LongOpenHashSet positions,
+            int pendingColumns, long computedTick) {
+    }
+
+    private final java.util.Map<UUID, FarRingState> farRingStates = new java.util.HashMap<>();
+    /** Columns whose surface is not known yet are retried this often (ticks). */
+    private static final long FAR_RING_RETRY_TICKS = 10;
+
+    /**
+     * Holds the far ring's sections for a player: in each far column, only the sections its surface
+     * reaches (FarRingSections), as player views. Recomputed when the player's section changes or
+     * while some column's metadata is still pending. Only the holders are created; no section is
+     * loaded for the whole ring.
+     */
+    private void updateFarRing(UUID viewId, long center, ViewRings rings) {
+        FarRingState previous = this.farRingStates.get(viewId);
+        if (previous != null && previous.center() == center && previous.rings().equals(rings)
+                && (previous.pendingColumns() == 0 || this.tickCount - previous.computedTick() < FAR_RING_RETRY_TICKS)) {
+            return;
+        }
+        FarRingSections.Result result = FarRingSections.compute(
+                center, rings, this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange);
+        it.unimi.dsi.fastutil.longs.LongOpenHashSet previousPositions =
+                previous == null ? new it.unimi.dsi.fastutil.longs.LongOpenHashSet() : previous.positions();
+        for (long pos : previousPositions) {
+            if (!result.positions().contains(pos)) {
+                this.removePlayerView(pos, viewId);
+            }
+        }
+        for (long pos : result.positions()) {
+            if (!previousPositions.contains(pos)) {
+                this.addPlayerView(pos, viewId);
+            }
+        }
+        this.farRingStates.put(viewId, new FarRingState(
+                center, rings, result.positions(), result.pendingColumns(), this.tickCount));
+    }
+
+    /**
+     * A column's lowest and highest surface block height for the far ring, initialising the column's
+     * metadata when it has none (a few per tick); null while unknown.
+     */
+    @Nullable
+    private int[] farSurfaceRange(int columnX, int columnZ) {
+        long chunkKey = ChunkPos.asLong(columnX, columnZ);
+        ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
+        if (metadata == null) {
+            if (!this.ensureFreshColumnMetadata(chunkKey)) {
+                return null;
+            }
+            metadata = this.peekColumnMetadata(chunkKey);
+            if (metadata == null) {
+                return null;
+            }
+        }
+        int lowest = Integer.MAX_VALUE;
+        int highest = Integer.MIN_VALUE;
+        try {
+            for (int localZ = 0; localZ < 16; localZ++) {
+                for (int localX = 0; localX < 16; localX++) {
+                    int height = metadata.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ);
+                    lowest = Math.min(lowest, height);
+                    highest = Math.max(highest, height);
+                }
+            }
+        } catch (ColumnMetadataUnavailableException ignored) {
+            return null;
+        }
+        return new int[] {lowest, highest};
+    }
+
     private void updateSimulationView(UUID viewId, SectionTrackingView newView) {
         SectionTrackingView oldView = this.simulationViews.get(viewId);
         if (newView.equals(oldView)) {
@@ -1910,6 +1985,13 @@ public final class SectionRuntime {
     public void removeView(UUID viewId) {
         this.sentVerticalRadius.remove(viewId);
         this.viewRingStates.remove(viewId);
+        // Before the view's level is forgotten: its far-ring tickets are removed at their level.
+        FarRingState far = this.farRingStates.remove(viewId);
+        if (far != null) {
+            for (long pos : far.positions()) {
+                this.removePlayerView(pos, viewId);
+            }
+        }
         SectionTrackingView view = this.views.remove(viewId);
         if (view == null) {
             return;
@@ -2478,9 +2560,8 @@ public final class SectionRuntime {
     /**
      * The generation rule of a view wish, by the nearest ring over the players. Inner sections are
      * always generated. Outer sections are generated only where a player can see them (they wait
-     * otherwise). Far sections are generated only where the column's surface reaches the section or
-     * lies above its bottom (the air above the surface included); a section entirely below the
-     * surface is dropped, because the surface does not move.
+     * otherwise). Far sections have holders only where their column's surface reaches them
+     * (updateFarRing), so a far wish is admitted and any other wish is dropped.
      */
     private RingVerdict ringVerdict(long pos) {
         if (this.viewRingStates.isEmpty()) {
@@ -2507,7 +2588,8 @@ public final class SectionRuntime {
         if (outerWait) {
             return RingVerdict.KEEP;
         }
-        return farCandidate ? this.farVerdict(pos) : RingVerdict.DROP;
+        // A far section only has a holder when its column's surface reaches it (updateFarRing).
+        return farCandidate ? RingVerdict.ADMIT : RingVerdict.DROP;
     }
 
     /** Chebyshev distance in sections: the rings are cubes, so vertical and horizontal extents match. */
@@ -2517,34 +2599,6 @@ public final class SectionRuntime {
                 Math.max(
                         Math.abs(SectionPosKey.y(pos) - SectionPosKey.y(center)),
                         Math.abs(SectionPosKey.z(pos) - SectionPosKey.z(center))));
-    }
-
-    /** Far-ring rule: the section's top reaches the column's lowest surface (sections above it included). */
-    private RingVerdict farVerdict(long pos) {
-        long chunkKey = SectionPosKey.chunkKey(pos);
-        ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
-        if (metadata == null) {
-            if (!this.ensureFreshColumnMetadata(chunkKey)) {
-                return RingVerdict.KEEP;
-            }
-            metadata = this.peekColumnMetadata(chunkKey);
-            if (metadata == null) {
-                return RingVerdict.KEEP;
-            }
-        }
-        int lowestSurface = Integer.MAX_VALUE;
-        try {
-            for (int localZ = 0; localZ < 16; localZ++) {
-                for (int localX = 0; localX < 16; localX++) {
-                    lowestSurface = Math.min(lowestSurface,
-                            metadata.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ));
-                }
-            }
-        } catch (ColumnMetadataUnavailableException ignored) {
-            return RingVerdict.KEEP;
-        }
-        int sectionTop = SectionPos.sectionToBlockCoord(SectionPosKey.y(pos)) + 16;
-        return sectionTop >= lowestSurface ? RingVerdict.ADMIT : RingVerdict.DROP;
     }
 
     /** Requests the wishes among {@code order} that are still in view, up to {@code capacity}. */
