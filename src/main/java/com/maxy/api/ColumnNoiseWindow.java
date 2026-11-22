@@ -19,9 +19,10 @@ import net.minecraft.world.level.levelgen.RandomState;
  * </ul>
  * <p>Heightmaps are found inside the window. A block column with no matching block inside it
  * (for example a hole reaching below the window's bottom) gets the level's minimum build height,
- * which is what the continued air below the window gives; its real top block is not searched for.
- * Generation features that place by heightmap there see that value, and the runtime heightmaps
- * correct it once the sections holding the real top block are generated.</p>
+ * which is what the continued air below the window gives. That value is final: a hole is not
+ * surface, so generated content below the window never changes it, and features that place by
+ * heightmap there see the minimum. A block a player places in a hole raises its heightmap, as in
+ * vanilla.</p>
  * <p>Every section's own blocks are still the generator's real noise, evaluated when the section is
  * generated, inside or outside the window. Sections above the window run the surface rules from
  * their own top with air above them.</p>

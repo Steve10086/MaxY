@@ -49,6 +49,7 @@ import com.maxy.section.contract.LoadedSectionSet;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
 import com.maxy.section.generation.VanillaSectionStructureIndex;
+import com.maxy.section.store.CarverSnapshotStorage;
 import com.maxy.section.store.ColumnStore;
 import com.maxy.section.store.SectionData;
 import com.maxy.section.store.SectionStorage;
@@ -147,6 +148,11 @@ public final class SectionRuntime {
             net.minecraft.server.level.TicketType.create(
                     "maxy_structure_column", java.util.Comparator.comparingLong(ChunkPos::toLong));
     private final ColumnMetadataStore columnMetadata;
+    /** Null when section persistence is disabled: CARVERS snapshots are then not persisted either. */
+    @Nullable
+    private final CarverSnapshotStorage carverSnapshots;
+    /** Columns whose CARVERS record this session has written or restored (so it may need deleting). */
+    private final LongOpenHashSet carverRecordColumns = new LongOpenHashSet();
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
     private final VanillaSectionGeneratedWindow generatedSections;
     // Diagnostics only (/maxy gen dump): what each section's last deferral was blocked on.
@@ -265,6 +271,7 @@ public final class SectionRuntime {
         this.distanceManager = new SectionDistanceManager(this.sectionMap);
         this.store = new SectionStore(createStorage(level));
         this.columnMetadata = new ColumnMetadataStore(createColumnMetadataStorage(level));
+        this.carverSnapshots = this.store.getStorage() == null ? null : createCarverSnapshotStorage(level);
         this.views = new HashMap<>();
         this.simulationViews = new HashMap<>();
         this.blockSimulationViews = new HashMap<>();
@@ -306,6 +313,26 @@ public final class SectionRuntime {
         this.pendingEntityActivations = new HashMap<>();
         this.pendingNetworkSections = new Long2ObjectOpenHashMap<>();
         this.pendingNetworkFullChunks = new LongOpenHashSet();
+    }
+
+    @Nullable
+    private static CarverSnapshotStorage createCarverSnapshotStorage(ServerLevel level) {
+        MinecraftServer server = level.getServer();
+        if (server == null || level.registryAccess() == null) {
+            return null;
+        }
+        try {
+            return new CarverSnapshotStorage(
+                    server.getWorldPath(LevelResource.ROOT),
+                    level.dimension(),
+                    level.registryAccess().registryOrThrow(Registries.BIOME));
+        } catch (RuntimeException exception) {
+            MaxYMod.LOGGER.warn(
+                    "Failed to attach MaxY carver snapshot storage for dimension {}; snapshots are not persisted",
+                    level.dimension().location(),
+                    exception);
+            return null;
+        }
     }
 
     @Nullable
@@ -3057,17 +3084,22 @@ public final class SectionRuntime {
      * Section-local heightmap refinement when generated content is first installed: raises a
      * column to the section's topmost matching block, and lowers it when the current surface lies
      * in this section but the section has nothing that high (a cave or overhang the NOISE estimate
-     * did not know). Never scans other sections.
+     * did not know). Never scans other sections. Holes ({@link #isHole}) are left as they are.
      */
-    private static void updateHeightmapsForSection(LevelChunk chunk, int sectionY, LevelChunkSection section) {
+    private static void updateHeightmapsForSection(
+            LevelChunk chunk, int sectionY, LevelChunkSection section, @Nullable ColumnMetadata metadata) {
         int minY = SectionPos.sectionToBlockCoord(sectionY);
         int maxY = minY + 16;
+        int levelMinY = chunk.getMinBuildHeight();
         boolean empty = section.hasOnlyAir();
         for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
             java.util.function.Predicate<BlockState> matches = entry.getKey().isOpaque();
             Heightmap heightmap = entry.getValue();
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
+                    if (isHole(metadata, entry.getKey(), x, z, levelMinY)) {
+                        continue;
+                    }
                     int top = -1;
                     for (int y = 15; y >= 0 && !empty; y--) {
                         if (matches.test(section.getBlockState(x, y, z))) {
@@ -3083,6 +3115,23 @@ public final class SectionRuntime {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * A hole: a column whose NOISE window holds no opaque block for this heightmap, so its metadata
+     * value is the level's minimum build height (see {@link com.maxy.api.ColumnNoiseWindow}). It is
+     * not surface, so generated content never raises or lowers it; a block the player places there
+     * still raises it, as vanilla does. Columns without that metadata are not holes.
+     */
+    private static boolean isHole(@Nullable ColumnMetadata metadata, Heightmap.Types type, int x, int z, int levelMinY) {
+        if (metadata == null) {
+            return false;
+        }
+        try {
+            return metadata.height(type, x, z) == levelMinY;
+        } catch (ColumnMetadataUnavailableException ignored) {
+            return false;
         }
     }
 
@@ -3142,6 +3191,7 @@ public final class SectionRuntime {
         }
         if (metadata != null && SectionWorldgenEntry.isManaged(this.level)) {
             initializeHeightmaps(chunk, metadata);
+            this.restoreCarverSnapshots(chunk.getPos());
         }
         // GameTest uses a non-managed flat fixture rather than the worldgen pipeline. Its test
         // columns need metadata too, but this branch never runs for a production managed level.
@@ -3242,6 +3292,7 @@ public final class SectionRuntime {
         this.structureColumns.remove(chunkKey);
         this.columnMetadata.remove(chunkKey);
         this.deferredWriteBus.discardColumn(chunk.getPos(), this.level.getMinSection(), this.level.getMaxSection());
+        this.persistCarverSnapshots(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
         // By Y, not by walking every generated section of the level.
         for (int y = this.level.getMinSection() - 1; y <= this.level.getMaxSection(); y++) {
@@ -3252,6 +3303,51 @@ public final class SectionRuntime {
         }
         this.generatedSectionLifecycle.discardColumn(chunkKey);
         this.discardGeneratedFeatureSections(chunk);
+    }
+
+    /**
+     * A column's CARVERS snapshots are written when it unloads, before the window drops them. The
+     * record is rewritten whole, so it matches the window; a column without snapshots deletes it.
+     */
+    private void persistCarverSnapshots(ChunkPos chunkPos) {
+        if (this.carverSnapshots == null) {
+            return;
+        }
+        long chunkKey = chunkPos.toLong();
+        Map<Integer, LevelChunkSection> snapshots = this.generatedSections.carverSnapshotsInColumn(chunkPos);
+        if (snapshots.isEmpty()) {
+            // Only a column whose record this session wrote or restored can have one to delete.
+            if (this.carverRecordColumns.remove(chunkKey)) {
+                this.carverSnapshots.save(chunkPos, null);
+            }
+            return;
+        }
+        this.carverRecordColumns.add(chunkKey);
+        this.carverSnapshots.save(chunkPos, CarverSnapshotStorage.encode(snapshots));
+    }
+
+    /**
+     * A reloaded column's CARVERS snapshots go back into the window, so FEATURES does not rebuild
+     * them. Sections already installed (in memory or on disk) are skipped: their FULL data is the
+     * result, and a snapshot must not make FEATURES run again.
+     */
+    private void restoreCarverSnapshots(ChunkPos chunkPos) {
+        if (this.carverSnapshots == null) {
+            return;
+        }
+        Map<Integer, LevelChunkSection> snapshots = this.carverSnapshots.load(chunkPos);
+        if (!snapshots.isEmpty()) {
+            this.carverRecordColumns.add(chunkPos.toLong());
+        }
+        for (Map.Entry<Integer, LevelChunkSection> entry : snapshots.entrySet()) {
+            SectionPos pos = SectionPos.of(chunkPos.x, entry.getKey(), chunkPos.z);
+            if (this.generatedSections.containsAtLeast(pos, SectionStatus.CARVERS)
+                    || this.store.get(pos.asLong()) != null
+                    || this.store.getStorage().isOnDisk(pos.asLong())) {
+                continue;
+            }
+            this.generatedSections.publish(pos, entry.getValue(), SectionStatus.CARVERS);
+        }
     }
 
     private void discardGeneratedFeatureSections(LevelChunk chunk) {
@@ -3449,7 +3545,8 @@ public final class SectionRuntime {
         }
 
         if (stage == GeneratedSectionLifecycle.Stage.FEATURES) {
-            updateHeightmapsForSection(chunk, SectionPosKey.y(pos), generated);
+            updateHeightmapsForSection(chunk, SectionPosKey.y(pos), generated,
+                    this.peekColumnMetadata(SectionPosKey.chunkKey(pos)));
             Map<BlockPos, CompoundTag> generatedTags = this.generatedBlockEntities.remove(pos);
             if (generatedTags != null) {
                 generatedTags.forEach(data::putBlockEntity);
@@ -4277,6 +4374,9 @@ public final class SectionRuntime {
         }
         if (this.columnMetadata.storage() != null) {
             this.columnMetadata.storage().close();
+        }
+        if (this.carverSnapshots != null) {
+            this.carverSnapshots.close();
         }
 
         this.views.clear();

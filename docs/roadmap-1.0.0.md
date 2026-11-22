@@ -167,6 +167,13 @@
 | **M5 放开高度（A1/A4）** | BlockPos 重打包（本身很小，主要是边界截断和 mod 扫描）、维度高度放开、深层生成到 -1,000,000、`maxy:infinite` 世界类型 | M3, M4 | 3 周 |
 | **M6 1.0 验收** | 第 5 节清单；性能对比；mod 兼容名单 | 全部 | 2 周 |
 
+**M0 进展（2026-11-22，分支 `dev/1.0.0`）**：
+- 模板配置清理：已提交 `90925ce`。
+- SampleDensityCondition 线程安全：已修。Lithostitched 的表面规则条件在 `apply` 时拿到每列共享的 NoiseChunk，`test` 时直接 `densityFunction.compute`，密度函数缓存非线程安全。`SurfaceSystemMixin.maxy$serialiseSharedNoise` 把同一列的 `buildSurface` 放在 NoiseChunk 监视器下执行；列之间仍并行。单元测试 172 项通过；GameTest 161 项中 4 项失败（runtimetracksactivesections、multiviewcolumncapacityisreported、viewwindowequalsexplicitradiusnotsectionscount、movingviewfrombottomtotopkeepsnewsectionsactive），撤掉本改动后同样失败，属于分支已有问题（视图垂直半径期望 5 个区段，实际 21；疑似与 `run/config/maxy-common.toml` 的 verticalViewDistance=11 有关，未确认）。未在真实 litho 包上复现竞争，验证为代码审查 + 回归。
+- hole heightmap：已固化（用户决定，2026-11-22）。超出窗口的空洞不作为地表：窗口内找不到方块的列保持最小建筑高度，生成内容（区段装入的高度图刷新）不再抬高或降低它；玩家放置的方块仍会抬高（与原版一致）。实现：`SectionRuntime.isHole` + `updateHeightmapsForSection`，`ColumnNoiseWindow` 文档已同步。未覆盖：FEATURES 内的实时高度 `VanillaSectionFeatureRegion.liveHeight` 仍会被同一列前面放置的特征抬高，这一路径若要统一需另行决定；无专门 GameTest（构造空洞需要自定义窗口）。
+- pre-FEATURES 持久化：已实现（2026-11-22）。window 中 pre-FEATURES 的内容只有 CARVERS 快照（NOISE/SURFACE 不发布），FEATURES 的邻居和本区段都读它。区块卸载时把该列的 CARVERS 快照按区段 Y 写入 `maxy_carver_snapshots`（`CarverSnapshotStorage`，每列一条记录，序列化复用 `SectionSerializer.encodeSection`），加载时恢复到 window；已装入（内存或磁盘）的区段跳过恢复。卸载只在本会话写过或恢复过记录的列上删除记录。测试：`CarverSnapshotStorageGameTests` 通过（重开后按列读回、删除不影响邻列）。未覆盖：运行时整条链路（卸载→加载→FEATURES 结果与不卸载一致）只在受管世界中有意义，GameTest 世界不是受管的，尚未端到端验证。
+- 旧测试编译失败：`ColumnFeaturePlanStateTest` 引用的 `ColumnFeaturePlanState` 在 `50ebbc0` 被删除，测试未删，导致 `gradlew test` 无法编译（`master` 上已有）。已删除该过期测试；单元测试 172 项全部通过。
+
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
 
 ## 5. 1.0.0 验收清单

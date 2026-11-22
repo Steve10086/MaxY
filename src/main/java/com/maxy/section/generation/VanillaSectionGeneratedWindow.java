@@ -1,5 +1,7 @@
 package com.maxy.section.generation;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 
 import javax.annotation.Nullable;
@@ -252,9 +254,32 @@ public final class VanillaSectionGeneratedWindow {
     @Nullable
     public synchronized LevelChunkSection getCarversSection(SectionPos sectionPos) {
         Entry entry = this.sections.get(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
-        if (entry == null) {
-            return null;
+        return entry == null ? null : carversOf(entry);
+    }
+
+    /**
+     * Every CARVERS snapshot the window holds for a column, by section Y: what a column unload
+     * persists so a reload need not regenerate NOISE..CARVERS. Sections without one are absent.
+     */
+    public synchronized Map<Integer, LevelChunkSection> carverSnapshotsInColumn(ChunkPos chunkPos) {
+        long columnKey = Objects.requireNonNull(chunkPos, "chunkPos").toLong();
+        Map<Integer, LevelChunkSection> snapshots = new HashMap<>();
+        LongIterator iterator = this.sections.keySet().iterator();
+        while (iterator.hasNext()) {
+            long key = iterator.nextLong();
+            if (ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)) != columnKey) {
+                continue;
+            }
+            LevelChunkSection snapshot = carversOf(this.sections.get(key));
+            if (snapshot != null) {
+                snapshots.put(SectionPos.y(key), snapshot);
+            }
         }
+        return snapshots;
+    }
+
+    @Nullable
+    private static LevelChunkSection carversOf(Entry entry) {
         if (entry.carvers != null) {
             return entry.carvers;
         }
