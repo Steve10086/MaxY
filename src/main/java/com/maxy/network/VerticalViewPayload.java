@@ -12,7 +12,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 /**
- * Server to client: the player's vertical view radius in sections (Config.VERTICAL_VIEW_DISTANCE),
+ * Server to client: the player's vertical view radius in sections (the far ring, a cube),
  * so the client's fog reaches the loaded range's vertical edges (FogControl). Optional: clients
  * without MaxY simply don't get it.
  */

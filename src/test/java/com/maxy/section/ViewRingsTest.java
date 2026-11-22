@@ -46,6 +46,28 @@ class ViewRingsTest {
     }
 
     @Test
+    void sectionsFallIntoTheRingsByChebyshevDistance() {
+        ViewRings rings = ViewRings.of(6, 10, 15, 6);
+
+        assertEquals(ViewRings.Ring.INNER, rings.ringOf(0));
+        assertEquals(ViewRings.Ring.INNER, rings.ringOf(6));
+        assertEquals(ViewRings.Ring.OUTER, rings.ringOf(7));
+        assertEquals(ViewRings.Ring.OUTER, rings.ringOf(10));
+        assertEquals(ViewRings.Ring.FAR, rings.ringOf(11));
+        assertEquals(ViewRings.Ring.FAR, rings.ringOf(15));
+        assertEquals(ViewRings.Ring.NONE, rings.ringOf(16));
+    }
+
+    @Test
+    void theRingsDoNotOverlapAndACancelledRingCoversNothing() {
+        // Outer cancelled (4 < 10): sections at 10 belong to the inner ring; far cancelled (8 < 10).
+        ViewRings rings = ViewRings.of(10, 4, 8, 10);
+
+        assertEquals(ViewRings.Ring.INNER, rings.ringOf(10));
+        assertEquals(ViewRings.Ring.NONE, rings.ringOf(11));
+    }
+
+    @Test
     void theRecordRejectsAnyBrokenOrder() {
         assertThrows(IllegalArgumentException.class, () -> new ViewRings(5, 4, 10, 10));
         assertThrows(IllegalArgumentException.class, () -> new ViewRings(0, 11, 10, 10));

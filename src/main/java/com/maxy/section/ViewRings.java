@@ -32,6 +32,22 @@ public record ViewRings(int simulation, int inner, int outer, int far) {
         return new ViewRings(simulation, inner, outer, far);
     }
 
+    /** The ring of a section at Chebyshev distance {@code distance} (in sections) from the player's section. */
+    public Ring ringOf(int distance) {
+        if (distance <= this.inner) {
+            return Ring.INNER;
+        }
+        if (distance <= this.outer) {
+            return Ring.OUTER;
+        }
+        return distance <= this.far ? Ring.FAR : Ring.NONE;
+    }
+
+    /** The three rings, and {@link #NONE} beyond the far ring. */
+    public enum Ring {
+        INNER, OUTER, FAR, NONE
+    }
+
     /** Whether the outer ring covers anything (its radius reaches past the inner ring). */
     public boolean hasOuterRing() {
         return this.outer > this.inner;

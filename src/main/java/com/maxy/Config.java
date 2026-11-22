@@ -62,11 +62,6 @@ public class Config {
                     + "materialization and dematerialization instead of receiving whole-column block data.")
             .define("sectionNetworkSyncEnabled", true);
 
-    public static final ModConfigSpec.IntValue VERTICAL_VIEW_DISTANCE = BUILDER
-            .comment("Vertical view distance in sections: how many sections above and below a player are loaded. "
-                    + "-1 = half the view distance (rounded up). Never more than the level's height allows.")
-            .defineInRange("verticalViewDistance", -1, -1, 128);
-
     public static final ModConfigSpec.IntValue OUTER_VIEW_DISTANCE = BUILDER
             .comment("Outer view ring in chunks, outside the inner ring (the vanilla view distance): only the sections "
                     + "players can see are generated and loaded there. Below the view distance, the outer ring is cancelled.")

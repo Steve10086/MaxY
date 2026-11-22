@@ -179,6 +179,14 @@
 - B1 已按上述定义完成（尚未接入运行时）：`ViewRings.of(viewDistance, outer, far, simulation)`，取消规则见代码；配置 `outerViewDistance`（默认 10）与 `farViewDistance`（默认 15）；单元测试 178 项通过；GameTest 仍是那 4 项已知问题。`verticalViewDistance` 仍被运行时使用，在 B2 中移除。
 - GameTest 回归：162 项，仍是那 4 个已知的分支问题（视图垂直区段数，期望 5 实际 21）。这 4 个测试与视距直接相关，B2 接入三圈后需要一并处理。
 
+**M1 B2 进展（2026-11-23）**：
+- 运行时接入：玩家视图盒子取远圈（同一套 holder/ticket），竖直范围与水平距离一致（`verticalViewDistance` 已删除）；内圈 = 玩家请求的视距；模拟范围不超过内圈。
+- 生成准入按圈层（`ViewRings.ringOf` + `ringVerdict`）：内圈总是准入；外圈只在可见时准入（可见性由 VisibilityOrder 在外圈半径内计算），不可见的 wish 保留；远圈只准入地表及其以上的区段（列内最低地表与区段顶部比较），地表以下的 wish 丢弃。
+- 单元测试 180 项通过；GameTest 162 项全部通过（之前的 4 项分支问题随竖直范围改动消失）。
+- 偶发失败：`sourcesectionunloadstopslightingactiveneighbor` 在一次运行中失败（期望块光 DataLayer 被移除），重跑通过，待排查（光照时序相关，与准入逻辑无直接关系）。
+- 未完成（B3）：远圈与外圈的 holder 仍随玩家视图盒子创建。远圈盒子为 31³（约 29,791 个区段/玩家），远比原来的 21×21×11（约 4,851）多；地表以下的远圈区段会留下没有数据的 holder。B3 需要改为“发送后释放”，不保留 holder。
+- 未完成：B2 没有滞回（边界抖动时的反复生成/卸载）；这些在 B3 前后处理。
+
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
 
 ## 5. 1.0.0 验收清单

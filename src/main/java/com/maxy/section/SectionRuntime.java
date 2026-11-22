@@ -1769,13 +1769,18 @@ public final class SectionRuntime {
         int serverViewDistance = this.level.getServer().getPlayerList().getViewDistance();
         int viewRadius = Mth.clamp(player.requestedViewDistance(), 2, Math.max(2, serverViewDistance));
         int simulationRadius = this.level.getServer().getPlayerList().getSimulationDistance();
-        int verticalRadius = verticalRadius(viewRadius, this.level.getSectionsCount());
+        // Inner ring: the player's view distance. Outer and far rings: the settings. The view box is
+        // the far ring, so its holders exist for every ring; generation is gated per ring (ringVerdict).
+        ViewRings rings = ViewRings.of(
+                viewRadius, Config.OUTER_VIEW_DISTANCE.get(), Config.FAR_VIEW_DISTANCE.get(), simulationRadius);
+        int verticalRadius = verticalRadius(rings.far(), this.level.getSectionsCount());
+        this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
         this.updateView(
                 player.getUUID(),
                 centerSectionPos,
-                viewRadius,
+                rings.far(),
                 verticalRadius,
-                simulationRadius);
+                rings.simulation());
         Integer sent = this.sentVerticalRadius.get(player.getUUID());
         // Recorded only once sent: before the client's channels are known nothing goes out.
         if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
@@ -1843,14 +1848,11 @@ public final class SectionRuntime {
     }
 
     /**
-     * A view's vertical radius in sections for horizontal radius {@code horizontalRadius}: the
-     * configured vertical view distance ({@link Config#VERTICAL_VIEW_DISTANCE}; -1 = half the
-     * horizontal radius, rounded up), at most what the level's height allows.
+     * A ring's vertical radius in sections: the same as its horizontal radius (the rings are cubes),
+     * at most what the level's height allows.
      */
     public static int verticalRadius(int horizontalRadius, int sectionsCount) {
-        int configured = Config.VERTICAL_VIEW_DISTANCE.get();
-        int radius = configured < 0 ? (Math.max(0, horizontalRadius) + 1) / 2 : configured;
-        return SectionVerticalWindow.radiusY(sectionsCount, radius);
+        return SectionVerticalWindow.radiusY(sectionsCount, horizontalRadius);
     }
 
     private void updateView(UUID viewId, SectionTrackingView newView) {
@@ -1907,6 +1909,7 @@ public final class SectionRuntime {
 
     public void removeView(UUID viewId) {
         this.sentVerticalRadius.remove(viewId);
+        this.viewRingStates.remove(viewId);
         SectionTrackingView view = this.views.remove(viewId);
         if (view == null) {
             return;
@@ -2378,6 +2381,24 @@ public final class SectionRuntime {
      * admitted a few at a time in visibility order (VisibilityOrder: what the players can see first,
      * the 3x3x3 around them always first), re-ordered as players move.
      */
+    /** A player's view rings and centre section: the generation rule of its view wishes (ringVerdict). */
+    private record ViewRingState(long center, ViewRings rings) {
+    }
+
+    private final java.util.Map<UUID, ViewRingState> viewRingStates = new java.util.HashMap<>();
+    /** Sections visible from some player within its outer ring (VisibilityOrder), rebuilt with the order. */
+    private it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap visibleDepths =
+            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+
+    private enum RingVerdict {
+        /** Generate now. */
+        ADMIT,
+        /** Not yet: the wish stays until a later order (an outer section that no player can see yet). */
+        KEEP,
+        /** Never for this view: the wish is dropped. */
+        DROP
+    }
+
     private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet viewGenerationWishes =
             new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
     /** Open-face masks of generated sections (VisibilityOrder.World#openFaces), dropped when they change. */
@@ -2454,22 +2475,107 @@ public final class SectionRuntime {
         }
     }
 
+    /**
+     * The generation rule of a view wish, by the nearest ring over the players. Inner sections are
+     * always generated. Outer sections are generated only where a player can see them (they wait
+     * otherwise). Far sections are generated only where the column's surface reaches the section or
+     * lies above its bottom (the air above the surface included); a section entirely below the
+     * surface is dropped, because the surface does not move.
+     */
+    private RingVerdict ringVerdict(long pos) {
+        if (this.viewRingStates.isEmpty()) {
+            return RingVerdict.ADMIT;
+        }
+        boolean outerWait = false;
+        boolean farCandidate = false;
+        for (ViewRingState state : this.viewRingStates.values()) {
+            switch (state.rings().ringOf(sectionDistance(pos, state.center()))) {
+                case INNER -> {
+                    return RingVerdict.ADMIT;
+                }
+                case OUTER -> {
+                    if (this.visibleDepths.containsKey(pos)) {
+                        return RingVerdict.ADMIT;
+                    }
+                    outerWait = true;
+                }
+                case FAR -> farCandidate = true;
+                case NONE -> {
+                }
+            }
+        }
+        if (outerWait) {
+            return RingVerdict.KEEP;
+        }
+        return farCandidate ? this.farVerdict(pos) : RingVerdict.DROP;
+    }
+
+    /** Chebyshev distance in sections: the rings are cubes, so vertical and horizontal extents match. */
+    private static int sectionDistance(long pos, long center) {
+        return Math.max(
+                Math.abs(SectionPosKey.x(pos) - SectionPosKey.x(center)),
+                Math.max(
+                        Math.abs(SectionPosKey.y(pos) - SectionPosKey.y(center)),
+                        Math.abs(SectionPosKey.z(pos) - SectionPosKey.z(center))));
+    }
+
+    /** Far-ring rule: the section's top reaches the column's lowest surface (sections above it included). */
+    private RingVerdict farVerdict(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
+        if (metadata == null) {
+            if (!this.ensureFreshColumnMetadata(chunkKey)) {
+                return RingVerdict.KEEP;
+            }
+            metadata = this.peekColumnMetadata(chunkKey);
+            if (metadata == null) {
+                return RingVerdict.KEEP;
+            }
+        }
+        int lowestSurface = Integer.MAX_VALUE;
+        try {
+            for (int localZ = 0; localZ < 16; localZ++) {
+                for (int localX = 0; localX < 16; localX++) {
+                    lowestSurface = Math.min(lowestSurface,
+                            metadata.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ));
+                }
+            }
+        } catch (ColumnMetadataUnavailableException ignored) {
+            return RingVerdict.KEEP;
+        }
+        int sectionTop = SectionPos.sectionToBlockCoord(SectionPosKey.y(pos)) + 16;
+        return sectionTop >= lowestSurface ? RingVerdict.ADMIT : RingVerdict.DROP;
+    }
+
     /** Requests the wishes among {@code order} that are still in view, up to {@code capacity}. */
     private int admit(long[] order, int capacity) {
         int admitted = 0;
+        boolean ordered = capacity != Integer.MAX_VALUE;
         this.admittingViewGeneration = true;
         try {
             for (long pos : order) {
                 if (admitted >= capacity) {
                     break;
                 }
-                if (!this.viewGenerationWishes.remove(pos) && capacity != Integer.MAX_VALUE) {
+                if (ordered && !this.viewGenerationWishes.contains(pos)) {
                     continue;
                 }
                 SectionHolder holder = this.sectionMap.getSection(pos);
                 if (holder == null || holder.getTicketLevel() > SectionLevel.FULL_SECTION_LEVEL) {
+                    this.viewGenerationWishes.remove(pos);
                     continue;
                 }
+                if (ordered) {
+                    RingVerdict verdict = this.ringVerdict(pos);
+                    if (verdict == RingVerdict.KEEP) {
+                        continue;
+                    }
+                    if (verdict == RingVerdict.DROP) {
+                        this.viewGenerationWishes.remove(pos);
+                        continue;
+                    }
+                }
+                this.viewGenerationWishes.remove(pos);
                 if (this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW)) {
                     admitted++;
                     // Ordered admissions only (players online): those are cancelled when they leave the view.
@@ -2508,8 +2614,12 @@ public final class SectionRuntime {
         };
         for (int index = 0; index < players.size(); index++) {
             ServerPlayer player = players.get(index);
-            int radius = Mth.clamp(player.requestedViewDistance(), 2,
-                    Math.max(2, this.level.getServer().getPlayerList().getViewDistance()));
+            // What a player can see is searched out to its outer ring (the far ring is surface-only).
+            ViewRingState ringState = this.viewRingStates.get(player.getUUID());
+            int radius = ringState != null
+                    ? ringState.rings().outer()
+                    : Mth.clamp(player.requestedViewDistance(), 2,
+                            Math.max(2, this.level.getServer().getPlayerList().getViewDistance()));
             long center = SectionPos.asLong(player.blockPosition());
             VisibilityOrder.depths(center, radius, verticalRadius(radius, sectionsCount), world)
                     .long2IntEntrySet().forEach(entry -> {
@@ -2526,6 +2636,7 @@ public final class SectionRuntime {
             predicted[index] = new double[] {ahead.x / 16.0, ahead.y / 16.0, ahead.z / 16.0};
         }
 
+        this.visibleDepths = depths;
         long[] order = this.viewGenerationWishes.toLongArray();
         long[] keys = new long[order.length];
         for (int index = 0; index < order.length; index++) {
