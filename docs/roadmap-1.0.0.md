@@ -1,0 +1,188 @@
+# MaxY 1.0.0 工程路线
+
+> 派生的计划文档，不是设计目标。目标以 `docs/design.md` 为准；本路线中需要改设计目标的地方（见第 0 节）必须由用户确认后再修订 design。
+> 基线：`master` @ `4973716`，版本 `0.1.0-a-1120`，MC 1.21.1 / NeoForge 21.1.265。
+
+## 0. 1.0.0 目标与它和当前设计的冲突
+
+1.0.0 两个支柱：
+
+- **A. 无上下限 Y**：Y 范围与 X/Z 同级；无限向上、无限向下的地形生成；任意高度可放置方块、实体可正常活动。
+- **B. 三圈视距**：
+  - 内圈 `innerViewDistance`：水平 + 垂直范围内**所有**区段完整生成并加载（唯一完整生成的圈，tick/模拟只发生在这里）；
+  - 外圈 `outerViewDistance`（= 原版 view-distance，对应现在的“优先加载”）：只生成并加载**可视**区段；
+  - 超距离 `farViewDistance`：只生成**含地表的区段**和其上的**空气区段**；
+  - 三圈是互不重叠的环（内圈盒 / 外圈环 / 超距离环），每个区段只按所在环的规则处理。
+
+与 `design.md` 冲突、需要改设计目标的条目：
+
+| design 条目 | 现状 | 1.0 需要 |
+|---|---|---|
+| 1.2 “不实现物理无限 Y，受 BlockPos 12 位 Y 打包约束” | 非目标 | 改为目标（见 D0） |
+| 1.3-9 / 10.2 `getSections()` 返回 `getSectionsCount()` 长度 dense 数组 | 现行契约 | 无限高时不可能（每列数组长度无界），必须改为“列窗口”语义（见 A2） |
+| 9.1 客户端 dense `LevelChunkSection[]` + air proxy | 现行兼容模式 | 客户端也要变成相机附近的垂直窗口 |
+| 4.6 C4 兼容例外（dense 数组、full light packet、dense mask） | 允许 | 全部要变成窗口化，例外清单需要重写 |
+| 4.5 view / simulation 两层 | 现行 | 变为 inner / outer / far 三圈 + simulation |
+
+## 1. 必须先拍板的决策（阻塞 A）
+
+### D0：坐标打包（最大的硬约束）
+
+**已决定（2026-11-22）**：1.0 三坐标限制为 ±1,000,000，沿用 64 位 `asLong` 接口；遵守下文“D0-升级路径”的存档规则，2.0 再考虑 128 位。
+
+原版 `BlockPos.asLong` 是 X 26 位 / Z 26 位 / Y 12 位，正好 64 位。Y 的 ±2048 就来自这里。它不只是存档格式：光照引擎、寻路、流体、POI、tick、网络 `writeBlockPos`、大量 mod（Lithium、C2ME、Sodium 的部分路径）都把 `long` 当方块 key。
+
+**X/Z 保持 ±3000 万、Y 也到 ±3000 万，在 64 位 long 里做不到**（需要 78 位）。可选方案：
+
+| 方案 | X/Z 范围 | Y 范围 | 代价 | 判断 |
+|---|---|---|---|---|
+| **P1 对称重打包 21/21/21** | ±1,048,575 | ±1,048,575 | `@Overwrite` `BlockPos` 的 pack/unpack 静态方法 + 字节码扫描所有内联了 `PACKED_*` 常量的类；世界边界默认值降到 ~1M；所有维度一起生效 | **推荐**：字面满足“Y 与 X/Z 相同”，改动集中、可验证 |
+| P2 非对称 24/16/24 | ±8.3M | ±32,767 | 同 P1 | Y 不算“无限”，只是比现在大 16 倍 |
+| P3 128 位坐标（两个 long / 自定义 key） | ±30M | ±30M（需同时加宽 SectionPos） | 见下方 D0-P3 | 可行，工作量最大，性能和 mod 兼容需验证 |
+| P4 垂直分片（每 4096 高一个子空间，无缝拼接） | ±30M | 理论无限 | 跨片光照/实体/渲染/红石都要桥接 | 研究级，不进 1.0 |
+
+**D0-P3：128 位坐标的实际范围**（2026-11-22 对 NeoForge 21.1.265 源码与 jar 的扫描，正则统计，偏低估）：
+
+- Java 没有 128 位基本类型，`BlockPos.asLong()` 的返回类型也不能改（所有调用方按 `long` 编译）。做法只能是：把每个使用打包 long 的调用点改成两个 long 或自定义 key（例如 `(long hi, long lo)` 开放寻址表），`asLong` 在可打包范围外**直接抛异常**，让没改到的调用方在测试中崩溃，而不是静默算错（Y 回绕到别的位置）。
+- 原版 `BlockPos` 打包用法：约 29 个文件 / 76 处，其中光照引擎 33 处（`world/level/lighting`），其余是 levelgen、寻路、客户端预测、网络编码等。
+- 只加宽 BlockPos 不够：`SectionPos.asLong` 是 22/20/22，区段 Y 只有 ±524,288（方块 ±8.4M）。Y 要到 ±30M 需要区段 Y 22 位，SectionPos 也超 64 位。原版 SectionPos 打包用法约 38 个文件 / 132 处（光照 43、实体区段存储 19、ChunkMap 14、POI 10、区块存储 10），MaxY 自身 58 个文件（`SectionPosKey` 同布局）。
+- 折中：BlockPos 改 128 位、SectionPos 不动 → Y ±8.4M、X/Z ±30M，改动量约为全加宽的 1/3。
+- mod：Sodium 0.6.13 有 5 个类用打包 BlockPos（光照缓存、`RenderSectionManager` 等），Iris 0；compat 集只有 Lithostitched 1 个类。未测的性能 mod（Lithium、C2ME）预计命中最多。
+- 性能：光照引擎是热点，long 队列/集合换成双 long 结构要有基准测试，目标退化 < 10%。
+- 存档/网络：新世界格式，双端都装 MaxY，`writeBlockPos` 改为两段编码即可。
+- 估算：BlockPos 128 位 +3-4 周；再加宽 SectionPos（含 MaxY 自身）+4-6 周。
+
+**D0-升级路径：1.0 用 64 位 long，2.0 再上 128 位**（2026-11-22 扫描结论）：
+
+- 1.0 存档中的打包坐标都在 1.0 的打包范围内，旧布局 → 新类型是无损纯函数转换，前提是 1.0 的布局冻结并写入存档版本号（`level.dat` 里记录 MaxY 格式版本 + 打包布局 id）。
+- 2.0 保留 1.0 布局作为“短格式”：范围内的坐标 `asLong()`/`BlockPos.of(long)` 结果不变，只有超出范围时才走双 long。这样 1.0 存档里的 long（含第三方 mod 自己存的）原样可读，无需转换。
+- 实际落盘的打包坐标很少：
+  - MaxY：`SectionSerializer` 的 `pos`（SectionPos，只用于一致性校验）；区域文件按“区段 Y 目录 + x/z 槽位”存，不依赖打包；`column_key` 是 ChunkPos；post-processing 是区段内局部坐标。
+  - 原版：BlockPos 基本以 int 数组 / x,y,z 落盘；只有 NeoForge `LevelChunkAuxiliaryLightManager` 存了 `pos.asLong()`。
+  - 第三方 mod：可能自己存 `asLong`，靠“短格式不变”兼容。
+- 打包值参与随机种子的地方：`TheEndGatewayBlockEntity`（末地折跃门外岛放置）、`TrialSpawnerData`。短格式不变则结果不变。
+- 1.0 必须遵守的约束：MaxY 新代码落盘一律存 x/y/z 分量或带版本号，不新增 `asLong` 落盘点。
+- 若 1.0 选 P1（21/21/21），2.0 的短格式就是 21/21/21，而不是原版 26/12/26；不能在 2.0 换回原版布局，否则 mod 存档里的 long 会解错。
+
+`SectionPos.asLong`（22/20/22）在 P1 下不用改：区段坐标只要 17 位。
+`ChunkPos` 不变。双端都装 MaxY，网络编码改了也一致（design 已声明不兼容原版客户端）。存档只支持新世界（design 8.3），不需要迁移。
+
+### D1：无限方向的“内容”
+
+- 向下：推荐沿用 W2 的 `DeepBands` 思路（深层矿物/特征/熔岩按周期重复），加上低频噪声做大尺度变化，保证任意深度单区段生成 O(1)。
+- 向上：推荐默认空气（可放方块），由数据包/世界类型决定是否在高空生成内容（W1 分层就是先例）。
+- 打包极限（±1,048,575）处：推荐一层不可破坏的边界方块 + 现有 2048 噪声范围限制同类处理（取消移动、留在原地）。
+
+### D2：超距离圈的垂直范围
+
+玩家在 y=-500000 时远处地表不可见。推荐：超距离只在 `|地表 Y - 相机 Y| ≤ farVerticalDistance` 的列上生成，否则跳过。
+
+## 2. 支柱 A：无上下限 Y
+
+当前实现已经做到“内部逻辑高度无关”（design 4.6 C1-C3，P3 的 O(height) 修复）。剩下的全是**原版 facade 按世界高度分配/循环**的地方，以及 BlockPos 打包。原则：**先把所有按高度分配的东西窗口化，最后才放开高度**；放开之前每一步都能在现有 1024/2048 世界上回归。
+
+### A1 坐标打包（D0 已定：±1,000,000）
+
+- 原版 `BlockPos` 的位宽不是编译期常量：`PACKED_X_LENGTH = 1 + log2(smallestEncompassingPowerOfTwo(30000000))`，`PACKED_Y_LENGTH = 64 - X - Z`，所有 pack/unpack/offset 都读这些静态字段，其他类不会内联。所以重打包 = 在 `BlockPos` 静态初始化里把 `30000000` 改成 `1000000`（X/Z 21 位 ±1,048,575，Y 自动得到 22 位 ±2,097,151），调用方零改动。需要 spike 确认 MaxY 的 mixin 能在 `BlockPos` 首次加载前生效，不行就用 NeoForge coremod。
+- 连带自动变化：`DimensionType.BITS_FOR_Y = BlockPos.PACKED_Y_LENGTH`，`MIN_Y/MAX_Y` 随之放大到约 ±2,097,000，原版高度校验上限自动放开。
+- 原版里唯一自带布局的是光照的 `SpatialLongSet.InternalMap`（自己按 25/14/25 切位），它只把每个分量最低 2 位当分组 key，打包/解包互逆，与实际布局无关，不用改。
+- 必须做的逻辑限制：三轴都在 ±1,000,000 处截断（X/Z 超过 ±1,048,575 会回绕到别处）。`Level.isInWorldBounds` / `isInSpawnableBounds` / `isOutsideBuildHeight`、`Level.MAX_LEVEL_SIZE`、`WorldBorder` 上限、`ServerGamePacketListenerImpl` 的坐标夹取、`/tp` 参数范围 / `isInSpawnableBounds` / `isOutsideBuildHeight`、`WorldBorder` 上限、`ServerGamePacketListenerImpl` 的坐标夹取、`/tp` 参数范围改到新极限。
+- 工具：`scripts/` 下加一个对 `run/mods` 所有 jar 的字节码扫描，找出不经 `BlockPos` 方法、自己对打包 long 做移位/掩码的代码（只有这类需要改），逐个处理或列入不兼容名单。已扫：Iris 0；Sodium 5 个类引用打包 BlockPos，需确认是否只调方法；compat 集只有 Lithostitched 1 个类。Lithium、C2ME 待扫。
+- 存档规则（见 D0-升级路径）：`level.dat` 写 MaxY 格式版本 + 打包布局 id；新代码落盘不新增 `asLong`。
+- 验收：GameTest 在 x/y/z = ±1,000,000 往返 `asLong`/`of`；光照、流体、POI、方块 tick、网络方块更新在极限坐标正确。
+
+### A2 列 facade 窗口化（核心工作量）
+
+现在 `LevelChunk.sections` 长度 = `getSectionsCount()`。无限高时必须改为**每列一个动态窗口**：
+
+- 每个 `ChunkAccess` 自己就是 `LevelHeightAccessor`；让 MaxY 管理的列报告 `[windowMin, windowMax)` = 该列已加载区段的包围范围（+ 余量），`sections` 数组按窗口重分配。原版“从 min 到 max 循环”的代码自动变成 O(窗口)。
+- 维度级 `Level.getMinBuildHeight/getMaxBuildHeight` 返回打包极限（逻辑范围），`DimensionType` 的 4064 校验绕开；**任何按维度高度分配数组的代码都必须在 A2 之前被找出并改掉**。
+- 已知要改的原版分配点：`LevelChunk`/`ProtoChunk` sections、`ChunkHolder.changedBlocksPerSection`、`Heightmap`（位宽由高度决定，且 `update` 向下扫描到 minBuildHeight）、`ChunkSkyLightSources`、`ClientboundLevelChunkPacketData` 的整列缓冲、biome 包、客户端 `ClientChunkCache`、原版 `ViewArea`、`LevelChunk` 构造器、结构 `getBaseHeight`、`NoiseChunk` 的 cell 数、`BlockPos.betweenClosed` 全高循环（爆炸、信标、生成搜索等）。
+- 风险点：同一列里两个玩家 Y 相距很远时窗口会被撑大。1.0 处理：窗口跨度上限（按两倍垂直视距），超出时该列视为两个窗口中的一个“主窗口”，另一侧的访问走 `SectionAccess` 稀疏路径（原版代码看到空气）。这个需要先做一个 spike 验证 mod 不会因 `getSectionIndex` 越界崩溃。
+- design 4.6 静态契约扫描扩展到 facade：新增禁止模式“`getSectionsCount()`/`getMinBuildHeight()` 用于数组长度”。
+- 验收：在 `height=2048` 世界上开启窗口模式，全部 GameTest（当前 161）、compat probe（tb/litho/ru/yung）0 mismatch，内存随已加载区段数增长而非随高度增长。
+
+### A3 Heightmap / 天空光
+
+- Heightmap 值域改为 32 位（不再 `ceillog2(height)`），`update` 向下搜索只走已加载区段，到底仍未找到时回落到 `ColumnMetadata` 的生成期值（未加载 = 生成期状态）。这同时收尾现有 open item“hole heightmap”。
+- 天空光：`SectionSkyLightSources` 已是 per-column sourceY 模型、`defaultSkyLight` 按 Y 给默认值，基本可直接用；需要确认 `darkTop` 和客户端 `ClientSkyDataMixin` 在窗口模式下不读窗口外。
+
+### A4 生成：无限向下 / 向上
+
+- `ColumnNoiseWindow`（每列 ≤2048 窗口）保持：它锚定在地表附近，决定 heightmap/profile；窗口外区段已经是“自己评估真实噪声”或“窗口顶以上为空气”。需要新增的是**周期性深层**：窗口底以下按 D1 规则生成，任何 Y 的单区段成本 O(1)，不能依赖从窗口底向下累积的状态。
+- 新世界类型 `maxy:infinite`（可选沿用 W1/W2 的预设机制）：原版地表 + 无限深层 + 无限天空。
+- 结构：`getBaseHeight` 已在 2048 窗口内；深层结构（要塞/矿井）按深层带复用 `TierContext`/`HeightBand` 的“带内原生坐标”做法。
+- 持久化：`MaxYRegionFiles` 一个区段 Y 一个目录，无限 Y 下目录数无界但只建被访问过的层；建议改为 3D 区域（32×32×32 区段一个文件），减少极深/极高处的零散文件。可放 1.0 后期或 1.0.x。
+- 验收：y=±1,000,000 处生成、放置/破坏方块、重启后存档一致；同 seed 不同加载顺序结果一致（design 12）。
+
+### A5 客户端窗口化
+
+- 客户端列窗口 = 相机 Y ± 垂直视距（客户端只有一个视点，比服务端简单）。`ReceivedSections`、`FrontierFog`、`GapFog` 改为窗口内相对索引或直接用区段 Y。
+- Sodium 0.6.13：`RenderSectionManager` 本身按区段 long 稀疏存储；需要 `@Pseudo` mixin 处理遍历的世界上下界、`LevelSlice` 拷贝时的 `getSections()` 索引（memory：Sodium 走自己的 LevelSlice，原版钩子不覆盖）。Iris 阴影 pass 同样受世界上下界限制。
+- 浮点：±1M 下 float 相机相对渲染精度够用（与原版 X/Z 1M 处同级），不需要特殊处理，验收时目视检查。
+
+## 3. 支柱 B：三圈视距
+
+现状：一个 view 盒（`viewDistance` × `verticalViewDistance`），其中生成按 `VisibilityOrder` 排序（3×3×3 → 可视 → 其余）。三圈就是把“排序”变成“规则”，并新增超距离圈。
+
+### B1 配置与同步
+
+- 服务端 `Config`：`innerViewDistance`、`innerVerticalViewDistance`、`outerVerticalViewDistance`、`farViewDistance`、`farVerticalDistance`（D2）；`outerViewDistance` 直接取原版 view-distance。约束：`simulation ≤ inner ≤ outer ≤ far`，模拟距离夹到内圈。
+- 客户端请求值（`requestedViewDistance` 同理）按服务端上限夹取；`VerticalViewPayload` 扩展为三圈参数包；`MaxYConfigScreen` 加对应项。
+- 顺手清理 `Config` 里 NeoForge 模板遗留项（`logDirtBlock`、`magicNumber`、`items`）。
+
+### B2 服务端三圈 ticket 模型
+
+- `SectionTrackingView` 由一个盒变为 inner 盒 + outer 环 + far 环；`SectionDistanceManager` 的 source 只覆盖 inner 盒（完整加载 + 按 simulation 分层 tick）。
+- outer 环：可视集合 = `VisibilityOrder` 洪泛（已有），到达的区段请求生成到 FULL 并发送；不可视的不生成、不加载。
+- far 环：每列取 `ColumnMetadata` 的地表区间 `[min, max]`（含 3×3 邻列以覆盖悬崖面），生成这些区段 + 其上 `featureWriteRadiusY` 个区段（树冠等）；再往上视为空气，**不生成**，只给客户端发一个“本列 Y ≥ h 为已知空气”的标记，让雾不覆盖。
+- outer/far 区段在服务端是“生成 → 发送 → 释放”：不保留 holder（数据已在 `SectionStore`），服务端记录每个玩家已发送集合以便后续方块变化下发。否则 far 圈的服务端内存会随半径平方涨。
+- 环切换带滞回（例如退出某环 2 区段后才降级），防止边界抖动反复生成/卸载。
+- 生成确定性：只生成部分区段（可视/地表）再补全，必须与一次性完整生成结果一致 —— design 12 的顺序无关性测试需要加“先 far、再 outer、再 inner”的路径。
+
+### B3 性能工作
+
+- `orderViewGeneration` 每 5 tick 对整个 view 盒做全量 BFS，外圈半径 32、垂直 16 时约 14 万区段/玩家，不可接受 → 增量 BFS（只在面掩码变化或玩家跨区段时局部重算）。
+- 空气区段快路径：生成后全空气的区段只存一位，不建 holder、不存 `LevelChunkSection`，网络上只发标记。开放天空在 outer 环里大量是空气，这一步决定 outer 环成本。
+- far 环的生成预算单独计，优先级低于 inner/outer（`SectionGenerationScheduler` 加一级优先队列），保证近处永远先完成。
+- 保留现有 open item：列卸载时持久化 FEATURES 前的中间结果（否则在环之间来回移动会重复生成）。
+
+### B4 客户端
+
+- 客户端列缓存半径改为 far 半径；原版/Sodium 渲染距离上限 32 需要放开（mixin `Options.renderDistance` 范围、Sodium 选项），far 圈默认建议 ≤ 64 区块。
+- far 圈不是 LOD，是真实区段；更远需要 LOD（Distant Horizons 类）留到 1.x。
+- `FrontierFog`/`GapFog` 以“已知空气”标记区分“未生成”和“确定是空气”。
+
+## 4. 阶段与顺序
+
+每个阶段结束都要：编译 + 单元测试 + 全部 GameTest + compat probe 回归 + 一次用户客户端实测（Sodium/Iris）。
+
+| 阶段 | 内容 | 依赖 | 粗估 |
+|---|---|---|---|
+| **M0 收尾 0.x** | 提交/整理当前未提交项；修 open items（hole heightmap、pre-FEATURES 持久化、SampleDensityCondition 线程安全）；Config 模板清理 | — | 1 周 |
+| **M1 三圈视距（B1-B4）** | 不依赖无限 Y，在现有 2048 世界上就能做完并交付体验 | M0 | 3-4 周 |
+| **M2 决策 + spike** | 拍板 D0/D1/D2；字节码扫描工具；A2 窗口化 spike（只做 `LevelChunk.sections` + 一个 mod 集回归） | M0 | 1-2 周 |
+| **M3 列 facade 窗口化（A2/A3）** | 服务端全部按高度分配点窗口化；仍在 2048 世界上回归 | M2 | 4-6 周 |
+| **M4 客户端窗口化（A5）** | 客户端 + Sodium/Iris | M3 | 2-3 周 |
+| **M5 放开高度（A1/A4）** | BlockPos 重打包（本身很小，主要是边界截断和 mod 扫描）、维度高度放开、深层生成到 -1,000,000、`maxy:infinite` 世界类型 | M3, M4 | 3 周 |
+| **M6 1.0 验收** | 第 5 节清单；性能对比；mod 兼容名单 | 全部 | 2 周 |
+
+M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
+
+## 5. 1.0.0 验收清单
+
+- y = +1,000,000、0、-1,000,000 处：生成、放置/破坏、流体、红石、光照、实体移动/保存/重载均正确；重启后一致。
+- 服务端内存与 tick 成本只随已加载区段数增长：同一视距下 y=0 与 y=-1,000,000 的数值同级。
+- 内圈盒内区段 100% FULL；外圈只有可视区段被生成；超距离只有地表 + 其上 feature 半径区段被生成；三者无重叠（GameTest 统计每环生成集合）。
+- 不同生成顺序（far→outer→inner 与一次性 inner）结果逐方块一致。
+- 原版地表范围内与同 seed 原版一致（compat probe 0 mismatch，含 tb/litho/ru/yung 集）。
+- Sodium 0.6.13 + Iris 客户端实测：三圈加载、雾、垂直快速移动、极限坐标渲染。
+- mod 兼容名单：哪些 mod 因 BlockPos 打包或整列假设不兼容，写进发布说明。
+
+## 6. 主要风险
+
+1. **D0 是不可逆的全局改动**：改了 `BlockPos` 打包，所有维度、所有 mod 都受影响；手写位运算的 mod 会静默出错而不是崩溃 —— 字节码扫描是必须的，不能靠测试撞。
+2. **A2 是最大的工作量和兼容风险**：原版和 mod 对“列高度固定”的假设遍布各处；窗口在加载过程中变化（数组重分配）时，持有旧数组引用的代码（Sodium 的 LevelSlice、mod 缓存）可能读到过期数据。
+3. **外圈可视性**在开放地形（海面、天空）下退化为“全部”，成本取决于空气快路径能否做到几乎为零。
+4. **超距离的服务端内存**：不做“发送后释放”会随半径平方增长。
+5. **工期**：上表合计约 16-23 周；M3 的估算最不确定，以 M2 spike 结果重估。
