@@ -9,33 +9,40 @@ import org.junit.jupiter.api.Test;
 
 class ViewRingsTest {
     @Test
-    void defaultsKeepTheInnerAndFarRingsAtTheOuterRadius() {
-        ViewRings rings = ViewRings.of(10, -1, -1, 10);
+    void theDefaultsGiveOuterTenAndFarFifteenOverTheViewDistance() {
+        ViewRings rings = ViewRings.of(6, 10, 15, 6);
 
-        assertEquals(new ViewRings(10, 10, 10, 10), rings);
-        assertFalse(rings.hasFarRing(), "a far ring equal to the outer ring is off");
-    }
-
-    @Test
-    void requestsAreClampedIntoTheInvariant() {
-        // The inner ring cannot pass the outer ring, the far ring cannot fall inside it, and the
-        // simulation radius cannot exceed the inner ring.
-        ViewRings rings = ViewRings.of(10, 16, 4, 12);
-
-        assertEquals(new ViewRings(10, 10, 10, 10), rings);
-    }
-
-    @Test
-    void aFarRingBeyondTheOuterRingIsOn() {
-        ViewRings rings = ViewRings.of(10, 4, 32, 4);
-
-        assertEquals(new ViewRings(4, 4, 10, 32), rings);
+        assertEquals(new ViewRings(6, 6, 10, 15), rings);
+        assertTrue(rings.hasOuterRing());
         assertTrue(rings.hasFarRing());
     }
 
     @Test
-    void negativeSimulationAndOuterAreClampedToZero() {
-        assertEquals(new ViewRings(0, 0, 0, 0), ViewRings.of(-3, -1, -1, -5));
+    void anOuterRadiusBelowTheInnerRingCancelsTheOuterRing() {
+        ViewRings rings = ViewRings.of(10, 4, 15, 10);
+
+        assertEquals(new ViewRings(10, 10, 10, 15), rings);
+        assertFalse(rings.hasOuterRing(), "an outer radius below the inner ring must cancel the outer ring");
+        assertTrue(rings.hasFarRing(), "the far ring still starts at the outer boundary, which is the inner ring");
+    }
+
+    @Test
+    void aFarRadiusBelowTheOuterRingCancelsTheFarRing() {
+        ViewRings rings = ViewRings.of(6, 10, 8, 6);
+
+        assertEquals(new ViewRings(6, 6, 10, 10), rings);
+        assertTrue(rings.hasOuterRing());
+        assertFalse(rings.hasFarRing(), "a far radius below the outer ring must cancel the far ring");
+    }
+
+    @Test
+    void theSimulationRadiusNeverPassesTheInnerRing() {
+        assertEquals(new ViewRings(6, 6, 10, 15), ViewRings.of(6, 10, 15, 12));
+    }
+
+    @Test
+    void negativeInputsClampToZero() {
+        assertEquals(new ViewRings(0, 0, 0, 0), ViewRings.of(-3, -5, -5, -5));
     }
 
     @Test

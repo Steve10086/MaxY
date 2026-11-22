@@ -175,7 +175,8 @@
 - 旧测试编译失败：`ColumnFeaturePlanStateTest` 引用的 `ColumnFeaturePlanState` 在 `50ebbc0` 被删除，测试未删，导致 `gradlew test` 无法编译（`master` 上已有）。已删除该过期测试；单元测试 172 项全部通过。
 
 **M1 进展（2026-11-23）**：
-- B1 已完成（尚未接入运行时）：`ViewRings`（纯逻辑，不变量 `0 <= simulation <= inner <= outer <= far`，负数请求为默认：内圈跟随视距、远圈关闭）和配置项 `innerViewDistance`、`farViewDistance`（默认 -1）；5 项单元测试通过。默认值使现有运行结果不变。远圈垂直范围（D2）仍未定，暂沿用 `verticalViewDistance`。
+- 视距定义（2026-11-23 用户决定，取代 D2）：内圈 = 原版 view-distance；外圈与超距离是两个独立的服务端设置，默认 10 和 15，在同一配置窗口中以滑条设置；外圈小于内圈、超距离小于外圈时对应规则取消；三圈互斥，外圈以内不执行固定加载地表区段的逻辑；各圈竖直范围与其水平距离一致（按区段计，不单独设置，待确认）。
+- B1 已按上述定义完成（尚未接入运行时）：`ViewRings.of(viewDistance, outer, far, simulation)`，取消规则见代码；配置 `outerViewDistance`（默认 10）与 `farViewDistance`（默认 15）；单元测试 178 项通过；GameTest 仍是那 4 项已知问题。`verticalViewDistance` 仍被运行时使用，在 B2 中移除。
 - GameTest 回归：162 项，仍是那 4 个已知的分支问题（视图垂直区段数，期望 5 实际 21）。这 4 个测试与视距直接相关，B2 接入三圈后需要一并处理。
 
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。

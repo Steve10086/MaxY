@@ -1,12 +1,15 @@
 package com.maxy.section;
 
 /**
- * The three view rings of one player, horizontal radii in chunks (like the view distance): the
- * simulation radius, the inner ring (fully generated and loaded), the outer ring (the vanilla view
- * distance, visible sections only) and the far ring (surface sections and the air above them).
+ * The three view rings of one player, horizontal radii in chunks: the inner ring (the server's view
+ * distance; fully generated and loaded), the outer ring (visible sections only) and the far ring
+ * (surface sections and the air above them). The rings do not overlap: the outer ring is the
+ * annulus from inner to outer, the far ring the annulus from outer to far. The simulation radius
+ * (entity and block ticking) never passes the inner ring.
  *
  * <p>Pure logic with no Minecraft dependency. Invariant: {@code 0 <= simulation <= inner <= outer
- * <= far}. A far ring equal to the outer ring is off.</p>
+ * <= far}. A ring whose requested radius does not extend past the ring inside it is cancelled: its
+ * radius collapses onto the inner boundary, so it covers nothing.</p>
  */
 public record ViewRings(int simulation, int inner, int outer, int far) {
     public ViewRings {
@@ -17,19 +20,24 @@ public record ViewRings(int simulation, int inner, int outer, int far) {
     }
 
     /**
-     * Rings from requested values. A negative request means "the default": the inner ring follows the
-     * outer ring and the far ring is off. Requests are clamped into the invariant: inner to at most
-     * outer, far to at least outer, simulation to at most inner.
+     * Rings from the server's view distance and the configured outer and far radii. An outer radius
+     * below the inner ring cancels the outer ring; a far radius below the outer ring cancels the far
+     * ring. The simulation request is clamped to the inner ring.
      */
-    public static ViewRings of(int outer, int requestedInner, int requestedFar, int requestedSimulation) {
-        int clampedOuter = Math.max(0, outer);
-        int inner = requestedInner < 0 ? clampedOuter : Math.min(requestedInner, clampedOuter);
-        int far = requestedFar < 0 ? clampedOuter : Math.max(requestedFar, clampedOuter);
+    public static ViewRings of(int viewDistance, int requestedOuter, int requestedFar, int requestedSimulation) {
+        int inner = Math.max(0, viewDistance);
+        int outer = Math.max(inner, requestedOuter);
+        int far = Math.max(outer, requestedFar);
         int simulation = Math.min(Math.max(0, requestedSimulation), inner);
-        return new ViewRings(simulation, inner, clampedOuter, far);
+        return new ViewRings(simulation, inner, outer, far);
     }
 
-    /** Whether the far ring reaches beyond the outer ring. */
+    /** Whether the outer ring covers anything (its radius reaches past the inner ring). */
+    public boolean hasOuterRing() {
+        return this.outer > this.inner;
+    }
+
+    /** Whether the far ring covers anything (its radius reaches past the outer ring). */
     public boolean hasFarRing() {
         return this.far > this.outer;
     }

@@ -67,15 +67,15 @@ public class Config {
                     + "-1 = half the view distance (rounded up). Never more than the level's height allows.")
             .defineInRange("verticalViewDistance", -1, -1, 128);
 
-    public static final ModConfigSpec.IntValue INNER_VIEW_DISTANCE = BUILDER
-            .comment("Inner view ring in chunks: every section inside it is generated and loaded, and only it is "
-                    + "simulated. -1 = the view distance (the outer ring). Clamped to the view distance.")
-            .defineInRange("innerViewDistance", -1, -1, 128);
+    public static final ModConfigSpec.IntValue OUTER_VIEW_DISTANCE = BUILDER
+            .comment("Outer view ring in chunks, outside the inner ring (the vanilla view distance): only the sections "
+                    + "players can see are generated and loaded there. Below the view distance, the outer ring is cancelled.")
+            .defineInRange("outerViewDistance", 10, 0, 128);
 
     public static final ModConfigSpec.IntValue FAR_VIEW_DISTANCE = BUILDER
-            .comment("Far view ring in chunks: only sections holding the surface and the air above them are "
-                    + "generated out here. -1 = off (the far ring equals the view distance). At least the view distance.")
-            .defineInRange("farViewDistance", -1, -1, 128);
+            .comment("Far view ring in chunks, outside the outer ring: only sections holding the surface and the air "
+                    + "above them are generated there. Below the outer ring, the far ring is cancelled.")
+            .defineInRange("farViewDistance", 15, 0, 128);
 
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")
