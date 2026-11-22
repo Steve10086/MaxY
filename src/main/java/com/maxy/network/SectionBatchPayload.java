@@ -76,7 +76,7 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
     }
 
     public static boolean supports(ServerPlayer player) {
-        return player.connection.hasChannel(TYPE);
+        return PlayerChannels.hasChannel(player, TYPE);
     }
 
     /** Queues {@code changed} (section positions of {@code chunk}) for {@code players}' batches. */

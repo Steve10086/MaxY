@@ -36,7 +36,7 @@ public record VerticalViewPayload(int sections) implements CustomPacketPayload {
 
     /** Sends {@code sections} if the client takes the payload (its channels may not be known yet). */
     public static boolean send(ServerPlayer player, int sections) {
-        if (!player.connection.hasChannel(TYPE)) {
+        if (!PlayerChannels.hasChannel(player, TYPE)) {
             return false;
         }
         PacketDistributor.sendToPlayer(player, new VerticalViewPayload(sections));

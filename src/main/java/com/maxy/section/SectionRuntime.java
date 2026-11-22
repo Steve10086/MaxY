@@ -1871,6 +1871,81 @@ public final class SectionRuntime {
         this.views.put(viewId, newView);
     }
 
+    /**
+     * A view's holders by ring, for checks and reports (MaxYViewTest): inner sections in range and
+     * loaded; outer holders, how many are loaded, the outer sections the visibility search reaches
+     * (visibleOuter should equal outerHolders) and the outer ring's cell count; far holders, how
+     * many are loaded, and far columns whose surface is not known yet.
+     */
+    public record ViewReport(
+            int innerTotal, int innerLoaded, int outerHolders, int outerLoaded, int visibleOuter,
+            int outerRingCells, int farHolders, int farLoaded, int pendingFarColumns) {
+    }
+
+    @Nullable
+    public ViewReport viewReport(UUID viewId) {
+        ViewRingState state = this.viewRingStates.get(viewId);
+        if (state == null) {
+            return null;
+        }
+        ViewRings rings = state.rings();
+        long center = state.center();
+        int centerX = SectionPosKey.x(center);
+        int centerY = SectionPosKey.y(center);
+        int centerZ = SectionPosKey.z(center);
+        int innerTotal = 0;
+        int innerLoaded = 0;
+        int outerRingCells = 0;
+        int inner = rings.inner();
+        int outer = rings.outer();
+        for (int dz = -outer; dz <= outer; dz++) {
+            for (int dx = -outer; dx <= outer; dx++) {
+                for (int dy = -outer; dy <= outer; dy++) {
+                    int distance = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+                    long pos = SectionPosKey.asLong(centerX + dx, centerY + dy, centerZ + dz);
+                    if (!this.isSectionYInRange(pos)) {
+                        continue;
+                    }
+                    if (distance <= inner) {
+                        innerTotal++;
+                        if (this.isSectionLoaded(pos)) {
+                            innerLoaded++;
+                        }
+                    } else if (distance <= outer) {
+                        outerRingCells++;
+                    }
+                }
+            }
+        }
+        LongOpenHashSet outerPositions = this.outerRingStates.containsKey(viewId)
+                ? this.outerRingStates.get(viewId).positions()
+                : new LongOpenHashSet();
+        int outerLoaded = 0;
+        for (long pos : outerPositions) {
+            if (this.isSectionLoaded(pos)) {
+                outerLoaded++;
+            }
+        }
+        int visibleOuter = 0;
+        for (long pos : this.visibleDepths.keySet()) {
+            if (rings.ringOf(sectionDistance(pos, center)) == ViewRings.Ring.OUTER) {
+                visibleOuter++;
+            }
+        }
+        FarRingState far = this.farRingStates.get(viewId);
+        int farHolders = far == null ? 0 : far.positions().size();
+        int farLoaded = 0;
+        if (far != null) {
+            for (long pos : far.positions()) {
+                if (this.isSectionLoaded(pos)) {
+                    farLoaded++;
+                }
+            }
+        }
+        return new ViewReport(innerTotal, innerLoaded, outerPositions.size(), outerLoaded, visibleOuter,
+                outerRingCells, farHolders, farLoaded, far == null ? 0 : far.pendingColumns());
+    }
+
     /** A player's far-ring holders, the centre and rings they were computed for, and the retry state. */
     private record FarRingState(
             long center, ViewRings rings, it.unimi.dsi.fastutil.longs.LongOpenHashSet positions,
@@ -1899,12 +1974,12 @@ public final class SectionRuntime {
                 previous == null ? new it.unimi.dsi.fastutil.longs.LongOpenHashSet() : previous.positions();
         for (long pos : previousPositions) {
             if (!result.positions().contains(pos)) {
-                this.removePlayerView(pos, viewId);
+                this.removeRingHolder(pos, viewId);
             }
         }
         for (long pos : result.positions()) {
             if (!previousPositions.contains(pos)) {
-                this.addPlayerView(pos, viewId);
+                this.addRingHolder(pos, viewId);
             }
         }
         this.farRingStates.put(viewId, new FarRingState(
@@ -1990,13 +2065,13 @@ public final class SectionRuntime {
         FarRingState far = this.farRingStates.remove(viewId);
         if (far != null) {
             for (long pos : far.positions()) {
-                this.removePlayerView(pos, viewId);
+                this.removeRingHolder(pos, viewId);
             }
         }
         OuterRingState outer = this.outerRingStates.remove(viewId);
         if (outer != null) {
             for (long pos : outer.positions()) {
-                this.removePlayerView(pos, viewId);
+                this.removeRingHolder(pos, viewId);
             }
         }
         SectionTrackingView view = this.views.remove(viewId);
@@ -2013,6 +2088,36 @@ public final class SectionRuntime {
         this.viewLevels.remove(viewId);
     }
 
+    /**
+     * Columns held by player-view holders: a holder's column stays loaded (a START ticket at radius 0,
+     * which loads the chunk at full status without ticking it) while any holder of it exists. Vanilla's
+     * view distance does not reach the far ring, so without this its columns never load.
+     */
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap viewColumnRefs =
+            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+
+    private void retainViewColumn(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        if (this.viewColumnRefs.addTo(chunkKey, 1) == 0) {
+            this.level.getChunkSource().addRegionTicket(
+                    net.minecraft.server.level.TicketType.START, new ChunkPos(chunkKey), 0,
+                    net.minecraft.util.Unit.INSTANCE);
+        }
+    }
+
+    private void releaseViewColumn(long pos) {
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        int refs = this.viewColumnRefs.get(chunkKey) - 1;
+        if (refs > 0) {
+            this.viewColumnRefs.put(chunkKey, refs);
+            return;
+        }
+        this.viewColumnRefs.remove(chunkKey);
+        this.level.getChunkSource().removeRegionTicket(
+                net.minecraft.server.level.TicketType.START, new ChunkPos(chunkKey), 0,
+                net.minecraft.util.Unit.INSTANCE);
+    }
+
     private void addPlayerView(long pos, UUID viewId) {
         if (!this.isSectionYInRange(pos)) {
             return;
@@ -2025,6 +2130,26 @@ public final class SectionRuntime {
                     pos,
                     this.viewLevels.getOrDefault(viewId, VIEW_TICKET_LEVEL));
         }
+    }
+
+    /** A ring holder (outer or far): a player view whose column is kept loaded while it exists. */
+    private void addRingHolder(long pos, UUID viewId) {
+        if (!this.isSectionYInRange(pos)) {
+            return;
+        }
+        Set<UUID> viewIds = this.playerViewsBySection.get(pos);
+        if (viewIds == null || !viewIds.contains(viewId)) {
+            this.retainViewColumn(pos);
+        }
+        this.addPlayerView(pos, viewId);
+    }
+
+    private void removeRingHolder(long pos, UUID viewId) {
+        Set<UUID> viewIds = this.playerViewsBySection.get(pos);
+        if (viewIds != null && viewIds.contains(viewId)) {
+            this.releaseViewColumn(pos);
+        }
+        this.removePlayerView(pos, viewId);
     }
 
     private void removePlayerView(long pos, UUID viewId) {
@@ -2661,12 +2786,12 @@ public final class SectionRuntime {
             LongOpenHashSet previousPositions = previous == null ? new LongOpenHashSet() : previous.positions();
             for (long pos : previousPositions) {
                 if (!outer.contains(pos)) {
-                    this.removePlayerView(pos, viewId);
+                    this.removeRingHolder(pos, viewId);
                 }
             }
             for (long pos : outer) {
                 if (!previousPositions.contains(pos)) {
-                    this.addPlayerView(pos, viewId);
+                    this.addRingHolder(pos, viewId);
                 }
             }
             this.outerRingStates.put(viewId, new OuterRingState(outer));
