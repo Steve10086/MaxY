@@ -9,9 +9,16 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.maxy.section.generation.VanillaSectionTargetChunkAccess;
 
+import net.minecraft.core.Registry;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.SurfaceRules;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
+import net.minecraft.world.level.levelgen.WorldGenerationContext;
 
 /**
  * Section SURFACE passes start vanilla's per-column loop at the target section's top instead of
@@ -69,5 +76,28 @@ public abstract class SurfaceSystemMixin {
     @ModifyVariable(method = "buildSurface", at = @At(value = "STORE", ordinal = 0), index = 25)
     private int maxy$seedWaterHeight(int value, @Local(argsOnly = true) ChunkAccess chunk) {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededWaterHeight(value) : value;
+    }
+
+    /**
+     * The section SURFACE passes of one column share its NoiseChunk and run on different worker
+     * threads. Surface rule conditions can sample density functions on it (Lithostitched's
+     * SampleDensityCondition), whose caches are not thread-safe, so the whole pass holds the chunk's
+     * monitor. Columns stay parallel; only the passes of one column wait for each other.
+     * ponytail: column-wide lock; per-density-function locks if SURFACE throughput matters.
+     */
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "buildSurface")
+    private void maxy$serialiseSharedNoise(
+            RandomState randomState,
+            BiomeManager biomeManager,
+            Registry<Biome> biomes,
+            boolean useLegacyRandomSource,
+            WorldGenerationContext context,
+            ChunkAccess chunk,
+            NoiseChunk noiseChunk,
+            SurfaceRules.RuleSource ruleSource,
+            Operation<Void> original) {
+        synchronized (noiseChunk) {
+            original.call(randomState, biomeManager, biomes, useLegacyRandomSource, context, chunk, noiseChunk, ruleSource);
+        }
     }
 }
