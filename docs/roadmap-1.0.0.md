@@ -174,6 +174,10 @@
 - pre-FEATURES 持久化：已实现（2026-11-22）。window 中 pre-FEATURES 的内容只有 CARVERS 快照（NOISE/SURFACE 不发布），FEATURES 的邻居和本区段都读它。区块卸载时把该列的 CARVERS 快照按区段 Y 写入 `maxy_carver_snapshots`（`CarverSnapshotStorage`，每列一条记录，序列化复用 `SectionSerializer.encodeSection`），加载时恢复到 window；已装入（内存或磁盘）的区段跳过恢复。卸载只在本会话写过或恢复过记录的列上删除记录。测试：`CarverSnapshotStorageGameTests` 通过（重开后按列读回、删除不影响邻列）。端到端验证（2026-11-23，专用开发服务器，RCON 驱动，`/maxy carvertest`）：区块 (1700,1700)、区段 Y=-3 装入后，Y=-2 的 CARVERS 快照留在 window；列卸载后快照从 window 消失（卸载后 2 秒检查），重新加载后从磁盘恢复，哈希与卸载前一致（`1cb2e8e1…`）；FEATURES 改动 32 个方块，最终哈希 `e9abc1e6…`。关闭持久化的对照服（相同种子和脚本）得到相同的最终哈希，结果一致。过程中修正了两个测试缺陷：Y=4/5 为空气，比较无意义（现已加 changedByFeatures 指标）；卸载事件略晚于 `hasChunk`，测试需要等待 40 tick。
 - 旧测试编译失败：`ColumnFeaturePlanStateTest` 引用的 `ColumnFeaturePlanState` 在 `50ebbc0` 被删除，测试未删，导致 `gradlew test` 无法编译（`master` 上已有）。已删除该过期测试；单元测试 172 项全部通过。
 
+**M1 进展（2026-11-23）**：
+- B1 已完成（尚未接入运行时）：`ViewRings`（纯逻辑，不变量 `0 <= simulation <= inner <= outer <= far`，负数请求为默认：内圈跟随视距、远圈关闭）和配置项 `innerViewDistance`、`farViewDistance`（默认 -1）；5 项单元测试通过。默认值使现有运行结果不变。远圈垂直范围（D2）仍未定，暂沿用 `verticalViewDistance`。
+- GameTest 回归：162 项，仍是那 4 个已知的分支问题（视图垂直区段数，期望 5 实际 21）。这 4 个测试与视距直接相关，B2 接入三圈后需要一并处理。
+
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
 
 ## 5. 1.0.0 验收清单
