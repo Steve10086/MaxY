@@ -1773,14 +1773,15 @@ public final class SectionRuntime {
         // the far ring, so its holders exist for every ring; generation is gated per ring (ringVerdict).
         ViewRings rings = ViewRings.of(
                 viewRadius, Config.OUTER_VIEW_DISTANCE.get(), Config.FAR_VIEW_DISTANCE.get(), simulationRadius);
-        int verticalRadius = verticalRadius(rings.outer(), this.level.getSectionsCount());
+        int verticalRadius = verticalRadius(rings.inner(), this.level.getSectionsCount());
         this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
-        // The view box is the outer ring; the far ring holds only the sections its surface reaches.
+        // The view box is the inner ring. The outer ring holds the sections a player can see
+        // (refreshVisibility) and the far ring the sections its surface reaches (updateFarRing).
         this.updateView(
                 player.getUUID(),
                 centerSectionPos,
-                rings.outer(),
-                verticalRadius,
+                rings.inner(),
+                verticalRadius(rings.inner(), this.level.getSectionsCount()),
                 rings.simulation());
         this.updateFarRing(player.getUUID(), centerSectionPos, rings);
         Integer sent = this.sentVerticalRadius.get(player.getUUID());
@@ -1989,6 +1990,12 @@ public final class SectionRuntime {
         FarRingState far = this.farRingStates.remove(viewId);
         if (far != null) {
             for (long pos : far.positions()) {
+                this.removePlayerView(pos, viewId);
+            }
+        }
+        OuterRingState outer = this.outerRingStates.remove(viewId);
+        if (outer != null) {
+            for (long pos : outer.positions()) {
                 this.removePlayerView(pos, viewId);
             }
         }
@@ -2346,6 +2353,7 @@ public final class SectionRuntime {
             }
             this.scheduleUnloads(changed);
         }
+        this.refreshVisibility();
         this.admitViewGeneration();
 
         int batchSize = budgetMs;
@@ -2463,22 +2471,25 @@ public final class SectionRuntime {
      * admitted a few at a time in visibility order (VisibilityOrder: what the players can see first,
      * the 3x3x3 around them always first), re-ordered as players move.
      */
-    /** A player's view rings and centre section: the generation rule of its view wishes (ringVerdict). */
+    /** A player's view rings and centre section. */
     private record ViewRingState(long center, ViewRings rings) {
     }
 
     private final java.util.Map<UUID, ViewRingState> viewRingStates = new java.util.HashMap<>();
-    /** Sections visible from some player within its outer ring (VisibilityOrder), rebuilt with the order. */
-    private it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap visibleDepths =
-            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    /** Each player's visibility search (VisibilityOrder) out to its outer ring, merged: min depth per section. */
+    private it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap visibleDepths = noVisibility();
 
-    private enum RingVerdict {
-        /** Generate now. */
-        ADMIT,
-        /** Not yet: the wish stays until a later order (an outer section that no player can see yet). */
-        KEEP,
-        /** Never for this view: the wish is dropped. */
-        DROP
+    /** Outer-ring holders of a player: the outer-ring sections its visibility search reaches. */
+    private record OuterRingState(LongOpenHashSet positions) {
+    }
+
+    private final java.util.Map<UUID, OuterRingState> outerRingStates = new java.util.HashMap<>();
+    private long visibilityRefreshTick = Long.MIN_VALUE / 2;
+
+    private static it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap noVisibility() {
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        depths.defaultReturnValue(Integer.MAX_VALUE);
+        return depths;
     }
 
     private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet viewGenerationWishes =
@@ -2557,41 +2568,6 @@ public final class SectionRuntime {
         }
     }
 
-    /**
-     * The generation rule of a view wish, by the nearest ring over the players. Inner sections are
-     * always generated. Outer sections are generated only where a player can see them (they wait
-     * otherwise). Far sections have holders only where their column's surface reaches them
-     * (updateFarRing), so a far wish is admitted and any other wish is dropped.
-     */
-    private RingVerdict ringVerdict(long pos) {
-        if (this.viewRingStates.isEmpty()) {
-            return RingVerdict.ADMIT;
-        }
-        boolean outerWait = false;
-        boolean farCandidate = false;
-        for (ViewRingState state : this.viewRingStates.values()) {
-            switch (state.rings().ringOf(sectionDistance(pos, state.center()))) {
-                case INNER -> {
-                    return RingVerdict.ADMIT;
-                }
-                case OUTER -> {
-                    if (this.visibleDepths.containsKey(pos)) {
-                        return RingVerdict.ADMIT;
-                    }
-                    outerWait = true;
-                }
-                case FAR -> farCandidate = true;
-                case NONE -> {
-                }
-            }
-        }
-        if (outerWait) {
-            return RingVerdict.KEEP;
-        }
-        // A far section only has a holder when its column's surface reaches it (updateFarRing).
-        return farCandidate ? RingVerdict.ADMIT : RingVerdict.DROP;
-    }
-
     /** Chebyshev distance in sections: the rings are cubes, so vertical and horizontal extents match. */
     private static int sectionDistance(long pos, long center) {
         return Math.max(
@@ -2619,16 +2595,6 @@ public final class SectionRuntime {
                     this.viewGenerationWishes.remove(pos);
                     continue;
                 }
-                if (ordered) {
-                    RingVerdict verdict = this.ringVerdict(pos);
-                    if (verdict == RingVerdict.KEEP) {
-                        continue;
-                    }
-                    if (verdict == RingVerdict.DROP) {
-                        this.viewGenerationWishes.remove(pos);
-                        continue;
-                    }
-                }
                 this.viewGenerationWishes.remove(pos);
                 if (this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW)) {
                     admitted++;
@@ -2650,15 +2616,23 @@ public final class SectionRuntime {
      * {@link #VIEW_GENERATION_LOOKAHEAD_TICKS} ahead at their current speed, so a flying player's
      * way ahead comes before what lies behind.
      */
-    private long[] orderViewGeneration(List<ServerPlayer> players) {
+    /**
+     * Visibility, and the outer-ring holders it implies, every {@link #VIEW_GENERATION_REORDER_TICKS}.
+     * A player's search (VisibilityOrder) reaches out to its outer ring only through loaded sections:
+     * an unloaded section ends it but is itself visible. The outer-ring sections the search reaches
+     * get holders, so generation spreads as far as it is visible and no further.
+     */
+    private void refreshVisibility() {
+        if (this.viewRingStates.isEmpty()
+                || this.tickCount - this.visibilityRefreshTick < VIEW_GENERATION_REORDER_TICKS) {
+            return;
+        }
+        this.visibilityRefreshTick = this.tickCount;
         int sectionsCount = this.level.getSectionsCount();
-        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-        depths.defaultReturnValue(Integer.MAX_VALUE);
-        double[][] predicted = new double[players.size()][];
         VisibilityOrder.World world = new VisibilityOrder.World() {
             @Override
             public boolean unknown(long pos) {
-                return SectionRuntime.this.viewGenerationWishes.contains(pos) || SectionRuntime.this.isGenerationPending(pos);
+                return !SectionRuntime.this.isSectionLoaded(pos);
             }
 
             @Override
@@ -2666,21 +2640,47 @@ public final class SectionRuntime {
                 return SectionRuntime.this.openFaces(pos);
             }
         };
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap merged = noVisibility();
+        for (Map.Entry<UUID, ViewRingState> entry : this.viewRingStates.entrySet()) {
+            UUID viewId = entry.getKey();
+            ViewRingState state = entry.getValue();
+            ViewRings rings = state.rings();
+            it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = VisibilityOrder.depths(
+                    state.center(), rings.outer(), verticalRadius(rings.outer(), sectionsCount), world);
+            LongOpenHashSet outer = new LongOpenHashSet();
+            for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry depth : depths.long2IntEntrySet()) {
+                long pos = depth.getLongKey();
+                if (depth.getIntValue() < merged.get(pos)) {
+                    merged.put(pos, depth.getIntValue());
+                }
+                if (rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
+                    outer.add(pos);
+                }
+            }
+            OuterRingState previous = this.outerRingStates.get(viewId);
+            LongOpenHashSet previousPositions = previous == null ? new LongOpenHashSet() : previous.positions();
+            for (long pos : previousPositions) {
+                if (!outer.contains(pos)) {
+                    this.removePlayerView(pos, viewId);
+                }
+            }
+            for (long pos : outer) {
+                if (!previousPositions.contains(pos)) {
+                    this.addPlayerView(pos, viewId);
+                }
+            }
+            this.outerRingStates.put(viewId, new OuterRingState(outer));
+        }
+        this.visibleDepths = merged;
+    }
+
+    private long[] orderViewGeneration(List<ServerPlayer> players) {
+        int sectionsCount = this.level.getSectionsCount();
+        // What the players can see, out to their outer rings: refreshVisibility computes it.
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = this.visibleDepths;
+        double[][] predicted = new double[players.size()][];
         for (int index = 0; index < players.size(); index++) {
             ServerPlayer player = players.get(index);
-            // What a player can see is searched out to its outer ring (the far ring is surface-only).
-            ViewRingState ringState = this.viewRingStates.get(player.getUUID());
-            int radius = ringState != null
-                    ? ringState.rings().outer()
-                    : Mth.clamp(player.requestedViewDistance(), 2,
-                            Math.max(2, this.level.getServer().getPlayerList().getViewDistance()));
-            long center = SectionPos.asLong(player.blockPosition());
-            VisibilityOrder.depths(center, radius, verticalRadius(radius, sectionsCount), world)
-                    .long2IntEntrySet().forEach(entry -> {
-                        if (entry.getIntValue() < depths.get(entry.getLongKey())) {
-                            depths.put(entry.getLongKey(), entry.getIntValue());
-                        }
-                    });
             // Where the player will be, from its movement since the last order.
             net.minecraft.world.phys.Vec3 position = player.position();
             net.minecraft.world.phys.Vec3 last = this.lastPlayerPositions.put(player.getUUID(), position);
@@ -2690,7 +2690,6 @@ public final class SectionRuntime {
             predicted[index] = new double[] {ahead.x / 16.0, ahead.y / 16.0, ahead.z / 16.0};
         }
 
-        this.visibleDepths = depths;
         long[] order = this.viewGenerationWishes.toLongArray();
         long[] keys = new long[order.length];
         for (int index = 0; index < order.length; index++) {
