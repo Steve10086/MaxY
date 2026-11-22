@@ -105,7 +105,17 @@ public final class MaxYCommands {
                                                         context.getSource(),
                                                         IntegerArgumentType.getInteger(context, "x"),
                                                         IntegerArgumentType.getInteger(context, "z"),
-                                                        IntegerArgumentType.getInteger(context, "viewDistance")))))))
+                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
+                                                        1, 0))
+                                                .then(Commands.argument("players", IntegerArgumentType.integer(1, 8))
+                                                        .then(Commands.argument("spacingBlocks", IntegerArgumentType.integer(0, 100000))
+                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.start(
+                                                                        context.getSource(),
+                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
+                                                                        IntegerArgumentType.getInteger(context, "players"),
+                                                                        IntegerArgumentType.getInteger(context, "spacingBlocks")))))))))
                 .then(Commands.literal("carvertest")
                         .then(Commands.argument("chunkX", IntegerArgumentType.integer())
                                 .then(Commands.argument("chunkZ", IntegerArgumentType.integer())

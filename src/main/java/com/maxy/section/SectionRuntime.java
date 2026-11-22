@@ -1877,6 +1877,80 @@ public final class SectionRuntime {
      * (visibleOuter should equal outerHolders) and the outer ring's cell count; far holders, how
      * many are loaded, and far columns whose surface is not known yet.
      */
+    /**
+     * How shared holders are kept (MaxYViewTest with several players): positions held by more than one
+     * view, ring-set membership that disagrees with the position map, and column reference counts that
+     * disagree with the ring holders. Every count should be zero for the mismatches.
+     */
+    public record SharingReport(
+            int holderPositions, int sharedPositions, int membershipMismatches, int columnsHeld,
+            int columnRefMismatches) {
+    }
+
+    public SharingReport sharingReport() {
+        int shared = 0;
+        int membershipMismatches = 0;
+        for (Map.Entry<Long, Set<UUID>> entry : this.playerViewsBySection.entrySet()) {
+            long pos = entry.getKey();
+            Set<UUID> viewIds = entry.getValue();
+            if (viewIds.size() > 1) {
+                shared++;
+            }
+            for (UUID viewId : viewIds) {
+                if (!this.claimsSection(viewId, pos)) {
+                    membershipMismatches++;
+                }
+            }
+        }
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap expectedRefs = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        for (Map.Entry<UUID, OuterRingState> entry : this.outerRingStates.entrySet()) {
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().positions(), expectedRefs);
+        }
+        for (Map.Entry<UUID, FarRingState> entry : this.farRingStates.entrySet()) {
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().positions(), expectedRefs);
+        }
+        int refMismatches = 0;
+        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry ref : expectedRefs.long2IntEntrySet()) {
+            if (this.viewColumnRefs.get(ref.getLongKey()) != ref.getIntValue()) {
+                refMismatches++;
+            }
+        }
+        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry ref : this.viewColumnRefs.long2IntEntrySet()) {
+            if (!expectedRefs.containsKey(ref.getLongKey())) {
+                refMismatches++;
+            }
+        }
+        return new SharingReport(this.playerViewsBySection.size(), shared, membershipMismatches,
+                this.viewColumnRefs.size(), refMismatches);
+    }
+
+    /** Whether a view's sets (inner box, outer and far holders) include the position. */
+    private boolean claimsSection(UUID viewId, long pos) {
+        SectionTrackingView view = this.views.get(viewId);
+        if (view != null && view.contains(pos)) {
+            return true;
+        }
+        OuterRingState outer = this.outerRingStates.get(viewId);
+        if (outer != null && outer.positions().contains(pos)) {
+            return true;
+        }
+        FarRingState far = this.farRingStates.get(viewId);
+        return far != null && far.positions().contains(pos);
+    }
+
+    /** Ring holders of a view that the position map does not record for it; also counts their columns. */
+    private int countUnrecorded(UUID viewId, LongOpenHashSet positions, it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap refs) {
+        int unrecorded = 0;
+        for (long pos : positions) {
+            Set<UUID> viewIds = this.playerViewsBySection.get(pos);
+            if (viewIds == null || !viewIds.contains(viewId)) {
+                unrecorded++;
+            }
+            refs.addTo(SectionPosKey.chunkKey(pos), 1);
+        }
+        return unrecorded;
+    }
+
     public record ViewReport(
             int innerTotal, int innerLoaded, int outerHolders, int outerLoaded, int visibleOuter,
             int outerRingCells, int farHolders, int farLoaded, int pendingFarColumns) {
@@ -2778,7 +2852,8 @@ public final class SectionRuntime {
                 if (depth.getIntValue() < merged.get(pos)) {
                     merged.put(pos, depth.getIntValue());
                 }
-                if (rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
+                if (this.isSectionYInRange(pos)
+                        && rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
                     outer.add(pos);
                 }
             }

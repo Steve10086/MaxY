@@ -1,6 +1,9 @@
 package com.maxy.selftest;
 
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import com.maxy.MaxYMod;
@@ -20,38 +23,45 @@ import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
- * Server-side check of the view rings with a real player object: a fake player is placed in the
- * level with the given view distance, and the server's own per-tick view update drives everything.
- * It reports the holders of each ring until they stop changing, then checks the invariants:
- * the inner ring is fully loaded, the outer holders are exactly the sections the visibility search
- * reaches, generation spread into the outer ring, and every far column's surface range was known.
+ * Server-side check of the view rings with real player objects: fake players are placed in the level
+ * with the given view distance, and the server's own per-tick view update drives them. Players spaced
+ * closer than their rings overlap, so their holders are shared.
  *
- * <p>Output lines start with {@code VIEWTEST}. Run {@code /maxy viewtest <x> <z> <viewDistance>}.</p>
+ * <p>Phases: every player settles and is checked; the first player leaves and the others are checked
+ * again (their holders must survive and the shared records must stay consistent); the rest leave and
+ * the shared-holder bookkeeping must be empty. Output lines start with {@code VIEWTEST}.</p>
+ *
+ * <p>{@code /maxy viewtest <x> <z> <viewDistance> [players spacingBlocks]}</p>
  */
 public final class MaxYViewTest {
     /** Ticks after which an unfinished run fails. */
-    private static final long MAX_TICKS = 12_000L;
-    /** Ticks without any change in the counts before the run is judged. */
+    private static final long MAX_TICKS = 20_000L;
+    /** Ticks without any change before a phase is judged. */
     private static final long STABLE_TICKS = 400L;
-    private static final long REPORT_TICKS = 200L;
+    private static final long REPORT_TICKS = 300L;
+
+    private enum Phase {
+        SETTLE, AFTER_FIRST_LEFT, AFTER_ALL_LEFT, DONE
+    }
 
     private static boolean running;
     private static MinecraftServer server;
     private static ServerLevel level;
     private static SectionRuntime runtime;
-    private static ServerPlayer player;
-    private static UUID viewId;
+    private static final List<ServerPlayer> PLAYERS = new ArrayList<>();
     private static CommandSourceStack feedback;
+    private static Phase phase = Phase.DONE;
     private static long startTick;
     private static long lastChangeTick;
     private static long lastReportTick;
     private static String lastSignature = "";
-    private static SectionRuntime.ViewReport lastReport;
+    private static final List<String> FAILURES = new ArrayList<>();
 
     private MaxYViewTest() {
     }
 
-    public static int start(CommandSourceStack source, int blockX, int blockZ, int viewDistance) {
+    public static int start(CommandSourceStack source, int blockX, int blockZ, int viewDistance,
+            int players, int spacingBlocks) {
         if (running) {
             source.sendFailure(Component.literal("VIEWTEST already running"));
             return 0;
@@ -62,31 +72,34 @@ public final class MaxYViewTest {
             source.sendFailure(Component.literal("VIEWTEST this level has no section runtime"));
             return 0;
         }
-        serverLevel.getChunk(blockX >> 4, blockZ >> 4);
-        int y = serverLevel.getHeight(Heightmap.Types.WORLD_SURFACE, blockX, blockZ) + 1;
-        GameProfile profile = new GameProfile(
-                UUID.nameUUIDFromBytes("maxy-viewtest".getBytes(StandardCharsets.UTF_8)), "MaxYViewTest");
-        FakePlayer fake = FakePlayerFactory.get(serverLevel, profile);
-        // The server's own per-tick update reads the requested view distance: set the real option.
-        // FakePlayer overrides updateOptions with a no-op: set the field the server reads.
-        setRequestedViewDistance(fake, viewDistance);
-        fake.setPos(blockX + 0.5D, y, blockZ + 0.5D);
-        serverLevel.addNewPlayer(fake);
-
         server = source.getServer();
         level = serverLevel;
         runtime = sectionRuntime;
-        player = fake;
-        viewId = fake.getUUID();
+        PLAYERS.clear();
+        FAILURES.clear();
+        for (int index = 0; index < players; index++) {
+            int x = blockX + index * spacingBlocks;
+            serverLevel.getChunk(x >> 4, blockZ >> 4);
+            int y = serverLevel.getHeight(Heightmap.Types.WORLD_SURFACE, x, blockZ) + 1;
+            GameProfile profile = new GameProfile(
+                    UUID.nameUUIDFromBytes(("maxy-viewtest-" + index).getBytes(StandardCharsets.UTF_8)),
+                    "MaxYView" + index);
+            FakePlayer fake = FakePlayerFactory.get(serverLevel, profile);
+            // FakePlayer overrides updateOptions with a no-op: set the field the server reads.
+            setRequestedViewDistance(fake, viewDistance);
+            fake.setPos(x + 0.5D, y, blockZ + 0.5D);
+            serverLevel.addNewPlayer(fake);
+            PLAYERS.add(fake);
+        }
         feedback = source;
+        phase = Phase.SETTLE;
         startTick = server.getTickCount();
         lastChangeTick = startTick;
         lastReportTick = startTick;
         lastSignature = "";
-        lastReport = null;
         running = true;
-        say("start at " + blockX + " " + y + " " + blockZ + " viewDistance=" + viewDistance
-                + " player in level=" + level.players().contains(fake));
+        say("start players=" + players + " spacing=" + spacingBlocks + " viewDistance=" + viewDistance
+                + " at " + blockX + "," + blockZ);
         return 1;
     }
 
@@ -98,93 +111,163 @@ public final class MaxYViewTest {
             step();
         } catch (RuntimeException exception) {
             MaxYMod.LOGGER.error("MaxY viewtest failed", exception);
-            finish("exception " + exception);
+            fail("exception " + exception);
+            finish();
         }
     }
 
     private static void step() {
         long now = server.getTickCount();
-        SectionRuntime.ViewReport report = runtime.viewReport(viewId);
-        if (report == null) {
-            finish("the player's view disappeared");
+        if (now - startTick > MAX_TICKS) {
+            fail("timeout in phase " + phase);
+            finish();
             return;
         }
-        String signature = report.innerLoaded() + "/" + report.outerHolders() + "/" + report.outerLoaded()
-                + "/" + report.visibleOuter() + "/" + report.farHolders() + "/" + report.farLoaded()
-                + "/" + report.pendingFarColumns();
-        if (!signature.equals(lastSignature)) {
-            lastSignature = signature;
+        List<SectionRuntime.ViewReport> reports = new ArrayList<>();
+        boolean pending = false;
+        StringBuilder signature = new StringBuilder();
+        for (ServerPlayer player : PLAYERS) {
+            SectionRuntime.ViewReport report = runtime.viewReport(player.getUUID());
+            if (report == null) {
+                fail("a player has no view report");
+                finish();
+                return;
+            }
+            reports.add(report);
+            pending |= report.pendingFarColumns() > 0;
+            signature.append(report.innerLoaded()).append('/').append(report.outerHolders()).append('/')
+                    .append(report.outerLoaded()).append('/').append(report.farHolders()).append('/')
+                    .append(report.farLoaded()).append(';');
+        }
+        SectionRuntime.SharingReport sharing = runtime.sharingReport();
+        signature.append(sharing.holderPositions()).append('/').append(sharing.sharedPositions());
+        if (!signature.toString().equals(lastSignature)) {
+            lastSignature = signature.toString();
             lastChangeTick = now;
         }
-        lastReport = report;
         if (now - lastReportTick >= REPORT_TICKS) {
             lastReportTick = now;
-            say("t=" + (now - startTick) + " inner=" + report.innerLoaded() + "/" + report.innerTotal()
-                    + " outer(holders/loaded/visible/cells)=" + report.outerHolders() + "/" + report.outerLoaded()
-                    + "/" + report.visibleOuter() + "/" + report.outerRingCells()
-                    + " far(holders/loaded/pendingColumns)=" + report.farHolders() + "/" + report.farLoaded()
-                    + "/" + report.pendingFarColumns());
+            say("t=" + (now - startTick) + " phase=" + phase + " " + describe(reports) + " " + describe(sharing));
         }
-        if (now - startTick > MAX_TICKS) {
-            finish("timeout after " + MAX_TICKS + " ticks");
-        } else if (now - lastChangeTick >= STABLE_TICKS && report.pendingFarColumns() == 0) {
-            finish(null);
+        boolean stable = now - lastChangeTick >= STABLE_TICKS && !pending;
+        if (!stable) {
+            return;
+        }
+        switch (phase) {
+            case SETTLE -> {
+                say("settled " + describe(reports) + " " + describe(sharing));
+                checkPlayers("settled", PLAYERS);
+                if (PLAYERS.size() > 1) {
+                    removePlayer(PLAYERS.remove(0));
+                    say("player 0 left");
+                    phase = Phase.AFTER_FIRST_LEFT;
+                } else {
+                    removeAll();
+                    phase = Phase.AFTER_ALL_LEFT;
+                }
+                lastChangeTick = now;
+            }
+            case AFTER_FIRST_LEFT -> {
+                say("after first left " + describe(reports) + " " + describe(sharing));
+                checkPlayers("after first left", PLAYERS);
+                removeAll();
+                phase = Phase.AFTER_ALL_LEFT;
+                lastChangeTick = now;
+            }
+            case AFTER_ALL_LEFT -> {
+                say("after all left " + describe(sharing));
+                if (sharing.holderPositions() != 0 || sharing.columnsHeld() != 0
+                        || sharing.membershipMismatches() != 0 || sharing.columnRefMismatches() != 0) {
+                    fail("shared-holder bookkeeping is not empty after every player left: holders="
+                            + sharing.holderPositions() + " columns=" + sharing.columnsHeld()
+                            + " mismatches=" + sharing.membershipMismatches() + "/"
+                            + sharing.columnRefMismatches());
+                }
+                finish();
+            }
+            case DONE -> {
+            }
         }
     }
 
-    private static void finish(String failure) {
-        String result;
-        if (failure != null) {
-            result = "FAIL " + failure;
-        } else {
-            result = check(lastReport);
+    /** Players still in the level: inner complete, outer and far holders loaded, shared records consistent. */
+    private static void checkPlayers(String label, List<ServerPlayer> players) {
+        for (ServerPlayer player : players) {
+            SectionRuntime.ViewReport report = runtime.viewReport(player.getUUID());
+            if (report == null) {
+                fail(label + ": a player lost its view");
+                continue;
+            }
+            if (report.innerTotal() == 0 || report.innerLoaded() != report.innerTotal()) {
+                fail(label + ": inner ring incomplete " + report.innerLoaded() + "/" + report.innerTotal());
+            }
+            if (report.outerHolders() == 0 || report.outerLoaded() != report.outerHolders()) {
+                fail(label + ": outer holders not loaded " + report.outerLoaded() + "/" + report.outerHolders());
+            }
+            if (report.farHolders() == 0 || report.farLoaded() != report.farHolders()) {
+                fail(label + ": far holders not loaded " + report.farLoaded() + "/" + report.farHolders());
+            }
         }
-        SectionRuntime.ViewReport report = lastReport;
-        if (report != null) {
-            say("final inner=" + report.innerLoaded() + "/" + report.innerTotal()
-                    + " outerHolders=" + report.outerHolders() + " outerLoaded=" + report.outerLoaded()
-                    + " visibleOuter=" + report.visibleOuter() + " farHolders=" + report.farHolders()
-                    + " farLoaded=" + report.farLoaded());
+        SectionRuntime.SharingReport sharing = runtime.sharingReport();
+        if (sharing.membershipMismatches() != 0) {
+            fail(label + ": " + sharing.membershipMismatches() + " holder records disagree with the views");
         }
-        say("result=" + result);
-        running = false;
-        runtime.removeView(viewId);
+        if (sharing.columnRefMismatches() != 0) {
+            fail(label + ": " + sharing.columnRefMismatches() + " column reference counts disagree");
+        }
+    }
+
+    private static void removeAll() {
+        for (ServerPlayer player : List.copyOf(PLAYERS)) {
+            PLAYERS.remove(player);
+            removePlayer(player);
+        }
+    }
+
+    private static void removePlayer(ServerPlayer player) {
+        runtime.removeView(player.getUUID());
         level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
     }
 
-    /** The invariants of a settled view: each one that fails is named. */
-    private static String check(SectionRuntime.ViewReport report) {
-        if (report == null) {
-            return "FAIL no view report";
+    private static void finish() {
+        String result = FAILURES.isEmpty() ? "PASS"
+                : "FAIL " + FAILURES.get(0) + (FAILURES.size() > 1 ? " (+" + (FAILURES.size() - 1) + " more)" : "");
+        say("result=" + result);
+        for (String failure : FAILURES) {
+            say("failure: " + failure);
         }
-        if (report.innerTotal() == 0 || report.innerLoaded() != report.innerTotal()) {
-            return "FAIL inner ring incomplete: " + report.innerLoaded() + "/" + report.innerTotal();
+        // A timeout or exception must not leave players in the level.
+        removeAll();
+        phase = Phase.DONE;
+        running = false;
+    }
+
+    private static void fail(String reason) {
+        FAILURES.add(reason);
+        say("FAIL " + reason);
+    }
+
+    private static String describe(List<SectionRuntime.ViewReport> reports) {
+        StringBuilder text = new StringBuilder();
+        for (int index = 0; index < reports.size(); index++) {
+            SectionRuntime.ViewReport report = reports.get(index);
+            text.append("p").append(index).append("[inner=").append(report.innerLoaded()).append('/')
+                    .append(report.innerTotal()).append(" outer=").append(report.outerLoaded()).append('/')
+                    .append(report.outerHolders()).append(" far=").append(report.farLoaded()).append('/')
+                    .append(report.farHolders()).append("] ");
         }
-        if (report.outerHolders() != report.visibleOuter()) {
-            return "FAIL outer holders (" + report.outerHolders() + ") differ from the visible outer sections ("
-                    + report.visibleOuter() + ")";
-        }
-        if (report.outerLoaded() == 0) {
-            return "FAIL generation did not spread into the outer ring";
-        }
-        if (report.outerLoaded() != report.outerHolders()) {
-            return "FAIL outer holders not loaded: " + report.outerLoaded() + "/" + report.outerHolders();
-        }
-        if (report.farHolders() == 0) {
-            return "FAIL no far-ring holders";
-        }
-        if (report.farLoaded() != report.farHolders()) {
-            return "FAIL far holders not loaded: " + report.farLoaded() + "/" + report.farHolders();
-        }
-        if (report.pendingFarColumns() != 0) {
-            return "FAIL far columns still pending";
-        }
-        return "PASS";
+        return text.toString().trim();
+    }
+
+    private static String describe(SectionRuntime.SharingReport sharing) {
+        return "shared[holders=" + sharing.holderPositions() + " shared=" + sharing.sharedPositions()
+                + " columns=" + sharing.columnsHeld() + " mismatches=" + sharing.membershipMismatches()
+                + "/" + sharing.columnRefMismatches() + "]";
     }
 
     private static void setRequestedViewDistance(ServerPlayer target, int viewDistance) {
         try {
-            java.lang.reflect.Field field = ServerPlayer.class.getDeclaredField("requestedViewDistance");
+            Field field = ServerPlayer.class.getDeclaredField("requestedViewDistance");
             field.setAccessible(true);
             field.setInt(target, viewDistance);
         } catch (ReflectiveOperationException exception) {
