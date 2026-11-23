@@ -211,6 +211,11 @@ public final class MaxYCommands {
                                                     context.getSource().sendSuccess(() -> Component.literal(text), false);
                                                     return 1;
                                                 })))))
+                .then(Commands.literal("slots")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("n", IntegerArgumentType.integer(1, 32))
+                                                .executes(context -> slots(context))))))
                 .then(Commands.literal("column")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -220,6 +225,36 @@ public final class MaxYCommands {
                                                         .executes(context -> column(context,
                                                                 IntegerArgumentType.getInteger(context, "minY"),
                                                                 IntegerArgumentType.getInteger(context, "maxY")))))))));
+    }
+
+    /**
+     * Dev: loads an n x n block of columns (no reads) and reports how many section slots they hold.
+     * Under the lazy column window the count is what loading alone allocated.
+     */
+    private static int slots(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        int x = IntegerArgumentType.getInteger(context, "x") >> 4;
+        int z = IntegerArgumentType.getInteger(context, "z") >> 4;
+        int n = IntegerArgumentType.getInteger(context, "n");
+        long allocated = 0;
+        long total = 0;
+        for (int dx = 0; dx < n; dx++) {
+            for (int dz = 0; dz < n; dz++) {
+                if (level.getChunk(x + dx, z + dz) instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
+                    for (net.minecraft.world.level.chunk.LevelChunkSection section
+                            : ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()) {
+                        total++;
+                        if (section != null) {
+                            allocated++;
+                        }
+                    }
+                }
+            }
+        }
+        String text = "Slots " + n + "x" + n + " at " + x + " " + z + ": " + allocated + "/" + total
+                + (com.maxy.section.ColumnWindow.ENABLED ? " (lazy)" : " (full)");
+        context.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
     }
 
     /**
@@ -379,6 +414,17 @@ public final class MaxYCommands {
             }
             return null;
         });
+        if (level.getChunk(x >> 4, z >> 4) instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
+            int allocated = 0;
+            for (net.minecraft.world.level.chunk.LevelChunkSection section
+                    : ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()) {
+                if (section != null) {
+                    allocated++;
+                }
+            }
+            out.append(" | slots ").append(allocated).append('/').append(chunk.getSectionsCount())
+                    .append(com.maxy.section.ColumnWindow.isWindowed(chunk) ? " lazy" : " full");
+        }
         String text = out.toString();
         context.getSource().sendSuccess(() -> Component.literal(text), false);
         return 1;

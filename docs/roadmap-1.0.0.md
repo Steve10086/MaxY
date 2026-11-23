@@ -69,6 +69,8 @@
 
 ### D1：无限方向的“内容”
 
+**已决定（2026-11-23）**：向下按下文推荐（DeepBands + 低频噪声）；向上默认空气；到达 ±1,000,000 时按原版的边界处理（不再加不可破坏边界方块）。具体行为在实现时对照反编译源码确认。
+
 - 向下：推荐沿用 W2 的 `DeepBands` 思路（深层矿物/特征/熔岩按周期重复），加上低频噪声做大尺度变化，保证任意深度单区段生成 O(1)。
 - 向上：推荐默认空气（可放方块），由数据包/世界类型决定是否在高空生成内容（W1 分层就是先例）。
 - 打包极限（±1,048,575）处：推荐一层不可破坏的边界方块 + 现有 2048 噪声范围限制同类处理（取消移动、留在原地）。
@@ -194,6 +196,37 @@
 - 未验证：远圈 holder 所在的列未加载时，是否会触发列加载，需要在有玩家的服务器上测试（GameTest 没有玩家）。
 - 未完成（B3）：远圈区段的“发送后释放”（远圈 holder 的数据在发送给客户端后是否保留），以及滞回。
 - 未完成：B2 没有滞回（边界抖动时的反复生成/卸载）；这些在 B3 前后处理。
+
+**M1 收尾与 M2 进展（2026-11-23）**：
+- 三圈视距主体开发暂时结束（用户决定），提交 `6e00307`；远圈滞回、发送后释放等未完成项留到后续。
+- M2 字节码扫描：`scripts/scan-packed-longs.py`（javap -c，标记同时含 long 位运算和 BlockPos/SectionPos/ChunkPos 引用，或含宽度常量的类）。扫描 run/mods、run/compat/jars、MaxY 编译输出共 3666 个类。结果：
+  - Sodium：OcclusionCuller、NormalPlanes、LevelBiomeSlice 对 SectionPos 做位运算；P1 只改 BlockPos，不受影响。
+  - YungsApi `ColPos`：把 (x, z) 两个 int 打包进 long（列键，不是 BlockPos 布局）；不受 P1 影响。
+  - MaxY `SectionPosKey`：自有 22/20/22 区段键布局；不受 P1 影响。
+  - MaxY `SectionRuntime`、`SectionSerializer`、`ChunkStatusTimeline` 等：只调用 BlockPos/SectionPos 方法或做 16 位字段打包，误报。
+  - Iris、其余 compat jar、vineflower：0。
+  - 未扫：Lithium、C2ME（本地没有 jar，下载后用 `python scripts/scan-packed-longs.py <jar>` 扫描）。
+- A2 工作量估计（MaxY 源码中的出现次数）：getMinBuildHeight 115、getHeight 109、getSectionIndex 55、getSectionsCount 53、getSections 21、getMaxBuildHeight 17。
+
+- D1 已拍板（2026-11-23）：向下按推荐（DeepBands + 低频噪声），向上默认空气，边界按原版处理。
+- A2 调用点盘点（NeoForge 21.1.265 合并 jar，7942 个 net.minecraft 类，javap 直接字节码引用）：`getMinBuildHeight` 系列约 170 处（Level/LevelHeightAccessor/WorldGenLevel/ServerLevel/ClientLevel 等声明类型），`getSectionsCount` 9 处，`getSections` 12 处，`getSectionIndex` 4 处，`getSectionYFromSectionIndex` 6 处，`getMinSection/getMaxSection` 约 25 处。直接引用只统计了字节码里显式出现的名字，子类和接口间接调用不计，实际影响面更大。
+- 结论：窗口只能放在列（`LevelChunk.sections` 与 `getSectionsCount`/`getSectionIndex`），维度级的 `getMinBuildHeight` 必须保持逻辑范围（按 A1 放到 ±1,000,000），否则 170 处要逐个改。A2 spike 的语义待确认（见本节 A2）。
+
+**A2 spike 进展（2026-11-23，未完成）**：
+- 第一版（窗口：数组缩短，索引随窗口移动）开启后 69/163 个 GameTest 失败。原因：窗口索引在扩张后失效，持有旧索引或旧数组引用的代码写错位置。
+- 第二版（惰性槽位，当前实现）：数组保持整列长度，索引与原版一致、永不移动；槽位在写入、访问、读取时才分配（`ColumnWindow.cover/sectionAt`）；启用时释放纯空气区段。`hasUsableChunkSection` 对惰性槽位返回可用。
+- 结果：关闭（默认）时 163/163 GameTest、207 单元测试通过；开启（`-PmaxyColumnWindow=true`）时 163/163 GameTest 通过。compat 探针（srv-litho，4x4 区块，Lithostitched + Terralith）开启时 0 方块、0 群系不一致。
+- 之前“全部通过”的结论不成立：第一版的构造器注入只命中 2 参构造器，窗口根本没有作用于原版区块。
+- 分配来源的修复：`findBlockLightSources`（经由 `ImposterProtoChunk` 的 `findBlocks`）逐段遍历整列，改为跳过未分配和纯空气的槽位，判定与原版相同；`ChunkSkyLightSources.findLowestSourceY` 的只读访问不再分配槽位（`ChunkSkyLightSourcesMixin` 重定向）。
+- 量化（专用服务器，srv-litho，同一世界，新加载的区块，`/maxy slots x z n`，只加载不读取）：
+  - 惰性开启：8x8 区块 0/1536 个槽位已分配；6x6 区块 1/864。
+  - 默认关闭：8x8 区块 1536/1536；6x6 区块 864/864。
+  - 开启时 compat 探针（16 列）仍然 0 方块、0 群系不一致。
+- 开启后的 GameTest：163/163 通过；关闭（默认）：163/163 通过。`sourceSectionUnloadStopsLightingActiveNeighbor` 偶发失败（一次失败，重跑通过），这是路线中已记录的偶发问题，与本改动无直接关系。
+- 限制：只是加载的内存；读取（例如 `/maxy column`）会分配读到的槽位。数据仍在 MaxY 存储中，按访问读入。
+- 一个 GameTest（`chunkUnloadDuringPendingRealGenerationCancelsAndClearsPartialState`）通过手动置空槽位模拟“缺失区段”，惰性槽位下这种模拟不再成立，只在关闭模式下检查。
+- 固化（2026-11-23）：惰性槽位默认开启（`-PmaxyColumnWindow=false` 关闭）。验证：GameTest 163/163（开启、关闭各一次，开启另跑两次），单元测试 207/207，compat 探针 litho/tb/ru/yung 各 0 方块、0 群系不一致。
+- 下一步：游戏内实测（传送、玩家移动、结构、光照、远距离视距）；处理 `ChunkHolder.broadcastChanges` 的读取分配。
 
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
 

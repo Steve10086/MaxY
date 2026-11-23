@@ -1289,6 +1289,7 @@ public final class VanillaSectionGenerationSession {
     }
 
     public void installIntoTargetChunk() {
+        com.maxy.section.ColumnWindow.cover(this.chunk, this.sectionY);
         int index = this.chunk.getSectionIndexFromSectionY(this.sectionY);
         if (index < 0) {
             throw new IllegalStateException("Target section " + this.sectionY + " is outside the column");

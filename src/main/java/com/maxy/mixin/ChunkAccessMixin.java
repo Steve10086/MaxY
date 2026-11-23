@@ -2,6 +2,7 @@ package com.maxy.mixin;
 
 import com.maxy.Config;
 import com.maxy.MaxYMod;
+import com.maxy.section.ColumnWindow;
 import com.maxy.section.FullSectionStatus;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.contract.ColumnAccessGuard;
@@ -9,6 +10,9 @@ import com.maxy.section.contract.ColumnAccessGuard;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -21,13 +25,28 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ChunkAccess.class)
-public abstract class ChunkAccessMixin implements com.maxy.section.generation.NoiseBiomeChunk {
+public abstract class ChunkAccessMixin implements com.maxy.section.generation.NoiseBiomeChunk, ColumnWindow.Host {
     @org.spongepowered.asm.mixin.Unique
     @javax.annotation.Nullable
     private volatile ServerLevel maxy$noiseBiomeLevel;
+
+    /** Lazy section slots (ColumnWindow): set on server chunks when enabled. */
+    @org.spongepowered.asm.mixin.Unique
+    private boolean maxy$windowed;
+
+    @Override
+    public boolean maxy$windowed() {
+        return this.maxy$windowed;
+    }
+
+    @Override
+    public void maxy$setWindowed(boolean windowed) {
+        this.maxy$windowed = windowed;
+    }
 
     @Override
     public void maxy$useNoiseBiomes(ServerLevel level) {
@@ -39,6 +58,62 @@ public abstract class ChunkAccessMixin implements com.maxy.section.generation.No
             at = @At("HEAD"))
     private void maxy$guardFullSectionsArray(CallbackInfoReturnable<LevelChunkSection[]> cir) {
         ColumnAccessGuard.checkSectionsArray((ChunkAccess) (Object) this, "ChunkAccess.getSections");
+    }
+
+    /**
+     * Light sources are found by walking every section (vanilla's findBlocks), which would allocate
+     * each lazy slot. Air emits no light, so an unallocated or air-only slot is skipped; the test per
+     * block is the same as vanilla's.
+     */
+    @Inject(method = "findBlockLightSources(Ljava/util/function/BiConsumer;)V", at = @At("HEAD"), cancellable = true)
+    private void maxy$lightSourcesInAllocatedSlots(
+            java.util.function.BiConsumer<BlockPos, BlockState> consumer, CallbackInfo callbackInfo) {
+        // The generation facade walks its wrapped chunk: that is where the slots are.
+        ChunkAccess self = (Object) this instanceof ImposterProtoChunk imposter
+                ? imposter.getWrapped()
+                : (ChunkAccess) (Object) this;
+        if (!ColumnWindow.isWindowed(self)) {
+            return;
+        }
+
+        LevelChunkSection[] sections = ((ChunkAccessAccessor) self).maxy$getSectionsArray();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int minX = self.getPos().getMinBlockX();
+        int minZ = self.getPos().getMinBlockZ();
+        for (int index = 0; index < sections.length; index++) {
+            LevelChunkSection section = sections[index];
+            if (section == null || section.hasOnlyAir()) {
+                continue;
+            }
+
+            int minY = SectionPos.sectionToBlockCoord(self.getSectionYFromSectionIndex(index));
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        BlockState state = section.getBlockState(x, y, z);
+                        pos.set(minX + x, minY + y, minZ + z);
+                        if ((state.hasDynamicLightEmission()
+                                || state.getLightEmission(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
+                                        BlockPos.ZERO) != 0)
+                                && state.getLightEmission(self, pos) != 0) {
+                            consumer.accept(pos, state);
+                        }
+                    }
+                }
+            }
+        }
+        callbackInfo.cancel();
+    }
+
+    /** Vanilla reads the section's biomes: a lazy slot is allocated first. */
+    @Inject(
+            method = "getNoiseBiome(III)Lnet/minecraft/core/Holder;",
+            at = @At("HEAD"))
+    private void maxy$allocateNoiseBiomeSlot(int x, int y, int z, CallbackInfoReturnable<Holder<Biome>> cir) {
+        ChunkAccess self = (ChunkAccess) (Object) this;
+        int minQuartY = QuartPos.fromBlock(self.getMinBuildHeight());
+        int maxQuartY = minQuartY + QuartPos.fromBlock(self.getHeight()) - 1;
+        ColumnWindow.cover(self, QuartPos.toSection(Mth.clamp(y, minQuartY, maxQuartY)));
     }
 
     @Inject(
@@ -180,6 +255,12 @@ public abstract class ChunkAccessMixin implements com.maxy.section.generation.No
             cancellable = true)
     private void maxy$readSection(
             int index, CallbackInfoReturnable<LevelChunkSection> cir) {
+        if (this.maxy$windowed && (Object) this instanceof LevelChunk) {
+            // Lazy slots: the section at this index is allocated here if it has none.
+            cir.setReturnValue(ColumnWindow.sectionAt((ChunkAccess) (Object) this, index));
+            return;
+        }
+
         LevelChunkSection[] sections = ((ChunkAccessAccessor) (Object) this).maxy$getSectionsArray();
         if (index < 0 || index >= sections.length) {
             throw new IndexOutOfBoundsException(

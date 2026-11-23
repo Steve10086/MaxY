@@ -152,6 +152,10 @@ neoForge {
             if (project.hasProperty('maxyForceVanilla')) {
                 systemProperty 'maxy.forceVanilla', 'true'
             }
+            // A/B runs of the column window (-PmaxyColumnWindow=false: full-height chunk arrays).
+            if (project.hasProperty('maxyColumnWindow')) {
+                systemProperty 'maxy.columnWindow', project.property('maxyColumnWindow').toString()
+            }
             // A/B runs of CARVERS persistence (-PmaxyCarverPersistence=false: regenerate instead of restore).
             if (project.hasProperty('maxyCarverPersistence')) {
                 systemProperty 'maxy.carverPersistence', project.property('maxyCarverPersistence').toString()
@@ -171,6 +175,9 @@ neoForge {
         gameTestServer {
             type = "gameTestServer"
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            if (project.hasProperty('maxyColumnWindow')) {
+                systemProperty 'maxy.columnWindow', project.property('maxyColumnWindow').toString()
+            }
             if (project.hasProperty('maxySectionBench')) {
                 systemProperty 'maxy.sectionBench', 'true'
                 systemProperty 'maxy.sectionBench.size', project.property('maxySectionBench').toString() ?: '3'

@@ -21,24 +21,42 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class LevelChunkBlockAccessMixin {
     @Inject(
             method = "getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;",
-            at = @At("HEAD"))
+            at = @At("HEAD"),
+            cancellable = true)
     private void maxy$ensureBlockStateSection(BlockPos pos, CallbackInfoReturnable<BlockState> cir) {
         maxy$ensureSection((LevelChunk) (Object) this, pos);
+        com.maxy.section.ColumnWindow.cover((LevelChunk) (Object) this, SectionPos.blockToSectionCoord(pos.getY()));
+    }
+
+    /** A write makes its section part of a windowed column (ColumnWindow). */
+    @Inject(
+            method = "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
+            at = @At("HEAD"))
+    private void maxy$coverWrittenSection(
+            BlockPos pos,
+            BlockState state,
+            boolean isMoving,
+            CallbackInfoReturnable<BlockState> cir) {
+        com.maxy.section.ColumnWindow.cover((LevelChunk) (Object) this, SectionPos.blockToSectionCoord(pos.getY()));
     }
 
     @Inject(
             method = "getFluidState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/material/FluidState;",
-            at = @At("HEAD"))
+            at = @At("HEAD"),
+            cancellable = true)
     private void maxy$ensureFluidStateSection(BlockPos pos, CallbackInfoReturnable<FluidState> cir) {
         maxy$ensureSection((LevelChunk) (Object) this, pos);
+        com.maxy.section.ColumnWindow.cover((LevelChunk) (Object) this, SectionPos.blockToSectionCoord(pos.getY()));
     }
 
     @Inject(
             method = "getFluidState(III)Lnet/minecraft/world/level/material/FluidState;",
-            at = @At("HEAD"))
+            at = @At("HEAD"),
+            cancellable = true)
     private void maxy$ensureFluidStateSectionAt(
             int x, int y, int z, CallbackInfoReturnable<FluidState> cir) {
         maxy$ensureSection((LevelChunk) (Object) this, new BlockPos(x, y, z));
+        com.maxy.section.ColumnWindow.cover((LevelChunk) (Object) this, SectionPos.blockToSectionCoord(y));
     }
 
     @Inject(

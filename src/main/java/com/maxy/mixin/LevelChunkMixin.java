@@ -43,6 +43,36 @@ public abstract class LevelChunkMixin {
         }
     }
 
+    /**
+     * A server chunk with a MaxY runtime starts windowed (ColumnWindow). Each constructor needs its own
+     * injection: a bare "<init>" matches only one of them.
+     */
+    @Inject(method = "<init>(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ChunkPos;)V", at = @At("RETURN"))
+    private void maxy$windowColumnNew(CallbackInfo callbackInfo) {
+        maxy$windowColumn();
+    }
+
+    @Inject(
+            method = "<init>(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/UpgradeData;Lnet/minecraft/world/ticks/LevelChunkTicks;Lnet/minecraft/world/ticks/LevelChunkTicks;J[Lnet/minecraft/world/level/chunk/LevelChunkSection;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;Lnet/minecraft/world/level/levelgen/blending/BlendingData;)V",
+            at = @At("RETURN"))
+    private void maxy$windowColumnLoaded(CallbackInfo callbackInfo) {
+        maxy$windowColumn();
+    }
+
+    @Inject(
+            method = "<init>(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V",
+            at = @At("RETURN"))
+    private void maxy$windowColumnFromProto(CallbackInfo callbackInfo) {
+        maxy$windowColumn();
+    }
+
+    private void maxy$windowColumn() {
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (chunk.getLevel() instanceof ServerLevel level && SectionRuntime.get(level) != null) {
+            com.maxy.section.ColumnWindow.enable(chunk);
+        }
+    }
+
     @Inject(method = "replaceWithPacketData", at = @At("HEAD"), cancellable = true)
     private void maxy$replaceWithMaskedPacketData(
             FriendlyByteBuf buffer,

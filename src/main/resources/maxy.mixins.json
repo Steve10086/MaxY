@@ -15,6 +15,7 @@
     "LevelChunkBlockAccessMixin",
     "ChunkAccessAccessor",
     "ChunkAccessMixin",
+    "ChunkSkyLightSourcesMixin",
     "ChunkMapMixin",
     "ChunkSerializerMixin",
     "ChunkHolderMixin",

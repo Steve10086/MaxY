@@ -1480,7 +1480,8 @@ public final class SectionRuntime {
 
         LevelChunk chunk = column.getChunk();
         int index = sectionIndex(chunk, SectionPosKey.y(pos));
-        return index >= 0 && sectionsOf(chunk)[index] != null;
+        // A lazy (unallocated) slot of a windowed chunk is allocated on access, so it counts as usable.
+        return index >= 0 && (ColumnWindow.isWindowed(chunk) || sectionsOf(chunk)[index] != null);
     }
 
     /**
@@ -4033,6 +4034,7 @@ public final class SectionRuntime {
 
         LevelChunk chunk = column.getChunk();
         int sectionY = SectionPosKey.y(pos);
+        ColumnWindow.cover(chunk, sectionY);
         int index = sectionIndex(chunk, sectionY);
         if (index < 0) {
             return;
