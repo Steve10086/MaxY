@@ -62,6 +62,26 @@ public final class ReceivedSections {
         COLUMNS.clear();
     }
 
+    /**
+     * Diagnostics: columns and arrived sections in all, and those more than {@code beyond} columns
+     * (Chebyshev) from column (centerX, centerZ). A whole column (vanilla packet) counts no sections.
+     */
+    public static int[] counts(int centerX, int centerZ, int beyond) {
+        int[] counts = new int[4];
+        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<BitSet> entry : COLUMNS.long2ObjectEntrySet()) {
+            int sections = entry.getValue() == ALL ? 0 : entry.getValue().cardinality();
+            counts[0]++;
+            counts[1] += sections;
+            int x = ChunkPos.getX(entry.getLongKey());
+            int z = ChunkPos.getZ(entry.getLongKey());
+            if (Math.max(Math.abs(x - centerX), Math.abs(z - centerZ)) > beyond) {
+                counts[2]++;
+                counts[3] += sections;
+            }
+        }
+        return counts;
+    }
+
     /** Whether the column has arrived at all. */
     public static boolean hasColumn(int chunkX, int chunkZ) {
         return COLUMNS.containsKey(ChunkPos.asLong(chunkX, chunkZ));

@@ -149,6 +149,43 @@ public final class Abyss {
         return best;
     }
 
+    /**
+     * Per thread: the 3x3 cells' centers around the last cell asked ({@link #nearestDistance}), as
+     * cellX, cellZ, then x and z of the nine centers.
+     */
+    private final ThreadLocal<int[]> nearCenters = ThreadLocal.withInitial(() -> new int[] {Integer.MIN_VALUE, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+
+    /**
+     * Distance from (x, z) to the closest abyss, as {@code nearest(x, z).distance(x, z)}, without
+     * allocating: the density asks for it at nearly every sample, and the nine centers it built each
+     * time were most of the world generation's garbage.
+     */
+    public double nearestDistance(int x, int z) {
+        int cellX = Math.floorDiv(x, CELL);
+        int cellZ = Math.floorDiv(z, CELL);
+        int[] near = this.nearCenters.get();
+        if (near[0] != cellX || near[1] != cellZ) {
+            int index = 2;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    Center center = this.center(cellX + dx, cellZ + dz);
+                    near[index++] = center.x();
+                    near[index++] = center.z();
+                }
+            }
+            near[0] = cellX;
+            near[1] = cellZ;
+        }
+        double best = Double.MAX_VALUE;
+        for (int index = 2; index < near.length; index += 2) {
+            double dx = x - near[index];
+            double dz = z - near[index + 1];
+            best = Math.min(best, dx * dx + dz * dz);
+        }
+        return Math.sqrt(best);
+    }
+
     /** The tier at {@code y} (0 from the sky down), or -1 below the floor. */
     public static int tierAt(int y) {
         for (int tier = 0; tier < TIER_BOTTOM.length; tier++) {

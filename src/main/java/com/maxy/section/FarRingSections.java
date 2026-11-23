@@ -47,6 +47,17 @@ public final class FarRingSections {
     public static Result compute(
             long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface,
             @Nullable LongOpenHashSet previous) {
+        return compute(center, rings, minSection, maxSection, surface, previous, 0);
+    }
+
+    /**
+     * @param shell the surface's thickness in sections: every section within this Chebyshev distance
+     *        of a surface section is held too (1: the 27 around it), so the air in front of the surface
+     *        and the ground behind it arrive with it instead of showing as gaps
+     */
+    public static Result compute(
+            long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface,
+            @Nullable LongOpenHashSet previous, int shell) {
         LongOpenHashSet positions = new LongOpenHashSet();
         int pending = 0;
         int centerX = SectionPosKey.x(center);
@@ -65,14 +76,24 @@ public final class FarRingSections {
                 // A heightmap value is the first air block above the surface: the top block is value - 1.
                 int lowest = Math.max(minSection, Math.floorDiv(range[0] - 1, 16));
                 int highest = Math.min(maxSection - 1, Math.floorDiv(range[1] - 1, 16));
-                for (int y = Math.max(lowest, centerY - reach); y <= Math.min(highest, centerY + reach); y++) {
-                    int distance = Math.max(Math.abs(dx), Math.max(Math.abs(y - centerY), Math.abs(dz)));
-                    long pos = SectionPosKey.asLong(columnX, y, columnZ);
-                    boolean far = rings.ringOf(distance) == ViewRings.Ring.FAR;
-                    boolean held = previous != null && previous.contains(pos)
-                            && distance > rings.outer() && distance <= reach;
-                    if (far || held) {
-                        positions.add(pos);
+                for (int y = Math.max(lowest, centerY - reach - shell); y <= Math.min(highest, centerY + reach + shell); y++) {
+                    for (int oz = -shell; oz <= shell; oz++) {
+                        for (int oy = -shell; oy <= shell; oy++) {
+                            for (int ox = -shell; ox <= shell; ox++) {
+                                int sy = y + oy;
+                                if (sy < minSection || sy >= maxSection) {
+                                    continue;
+                                }
+                                int distance = Math.max(Math.abs(dx + ox), Math.max(Math.abs(sy - centerY), Math.abs(dz + oz)));
+                                long pos = SectionPosKey.asLong(columnX + ox, sy, columnZ + oz);
+                                boolean far = rings.ringOf(distance) == ViewRings.Ring.FAR;
+                                boolean held = previous != null && previous.contains(pos)
+                                        && distance > rings.outer() && distance <= reach;
+                                if (far || held) {
+                                    positions.add(pos);
+                                }
+                            }
+                        }
                     }
                 }
             }

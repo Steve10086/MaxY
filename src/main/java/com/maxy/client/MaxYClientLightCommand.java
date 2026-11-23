@@ -476,7 +476,7 @@ public final class MaxYClientLightCommand {
                     + " local=(" + localX + "," + localY + "," + localZ + ")"
                     + " biome=" + level.getBiome(pos).unwrapKey().map(key -> key.location().toString()).orElse("?"));
             lines.add("client fog box " + FrontierFog.describe(Minecraft.getInstance().gameRenderer.getMainCamera())
-                    + " gapBoxes=" + GapFog.boxCount() + " gapsTracked=" + GapFog.trackedGaps()
+                    + " gapsInField=" + GapFog.fieldGaps() + " gapsTracked=" + GapFog.trackedGaps()
                     + " verticalView=" + com.maxy.network.VerticalViewPayload.clientSections
                     + " received=" + com.maxy.network.ReceivedSections.received(chunkPos.x, chunkPos.z, sectionPos.y() - level.getMinSection()));
             lines.add("client light sky=" + skyBrightness

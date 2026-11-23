@@ -61,6 +61,14 @@ neoForge {
             if (project.hasProperty('maxyNetStat')) {
                 systemProperty 'maxy.netstat', 'true'
             }
+            // Section state in the log ([MaxYDiag]), server and client.
+            if (project.hasProperty('maxyDiag')) {
+                systemProperty 'maxy.diag', 'true'
+            }
+            // A JFR recording of the whole run (CPU samples, GC, allocations), written on exit.
+            if (project.hasProperty('maxyJfr')) {
+                jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
+            }
             if (project.hasProperty('maxyClientDir')) {
                 gameDirectory = file(project.property('maxyClientDir').toString())
                 if (project.hasProperty('maxyForceVanilla')) {
@@ -85,9 +93,6 @@ neoForge {
                         project.findProperty('maxyCommandDelayTicks')?.toString() ?: '60'
                 systemProperty 'maxy.command.stepTicks',
                         project.findProperty('maxyCommandStepTicks')?.toString() ?: '20'
-                if (project.hasProperty('maxyJfr')) {
-                    jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
-                }
             } else if (project.hasProperty('maxyQuickPlayWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyQuickPlayWorld').toString()
                 systemProperty 'maxy.autotest', 'true'

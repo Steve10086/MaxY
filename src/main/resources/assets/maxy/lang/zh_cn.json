@@ -1,4 +1,11 @@
 {
   "maxy.view_ring.outer": "外圈",
-  "maxy.view_ring.far": "超距离"
+  "maxy.view_ring.far": "超距离",
+  "maxy.view_ring.outer.tooltip": "在视距之外，能看到的区段会一直加载到这个距离。",
+  "maxy.view_ring.far.tooltip": "在外圈之外，只加载地表，一直到这个距离。",
+  "key.maxy.fog": "切换 MaxY 雾气",
+  "maxy.fog.on": "MaxY 雾气：开",
+  "maxy.fog.off": "MaxY 雾气：关",
+  "maxy.configuration.outerFog": "外围雾气",
+  "maxy.configuration.gapFog": "方块雾气"
 }

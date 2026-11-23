@@ -598,6 +598,16 @@ public final class MaxYGameTests {
 
             helper.assertFalse(runtime.isActive(viewOnlyPos), "Expected the view-only section to be non-entity-active");
             helper.assertFalse(runtime.isBlockTicking(viewOnlyPos), "Expected the view-only section to be non-block-ticking");
+            // View-only sections read their saved data off the server thread: installed a few ticks later.
+            for (int attempt = 0; attempt < 200 && !runtime.isSectionLoaded(viewOnlyPos); attempt++) {
+                runtime.tick();
+                try {
+                    Thread.sleep(1L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
             helper.assertTrue(runtime.isSectionLoaded(viewOnlyPos), "Expected the view-only section to remain loaded");
         } finally {
             runtime.removeView(viewId);

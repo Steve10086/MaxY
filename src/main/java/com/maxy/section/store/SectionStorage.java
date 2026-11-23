@@ -7,6 +7,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.annotation.Nullable;
 
@@ -50,6 +53,9 @@ public final class SectionStorage implements AutoCloseable {
      */
     private final Map<Long, PendingWrite> pending = new ConcurrentHashMap<>();
     private final ProcessorMailbox<Runnable> io;
+    /** Reads and parses sections for {@link #loadAsync}, off the server thread. */
+    private final ExecutorService readers;
+    private static final AtomicInteger READER_THREADS = new AtomicInteger();
 
     private record PendingWrite(@Nullable CompoundTag tag) {
     }
@@ -68,6 +74,11 @@ public final class SectionStorage implements AutoCloseable {
                 new RegionStorageInfo(String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
                 this.dimensionRoot);
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-section-io-" + dimension.location());
+        this.readers = Executors.newFixedThreadPool(2, task -> {
+            Thread thread = new Thread(task, "MaxY-SectionRead-" + READER_THREADS.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     public SectionStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
@@ -124,6 +135,14 @@ public final class SectionStorage implements AutoCloseable {
         }
     }
 
+    /**
+     * {@link #load} on a reader thread: the region file read and the parse stay off the server
+     * thread. Requests run in the order they are made (nearest first, when the caller orders them).
+     */
+    public CompletableFuture<Optional<SectionData>> loadAsync(long sectionPos) {
+        return CompletableFuture.supplyAsync(() -> this.load(sectionPos), this.readers);
+    }
+
     public boolean save(long sectionPos, SectionData data) {
         Objects.requireNonNull(data, "data");
         if (data.getPos() != sectionPos) {
@@ -175,6 +194,7 @@ public final class SectionStorage implements AutoCloseable {
     /** Flushes, then closes the region files (level unload). */
     @Override
     public void close() {
+        this.readers.shutdownNow();
         this.flush();
         try {
             this.regionFiles.close();

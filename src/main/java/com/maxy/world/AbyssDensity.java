@@ -35,7 +35,7 @@ public record AbyssDensity(DensityFunction argument) implements DensityFunction 
         long[] last = LAST_COLUMN.get();
         if (last[0] != key) {
             last[0] = key;
-            last[1] = Double.doubleToRawLongBits(Abyss.get().nearest(x, z).distance(x, z));
+            last[1] = Double.doubleToRawLongBits(Abyss.get().nearestDistance(x, z));
         }
         return Double.longBitsToDouble(last[1]);
     }

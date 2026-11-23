@@ -19,6 +19,14 @@ public final class ClientConfig {
                     + "CAVE darkens it like any cave below y 64.")
             .defineEnum("abyssBackground", AbyssBackground.SURFACE);
 
+    public static final ModConfigSpec.BooleanValue OUTER_FOG = BUILDER
+            .comment("MaxY's outer fog: terrain fog closing in on the edge of what has loaded (generation fronts).")
+            .define("outerFog", true);
+
+    public static final ModConfigSpec.BooleanValue GAP_FOG = BUILDER
+            .comment("MaxY's block fog: fog at the missing sections the camera can see through.")
+            .define("gapFog", true);
+
     static final ModConfigSpec SPEC = BUILDER.build();
 
     private ClientConfig() {

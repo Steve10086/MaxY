@@ -4,7 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BiConsumer;
+import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
 
 import javax.annotation.Nullable;
 
@@ -25,6 +28,14 @@ public final class SectionStore {
     private final LongOpenHashSet missingSections = new LongOpenHashSet();
     private SectionStorage storage;
     private long storageLoadCount;
+    /** Reads in flight ({@link #prefetch}), and those whose section was written meanwhile (their result is stale). */
+    private final LongOpenHashSet prefetching = new LongOpenHashSet();
+    private final LongOpenHashSet prefetchStale = new LongOpenHashSet();
+    /** Finished reads, from the reader threads; data null when the read failed. */
+    private final ConcurrentLinkedQueue<Prefetched> prefetched = new ConcurrentLinkedQueue<>();
+
+    private record Prefetched(long pos, @Nullable Optional<SectionData> data) {
+    }
 
     public SectionStore() {
         this(null);
@@ -86,6 +97,58 @@ public final class SectionStore {
         return result;
     }
 
+    /**
+     * Starts reading {@code pos} from storage off the server thread, unless its data is in memory or
+     * known missing (or there is no storage): then false, and {@link #load} answers at once.
+     */
+    public boolean prefetch(long pos) {
+        SectionStorage currentStorage = this.storage;
+        if (currentStorage == null || this.sections.containsKey(pos) || this.missingSections.contains(pos)) {
+            return false;
+        }
+        if (this.prefetching.add(pos)) {
+            this.storageLoadCount++;
+            currentStorage.loadAsync(pos).whenComplete((data, error) ->
+                    this.prefetched.add(new Prefetched(pos, error == null ? data : null)));
+        }
+        return true;
+    }
+
+    /**
+     * Server thread: the finished reads. Each one {@code wanted} still asks for is kept as
+     * {@link #load} would keep it, then handed to {@code ready}; the rest are dropped. A read whose
+     * section was written while it ran, or that failed, is not kept: {@code ready} gets it anyway,
+     * and {@link #load} reads it again.
+     */
+    public void drainPrefetched(LongPredicate wanted, LongConsumer ready) {
+        for (Prefetched done = this.prefetched.poll(); done != null; done = this.prefetched.poll()) {
+            long pos = done.pos();
+            this.prefetching.remove(pos);
+            boolean stale = this.prefetchStale.remove(pos);
+            if (!wanted.test(pos)) {
+                continue;
+            }
+            if (!stale && done.data() != null && !this.sections.containsKey(pos) && !this.missingSections.contains(pos)) {
+                if (done.data().isEmpty()) {
+                    this.missingSections.add(pos);
+                } else {
+                    SectionData data = done.data().get();
+                    data.setPersisted(true);
+                    this.sections.put(pos, data);
+                    this.index(pos);
+                }
+            }
+            ready.accept(pos);
+        }
+    }
+
+    /** A write to {@code pos}: a read of it in flight is stale. */
+    private void touched(long pos) {
+        if (this.prefetching.contains(pos)) {
+            this.prefetchStale.add(pos);
+        }
+    }
+
     public boolean save(long pos) {
         return this.save(pos, false);
     }
@@ -138,6 +201,7 @@ public final class SectionStore {
 
         this.remove(pos);
         this.missingSections.add(pos);
+        this.touched(pos);
         return true;
     }
 
@@ -152,6 +216,7 @@ public final class SectionStore {
             data = new SectionData(pos, status);
             this.sections.put(pos, data);
             this.index(pos);
+            this.touched(pos);
         }
 
         this.missingSections.remove(pos);
@@ -161,6 +226,7 @@ public final class SectionStore {
     public SectionData put(SectionData data) {
         Objects.requireNonNull(data, "data");
         SectionData previous = this.sections.put(data.getPos(), data);
+        this.touched(data.getPos());
         this.index(data.getPos());
         this.missingSections.remove(data.getPos());
         return previous;
@@ -169,6 +235,7 @@ public final class SectionStore {
     public SectionData remove(long pos) {
         SectionData removed = this.sections.remove(pos);
         this.unindex(pos);
+        this.touched(pos);
         return removed;
     }
 

@@ -6,6 +6,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.player.Input;
 import net.minecraft.core.SectionPos;
 import net.neoforged.api.distmarker.Dist;
@@ -23,6 +24,9 @@ public final class MaxYClientEvents {
         com.maxy.world.TierLight.clientLevel = () -> net.minecraft.client.Minecraft.getInstance().level;
     }
 
+    /** {@code -Dmaxy.diag=true}: the client's sections in the log every 10 ticks ([MaxYDiag]). */
+    private static final boolean DIAG = Boolean.getBoolean("maxy.diag");
+
     private MaxYClientEvents() {
     }
 
@@ -35,7 +39,27 @@ public final class MaxYClientEvents {
         while (MaxYKeyMappings.FREECAM.consumeClick()) {
             FreeCamera.toggle(mc);
         }
+        while (MaxYKeyMappings.FOG.consumeClick()) {
+            // Both fogs together: on unless either is on.
+            boolean on = !(com.maxy.ClientConfig.OUTER_FOG.get() || com.maxy.ClientConfig.GAP_FOG.get());
+            com.maxy.ClientConfig.OUTER_FOG.set(on);
+            com.maxy.ClientConfig.GAP_FOG.set(on);
+            com.maxy.ClientConfig.GAP_FOG.save();
+            if (mc.player != null) {
+                mc.player.displayClientMessage(Component.translatable(on ? "maxy.fog.on" : "maxy.fog.off"), true);
+            }
+        }
         FreeCamera.tick(mc);
+        if (DIAG && mc.player != null && mc.level != null && mc.level.getGameTime() % 10 == 0) {
+            int cx = mc.player.chunkPosition().x;
+            int cz = mc.player.chunkPosition().z;
+            int[] counts = com.maxy.network.ReceivedSections.counts(cx, cz, ViewRingSettings.far() + 2);
+            MaxYMod.LOGGER.info("[MaxYDiag] client column={},{} sectionY={} columns={} sections={} columnsBeyondFar={} "
+                            + "sectionsBeyondFar={} fog={} gaps={}",
+                    cx, cz, mc.player.getBlockY() >> 4, counts[0], counts[1], counts[2], counts[3],
+                    FrontierFog.describe(mc.gameRenderer.getMainCamera()), GapFog.fieldGaps());
+            GapProbe.log(mc.level, mc.gameRenderer.getMainCamera());
+        }
     }
 
     @SubscribeEvent
@@ -73,9 +97,6 @@ public final class MaxYClientEvents {
         if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             SectionDebugRenderer.render(event);
         }
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
-            GapFog.render(event);
-        }
     }
 
     @SubscribeEvent
@@ -86,7 +107,7 @@ public final class MaxYClientEvents {
                 ? "ON (player frozen, mouse look independent)"
                 : "OFF"));
         lines.add(String.format("MaxY fog: box %s gapBoxes=%d gapsTracked=%d verticalView=%d sky=%.2f fogDark=%.2f%s",
-                FrontierFog.describe(mc.gameRenderer.getMainCamera()), GapFog.boxCount(), GapFog.trackedGaps(),
+                FrontierFog.describe(mc.gameRenderer.getMainCamera()), GapFog.fieldGaps(), GapFog.trackedGaps(),
                 com.maxy.network.VerticalViewPayload.clientSections, SkyEnvironment.darkness(), SkyEnvironment.fogDarkness(),
                 FogControl.shaderPackInUse() ? " (shader pack: fog extras off)" : ""));
 

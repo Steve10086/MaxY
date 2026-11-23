@@ -1,8 +1,8 @@
 package com.maxy.client;
 
-import com.maxy.network.ReceivedSections;
 import com.maxy.network.VerticalViewPayload;
 
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -10,24 +10,26 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 
 /**
- * The outer fog: a shape in world coordinates around what has arrived (ReceivedSections), the
- * terrain fog thickening over its last {@link #TRANSITION} blocks toward its edge (the fog
- * includes, see FogControl#setBoxUniforms). Horizontally a circle, like vanilla's chunk loading
- * (a square left fog pillars at its corners over the unloaded edges), vertically two planes. The
- * shape belongs to the loaded sections, not to the camera: it changes as sections arrive and
- * leave, and moving inside it does not move the fog.
+ * The outer fog: a shape in world coordinates around what the camera can see, the terrain fog
+ * thickening over its last {@link #TRANSITION} blocks toward its edge (the fog includes, see
+ * FogControl#setBoxUniforms). Horizontally a circle, like vanilla's chunk loading (a square left fog
+ * pillars at its corners over the unloaded edges), vertically two planes. The shape belongs to the
+ * sections, not to the camera: it changes as sections arrive and leave, and moving inside it does not
+ * move the fog.
  *
- * <p>The shape grows from the camera's section one ring of columns (or one layer of sections)
- * at a time while a ring or layer is at most {@link #MISSING_THRESHOLD} missing; single missing
- * sections inside it are the volume fog's (GapFog). A side reaching the view distance, the world's
- * edge, or one layer past the vertical view is open (no edge).</p>
+ * <p>The shape is measured over the visible sections only ({@link FogVisibility}): the sections a
+ * flood fill from the camera reaches through open faces. A visible section that has not arrived is
+ * missing, and it ends the fill: nothing behind it is visible. Each side grows until it reaches a
+ * generation front where closing leaves at most {@link FogGrowth#BUDGET} arrived sections outside the
+ * shape, all sides together ({@link FogGrowth}); missing sections inside the shape are the volume fog's (GapFog).
+ * A side reaching the view distance, the world's edge, or one layer past the vertical view is open
+ * (no edge).</p>
  *
  * <p>A new shape does not move the fog: the shaders fade from the shown shape to the new one over
  * {@link #FADE_NANOS} (fog where only the old shape had it thins out to nothing, fog the new shape
  * adds thickens in). A shape measured during a fade waits for the fade to end; the latest wins.</p>
  */
 public final class FrontierFog {
-    private static final double MISSING_THRESHOLD = 0.1;
     /** Blocks inside an edge over which the fog thickens to full. */
     public static final float TRANSITION = 32.0F;
     private static final int UPDATE_TICKS = 4;
@@ -46,18 +48,18 @@ public final class FrontierFog {
     private static long fadeStart;
     private static boolean fading;
     private static float blend = 1.0F;
-    /** The disc and layers in sections, for the volume fog's scan; radius < 0 before the first measure. */
-    private static int discX;
-    private static int discZ;
-    private static int discRadius = -1;
-    private static int[] sectionBox;
+    /** The visible sections that have not arrived, from the last measure (SectionPos.asLong). */
+    private static LongArrayList visibleGaps = new LongArrayList();
     private static boolean active;
     private static long lastUpdate = Long.MIN_VALUE / 2;
 
     private FrontierFog() {
     }
 
-    /** Whether the shape applies (connected to a MaxY server). */
+    /**
+     * Whether MaxY's fog applies: connected to a MaxY server, no shader pack, and the outer fog or the
+     * block fog switched on (ClientConfig). With the outer fog off the shape stays open.
+     */
     public static boolean active() {
         return active;
     }
@@ -77,19 +79,19 @@ public final class FrontierFog {
         return blend;
     }
 
-    /** The shape's bounding box in sections (inclusive), or null. */
-    static int[] sectionBox() {
-        return sectionBox;
+    /** The visible sections that have not arrived (SectionPos.asLong), from the last measure. */
+    static LongArrayList visibleGaps() {
+        return visibleGaps;
     }
 
-    /** Whether column {@code (x, z)} lies in the shape's disc (always before the first measure). */
-    static boolean inDisc(int x, int z) {
-        if (discRadius < 0) {
-            return true;
-        }
-        long dx = x - discX;
-        long dz = z - discZ;
-        return dx * dx + dz * dz <= (long) discRadius * discRadius;
+    /** Whether any part of section (x, y, z) lies inside the target shape (the fog does not cover it fully). */
+    static boolean inShape(int x, int y, int z) {
+        double[] shape = to;
+        double dx = Math.max(0.0, Math.abs(SectionPos.sectionToBlockCoord(x) + 8.0 - shape[0]) - 8.0);
+        double dz = Math.max(0.0, Math.abs(SectionPos.sectionToBlockCoord(z) + 8.0 - shape[1]) - 8.0);
+        return dx * dx + dz * dz < shape[2] * shape[2]
+                && SectionPos.sectionToBlockCoord(y + 1) > shape[3]
+                && SectionPos.sectionToBlockCoord(y) < shape[4];
     }
 
     /** Debug: the target shape relative to the camera, "-" for open sides. */
@@ -106,14 +108,16 @@ public final class FrontierFog {
 
     /** Once per frame (render thread). */
     static void frame(ClientLevel level, Camera camera, boolean levelChanged) {
-        active = VerticalViewPayload.clientSections >= 0 && !FogControl.shaderPackInUse();
+        boolean outer = com.maxy.ClientConfig.OUTER_FOG.get();
+        boolean gaps = com.maxy.ClientConfig.GAP_FOG.get();
+        active = VerticalViewPayload.clientSections >= 0 && !FogControl.shaderPackInUse() && (outer || gaps);
         long tick = level.getGameTime();
         if (levelChanged || !active) {
             latest = from = to = OPEN_SHAPE;
             fading = false;
             blend = 1.0F;
-            discRadius = -1;
-            sectionBox = null;
+            visibleGaps = new LongArrayList();
+            GapFog.clear();
             if (!active) {
                 return;
             }
@@ -121,6 +125,14 @@ public final class FrontierFog {
         if (tick - lastUpdate >= UPDATE_TICKS || tick < lastUpdate) {
             lastUpdate = tick;
             latest = measure(level, camera);
+            if (!outer) {
+                latest = OPEN_SHAPE;
+            }
+        }
+        if (gaps) {
+            GapFog.frame(level, camera);
+        } else {
+            GapFog.clear();
         }
         long now = System.nanoTime();
         if (!fading && !java.util.Arrays.equals(latest, to)) {
@@ -141,154 +153,26 @@ public final class FrontierFog {
     }
 
     /**
-     * Whether a section shows: arrived, or above its column's terrain, as the column's heightmap
-     * (sent with the chunk) gives it. Unarrived sky or abyss air hides nothing, so fogging it
-     * only drew fog against the open background. Heightmap maxima are cached per pass.
+     * Grows the shape from the camera's section over the visible sections: a flood fill from the
+     * camera through open faces (VisibilityOrder over {@link FogVisibility}), so only what the camera
+     * can see is counted. The visible sections that have not arrived are kept for the volume fog.
      */
-    static final class KnownAir {
-        /** Blocks above the highest surface before a section counts as air. */
-        private static final int MARGIN = 8;
-        private final ClientLevel level;
-        private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap surface =
-                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-
-        KnownAir(ClientLevel level) {
-            this.level = level;
-        }
-
-        boolean shown(int x, int z, int sectionY) {
-            if (ReceivedSections.received(x, z, sectionY - this.level.getMinSection())) {
-                return true;
-            }
-            long key = net.minecraft.world.level.ChunkPos.asLong(x, z);
-            int top = this.surface.containsKey(key) ? this.surface.get(key) : this.highestSurface(key, x, z);
-            return top != Integer.MAX_VALUE && SectionPos.sectionToBlockCoord(sectionY) >= top + MARGIN;
-        }
-
-        private int highestSurface(long key, int x, int z) {
-            int top = Integer.MAX_VALUE;
-            if (ReceivedSections.hasColumn(x, z)
-                    && this.level.getChunkSource().getChunk(x, z, false) instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
-                top = Integer.MIN_VALUE;
-                for (int localX = 0; localX < 16; localX++) {
-                    for (int localZ = 0; localZ < 16; localZ++) {
-                        top = Math.max(top, chunk.getHeight(
-                                net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, localX, localZ));
-                    }
-                }
-            }
-            this.surface.put(key, top);
-            return top;
-        }
-    }
-
-    /** Grows the shape from the camera's section; see the class comment. */
     private static double[] measure(ClientLevel level, Camera camera) {
-        KnownAir air = new KnownAir(level);
         int viewRadius = Minecraft.getInstance().options.getEffectiveRenderDistance();
         int verticalRadius = VerticalViewPayload.clientSections;
         int centerX = SectionPos.blockToSectionCoord(Mth.floor(camera.getPosition().x));
         int centerY = SectionPos.blockToSectionCoord(Mth.floor(camera.getPosition().y));
         int centerZ = SectionPos.blockToSectionCoord(Mth.floor(camera.getPosition().z));
-        int minSection = level.getMinSection();
-        int maxSection = level.getMaxSection() - 1;
-        // Radius in columns (rings by center distance), lowest and highest section.
-        int radius = 0;
-        int low = centerY;
-        int high = centerY;
-        boolean[] stopped = new boolean[3];
-        boolean[] opened = new boolean[3];
-        boolean growing = true;
-        while (growing) {
-            growing = false;
-            for (int side = 0; side < 3; side++) {
-                if (stopped[side]) {
-                    continue;
-                }
-                if (side == 0) {
-                    int next = radius + 1;
-                    if (next > viewRadius) {
-                        stopped[0] = opened[0] = true;
-                        continue;
-                    }
-                    // The camera's neighbours never close the shape: their gaps are the volume fog's.
-                    if (next > 1 && !ringShown(air, centerX, centerZ, next, low, high)) {
-                        stopped[0] = true;
-                        continue;
-                    }
-                    radius = next;
-                } else {
-                    int next = side == 1 ? low - 1 : high + 1;
-                    int distance = Math.abs(next - centerY);
-                    if (next < minSection || next > maxSection || distance > verticalRadius + 1) {
-                        stopped[side] = opened[side] = true;
-                        continue;
-                    }
-                    if (distance > 1 && !layerShown(air, centerX, centerZ, radius, next)) {
-                        stopped[side] = true;
-                        continue;
-                    }
-                    if (side == 1) {
-                        low = next;
-                    } else {
-                        high = next;
-                    }
-                }
-                growing = true;
-            }
-        }
-        discX = centerX;
-        discZ = centerZ;
-        discRadius = radius;
-        sectionBox = new int[] {centerX - radius, centerX + radius, low, high, centerZ - radius, centerZ + radius};
+        FogMeasure.Result result = FogMeasure.measure(new FogVisibility(level), centerX, centerY, centerZ,
+                viewRadius, verticalRadius, level.getMinSection(), level.getMaxSection() - 1);
+        visibleGaps = result.gaps();
+        FogGrowth.Shape shape = result.shape();
         return new double[] {
                 SectionPos.sectionToBlockCoord(centerX) + 8.0,
                 SectionPos.sectionToBlockCoord(centerZ) + 8.0,
                 // Every point within this distance lies in a column of the disc.
-                opened[0] ? OPEN : Math.max(8.0, radius * 16.0 - CHUNK_HALF_DIAGONAL),
-                opened[1] ? -OPEN : SectionPos.sectionToBlockCoord(low),
-                opened[2] ? OPEN : SectionPos.sectionToBlockCoord(high + 1)};
-    }
-
-    /** Whether the columns at center distance ({@code ring - 1}, {@code ring}], sections low..high, are mostly shown. */
-    private static boolean ringShown(KnownAir air, int centerX, int centerZ, int ring, int low, int high) {
-        int total = 0;
-        int missing = 0;
-        long inner = (long) (ring - 1) * (ring - 1);
-        long outer = (long) ring * ring;
-        for (int dz = -ring; dz <= ring; dz++) {
-            for (int dx = -ring; dx <= ring; dx++) {
-                long distance = (long) dx * dx + (long) dz * dz;
-                if (distance <= inner || distance > outer) {
-                    continue;
-                }
-                for (int y = low; y <= high; y++) {
-                    total++;
-                    if (!air.shown(centerX + dx, centerZ + dz, y)) {
-                        missing++;
-                    }
-                }
-            }
-        }
-        return missing <= total * MISSING_THRESHOLD;
-    }
-
-    /** Whether the disc's columns at section {@code y} are mostly shown. */
-    private static boolean layerShown(KnownAir air, int centerX, int centerZ, int radius, int y) {
-        int total = 0;
-        int missing = 0;
-        long outer = (long) radius * radius;
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                if ((long) dx * dx + (long) dz * dz > outer) {
-                    continue;
-                }
-                total++;
-                if (!air.shown(centerX + dx, centerZ + dz, y)) {
-                    missing++;
-                }
-            }
-        }
-        return missing <= total * MISSING_THRESHOLD;
+                shape.openHorizontal() ? OPEN : Math.max(8.0, shape.radius() * 16.0 - CHUNK_HALF_DIAGONAL),
+                shape.openBelow() ? -OPEN : SectionPos.sectionToBlockCoord(shape.low()),
+                shape.openAbove() ? OPEN : SectionPos.sectionToBlockCoord(shape.high() + 1)};
     }
 }

@@ -62,6 +62,13 @@ public class Config {
                     + "materialization and dematerialization instead of receiving whole-column block data.")
             .define("sectionNetworkSyncEnabled", true);
 
+    public static final ModConfigSpec.IntValue FAR_RING_SHELL = BUILDER
+            .comment("Thickness in sections of the surface the far ring loads. 0: only the sections the surface "
+                    + "passes through; 1: those and every section around them (3x3x3), so the air in front of the "
+                    + "surface arrives with it instead of showing as a gap. Each step loads several times more "
+                    + "sections in the far ring.")
+            .defineInRange("farRingShell", 0, 0, 3);
+
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")
             .define("debugSectionBorders", false);

@@ -112,7 +112,6 @@ public class MaxYMod {
         modContainer.registerConfig(ModConfig.Type.CLIENT, ClientConfig.SPEC);
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) {
             com.maxy.client.MaxYConfigScreen.register(modContainer);
-            NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onScreenInit);
             NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onScreenClosing);
             NeoForge.EVENT_BUS.addListener(com.maxy.client.ViewRingSliders::onLoggingIn);
         }

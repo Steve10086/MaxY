@@ -18,6 +18,11 @@ public final class SectionMap {
     private final LongLinkedOpenHashSet pendingUnloads = new LongLinkedOpenHashSet();
     private final LongLinkedOpenHashSet changed = new LongLinkedOpenHashSet();
 
+    /** Diagnostics: every holder. */
+    public void forEachHolder(java.util.function.Consumer<SectionHolder> action) {
+        this.holders.values().forEach(action);
+    }
+
     public SectionHolder getSection(long pos) {
         return this.holders.get(pos);
     }

@@ -18,6 +18,11 @@ public final class MaxYKeyMappings {
             InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F6,
             "key.categories.misc");
+    public static final KeyMapping FOG = new KeyMapping(
+            "key.maxy.fog",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_F7,
+            "key.categories.misc");
 
     private MaxYKeyMappings() {
     }
@@ -25,5 +30,6 @@ public final class MaxYKeyMappings {
     @SubscribeEvent
     public static void register(RegisterKeyMappingsEvent event) {
         event.register(FREECAM);
+        event.register(FOG);
     }
 }

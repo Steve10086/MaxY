@@ -23,6 +23,20 @@ class FarRingSectionsTest {
         assertTrue(!result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the outer ring is not a far holder");
     }
 
+    /** A shell of 1 holds the 27 sections around each surface section, still only in the far ring. */
+    @Test
+    void aShellHoldsTheSectionsAroundTheSurface() {
+        FarRingSections.Result result = FarRingSections.compute(
+                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 0 ? new int[] {8, 8} : null, null, 1);
+
+        assertTrue(result.positions().contains(SectionPosKey.asLong(4, 0, 0)));
+        assertTrue(result.positions().contains(SectionPosKey.asLong(4, 1, 0)), "the air above");
+        assertTrue(result.positions().contains(SectionPosKey.asLong(4, -1, 1)), "a diagonal neighbour");
+        assertTrue(!result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the outer ring is not a far holder");
+        // dx 4 or 5 (both far with hysteresis off: 5 is past far), dy -1..1, dz -1..1: only dx 4 is far.
+        assertEquals(9, result.positions().size());
+    }
+
     @Test
     void onlySectionsTheSurfaceRangeReachesAreHeld() {
         // A column at dx = 4 with its surface between blocks 40 and 70: sections 2..4 (y 32..79).

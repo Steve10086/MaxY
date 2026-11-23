@@ -17,6 +17,13 @@
   "biome.maxy.abyss_sculk": "Sculk Abyss",
   "biome.maxy.abyss_depths": "Abyssal Depths",
   "maxy.configuration.abyssBackground": "Abyss Background",
+  "maxy.configuration.outerFog": "Outer Fog",
+  "maxy.configuration.gapFog": "Block Fog",
   "maxy.view_ring.outer": "Outer ring",
-  "maxy.view_ring.far": "Far ring"
+  "maxy.view_ring.far": "Far ring",
+  "maxy.view_ring.outer.tooltip": "Past the view distance, the sections you can see are loaded out to this distance.",
+  "maxy.view_ring.far.tooltip": "Past the outer ring, only the surface is loaded out to this distance.",
+  "key.maxy.fog": "Toggle MaxY Fog",
+  "maxy.fog.on": "MaxY fog: ON",
+  "maxy.fog.off": "MaxY fog: OFF"
 }

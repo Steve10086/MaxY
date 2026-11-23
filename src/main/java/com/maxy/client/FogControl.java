@@ -118,12 +118,97 @@ public final class FogControl {
                 return clamp(max(fogDistance, MaxYFogEdge.y - inside * MaxYFogEdge.z), MaxYFogEdge.x, MaxYFogEdge.y);
             }
 
+            // MaxY: the gap fog (com.maxy.client.GapFog), from a field of per-section distances to the gaps:
+            // r to gaps with terrain behind (fog bodies), g to gaps with nothing loaded behind.
+            uniform sampler3D MaxYGapField;
+            // xyz: the field's lowest corner, camera-relative; w: blocks a stored 1.0 stands for (0: no field).
+            uniform vec4 MaxYGapOrigin;
+            // xyz: the field's size in blocks; w: seconds, for the flow.
+            uniform vec4 MaxYGapSize;
+            // The camera's position modulo 4096: the noise stays put in the world.
+            uniform vec3 MaxYGapCamera;
+
+            // Blocks from pos to the nearest gap of each kind. Stored per section centre and interpolated
+            // linearly: 4 on a gap's face (really 0), 8 at its neighbour's centre (really 8).
+            vec2 maxyGapDistance(vec3 pos) {
+                vec2 raw = texture(MaxYGapField, (pos - MaxYGapOrigin.xyz) / MaxYGapSize.xyz).rg * MaxYGapOrigin.w;
+                return mix(max(2.0 * (raw - 4.0), vec2(0.0)), raw, step(vec2(8.0), raw));
+            }
+
+            float maxyHash(vec3 cell) {
+                return fract(sin(dot(cell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+            }
+
+            float maxyNoise(vec3 p) {
+                vec3 cell = floor(p);
+                vec3 f = fract(p);
+                f = f * f * (3.0 - 2.0 * f);
+                return mix(mix(mix(maxyHash(cell), maxyHash(cell + vec3(1.0, 0.0, 0.0)), f.x),
+                               mix(maxyHash(cell + vec3(0.0, 1.0, 0.0)), maxyHash(cell + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+                           mix(mix(maxyHash(cell + vec3(0.0, 0.0, 1.0)), maxyHash(cell + vec3(1.0, 0.0, 1.0)), f.x),
+                               mix(maxyHash(cell + vec3(0.0, 1.0, 1.0)), maxyHash(cell + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+            }
+
+            // Fog at pos, distance blocks from a gap: full at the gap, none past a transition whose width
+            // flows through the world (12 to 36 blocks, median 24: 1.5 sections), continuous in between.
+            float maxyGapFade(vec3 pos, float gapDistance) {
+                if (gapDistance >= 36.0) {
+                    return 0.0;
+                }
+                vec3 world = pos + MaxYGapCamera;
+                float flow = MaxYGapSize.w;
+                float n = 0.65 * maxyNoise(world / 20.0 + vec3(0.11, 0.04, 0.07) * flow)
+                        + 0.35 * maxyNoise(world / 7.0 - vec3(0.05, 0.13, 0.09) * flow);
+                return 1.0 - smoothstep(0.0, 24.0 * (0.5 + n), gapDistance);
+            }
+
+            // How much gap fog lies over pos: the fog bodies the line of sight from the camera crosses
+            // (opaque where a section is missing), and the fade of the blocks around a blank region.
+            float maxyGapOpacity(vec3 pos) {
+                if (MaxYGapOrigin.w <= 0.0) {
+                    return 0.0;
+                }
+                float around = maxyGapFade(pos, maxyGapDistance(pos).y);
+                float len = length(pos);
+                vec3 dir = pos / max(len, 0.001);
+                // The line of sight clipped to the field's box: outside it no gap is near.
+                vec3 inv = 1.0 / mix(vec3(1.0e-6), dir, greaterThan(abs(dir), vec3(1.0e-6)));
+                vec3 t0 = MaxYGapOrigin.xyz * inv;
+                vec3 t1 = (MaxYGapOrigin.xyz + MaxYGapSize.xyz) * inv;
+                vec3 tNear = min(t0, t1);
+                vec3 tFar = max(t0, t1);
+                float t = max(max(tNear.x, tNear.y), max(tNear.z, 0.0));
+                float end = min(min(tFar.x, tFar.y), min(tFar.z, len));
+                float depth = 0.0;
+                for (int i = 0; i < 64 && t < end && depth < 8.0; i++) {
+                    float d = maxyGapDistance(dir * t).x;
+                    if (d >= 44.0) {
+                        // Past the widest transition: skip toward the nearest body.
+                        t += d - 40.0;
+                        continue;
+                    }
+                    float a = maxyGapFade(dir * t, d);
+                    // Half a unit of optical depth per block in the body: a missing section is opaque.
+                    depth += a * a * a * 0.5 * min(2.0, end - t);
+                    t += 2.0;
+                }
+                float body = 1.0 - exp(-depth);
+                return 1.0 - (1.0 - body) * (1.0 - around);
+            }
+
             float maxyBoxDistance(vec3 pos, float fogDistance, int shape) {
                 if ((shape & 2) == 0 || MaxYFogEdge.z <= 0.0) {
                     return fogDistance;
                 }
-                return mix(maxyShapeDistance(pos, MaxYFogFrom, MaxYFogHeights.xy, fogDistance),
+                float shaped = mix(maxyShapeDistance(pos, MaxYFogFrom, MaxYFogHeights.xy, fogDistance),
                         maxyShapeDistance(pos, MaxYFogTo, MaxYFogHeights.zw, fogDistance), MaxYFogEdge.w);
+                float gap = maxyGapOpacity(pos);
+                if (gap > 0.0) {
+                    // The fog is a smoothstep from its start to its end: its inverse gives the distance with that much fog.
+                    float x = 0.5 - sin(asin(1.0 - 2.0 * clamp(gap, 0.0, 1.0)) / 3.0);
+                    shaped = max(shaped, mix(MaxYFogEdge.x, MaxYFogEdge.y, x));
+                }
+                return shaped;
             }
 
             """;
@@ -163,6 +248,19 @@ public final class FogControl {
         // Full fog at an edge, none TRANSITION blocks inside it, through the same fog curve.
         org.lwjgl.opengl.GL20.glUniform4f(locations[3], fogStart, fogEnd, (fogEnd - fogStart) / FrontierFog.TRANSITION,
                 FrontierFog.blend());
+        float[] gap = GapFog.uniforms(camera);
+        if (locations[4] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform1i(locations[4], GapFog.UNIT);
+        }
+        if (locations[5] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform4f(locations[5], gap[0], gap[1], gap[2], gap[3]);
+        }
+        if (locations[6] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform4f(locations[6], gap[4], gap[5], gap[6], gap[7]);
+        }
+        if (locations[7] >= 0) {
+            org.lwjgl.opengl.GL20.glUniform3f(locations[7], gap[8], gap[9], gap[10]);
+        }
     }
 
     private static int[] locations(int program) {
@@ -170,7 +268,11 @@ public final class FogControl {
                 org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogFrom"),
                 org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogTo"),
                 org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogHeights"),
-                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogEdge")};
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYFogEdge"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYGapField"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYGapOrigin"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYGapSize"),
+                org.lwjgl.opengl.GL20.glGetUniformLocation(program, "MaxYGapCamera")};
     }
 
     /** A deleted program: its id may be reused by another. */
