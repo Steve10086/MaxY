@@ -1179,26 +1179,56 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                     runtime.hasPendingSectionNetwork(sectionPos),
                     "Column unload must not queue network for a pending request");
             helper.assertTrue(
-                    bus.pendingWriteCount(pendingSection) == 0,
-                    "Column unload must discard pending deferred writes for the column");
+                    bus.pendingWriteCount(pendingSection) > 0,
+                    "Column unload must keep pending deferred writes: their section applies them later");
             helper.assertTrue(
-                    bus.latePendingWriteCount(lateSection) == 0,
-                    "Column unload must discard late deferred writes for the column");
+                    bus.retainedLateWriteCount(lateSection) > 0,
+                    "Column unload must keep late deferred writes: their section applies them on load");
             helper.assertTrue(
                     bus.pendingWritesBySection().keySet().stream()
-                            .noneMatch(pos -> SectionPosKey.chunkKey(pos) == chunkPos.toLong()),
-                    "Column unload must not leave pending-write ledger entries for the column");
+                            .anyMatch(pos -> SectionPosKey.chunkKey(pos) == chunkPos.toLong()),
+                    "Column unload must keep the pending-write ledger entries (saved with the level)");
             helper.assertTrue(
                     bus.lateWritesBySection().keySet().stream()
                             .noneMatch(pos -> SectionPosKey.chunkKey(pos) == chunkPos.toLong()),
                     "Column unload must not leave late-write ledger entries for the column");
         } finally {
             sections[sectionIndex] = originalSection;
+            bus.discardColumn(chunkPos, level.getMinSection(), level.getMaxSection());
             runtime.onChunkLoad(chunk);
             runtime.discardGeneratedSections(chunkPos);
             runtime.getStore().delete(sectionPos);
             releaseTestChunk(level, chunkPos);
         }
+        helper.succeed();
+    }
+
+    /** The level's saved copy of the write bus keeps a pending write across a save and a load (a restart). */
+    @GameTest(template = "empty", timeoutTicks = 100, batch = "p3Lifecycle")
+    public static void pendingWriteSurvivesSaveAndLoad(GameTestHelper helper) {
+        var registries = helper.getLevel().registryAccess();
+        BlockPos pos = helper.absolutePos(new BlockPos(1, 1, 1));
+        SectionPos section = SectionPos.of(pos);
+        net.minecraft.world.level.block.state.BlockState state = Blocks.OAK_LOG.defaultBlockState();
+        var bus = new com.maxy.section.generation.VanillaSectionDeferredWriteBus();
+        bus.publish(section, pos, state);
+
+        com.maxy.section.PendingWriteData saver = com.maxy.section.PendingWriteData.FACTORY.constructor().get();
+        saver.bind(bus);
+        CompoundTag saved = saver.save(new CompoundTag(), registries);
+        com.maxy.section.PendingWriteData loaded =
+                com.maxy.section.PendingWriteData.FACTORY.deserializer().apply(saved, registries);
+        var restored = new com.maxy.section.generation.VanillaSectionDeferredWriteBus();
+        loaded.restoreInto(restored);
+
+        helper.assertTrue(
+                restored.pendingWriteCount(section) == 1,
+                "Expected the pending write to survive save and load, got " + restored.pendingWriteCount(section));
+        java.util.List<com.maxy.section.generation.VanillaSectionDeferredWriteBus.DeferredWrite> drained =
+                restored.drain(section);
+        helper.assertTrue(
+                drained.size() == 1 && drained.get(0).pos().equals(pos) && drained.get(0).state().equals(state),
+                "Expected the saved write's position and block state back after a load");
         helper.succeed();
     }
 
@@ -1341,11 +1371,11 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                     runtime.hasPendingSectionNetwork(sectionPos),
                     "Column unload must not expose a LIGHT_PENDING section to the network");
             helper.assertTrue(
-                    bus.pendingWriteCount(pendingSection) == 0,
-                    "Column unload must discard pending deferred writes for the column");
+                    bus.pendingWriteCount(pendingSection) > 0,
+                    "Column unload must keep pending deferred writes: their section applies them later");
             helper.assertTrue(
-                    bus.latePendingWriteCount(lateSection) == 0,
-                    "Column unload must discard late deferred writes for the column");
+                    bus.retainedLateWriteCount(lateSection) > 0,
+                    "Column unload must keep late deferred writes: their section applies them on load");
             helper.assertTrue(
                     runtime.getStore().get(sectionPos) == null
                             || runtime.getStore().get(sectionPos).getStatus()
@@ -1356,6 +1386,8 @@ public final class SectionRuntimeGenerationRunnerGameTests {
             if (!unloaded) {
                 runtime.onChunkUnload(chunk);
             }
+            // Writes kept across the unload belong to this test only: the column's sections are removed.
+            bus.discardColumn(chunkPos, level.getMinSection(), level.getMaxSection());
             runtime.onChunkLoad(chunk);
             runtime.discardGeneratedSections(chunkPos);
             runtime.getStore().delete(sectionPos);

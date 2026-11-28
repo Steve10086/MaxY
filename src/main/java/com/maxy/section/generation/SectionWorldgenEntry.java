@@ -5,9 +5,14 @@ import java.util.Objects;
 import com.maxy.Config;
 import com.maxy.section.SectionRuntime;
 
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.dimension.LevelStem;
 
 /**
  * Worldgen entry decision for P3.
@@ -17,15 +22,26 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
  * fall back to vanilla column generation before P3-B defines a capability contract.</p>
  */
 public final class SectionWorldgenEntry {
+    /** The MaxY dimension: the managed level of real worlds, and the one GameTest adds to its world. */
+    public static final ResourceLocation TALL_ID = ResourceLocation.fromNamespaceAndPath("maxy", "maxy_tall");
+    public static final ResourceKey<Level> TALL_DIMENSION = ResourceKey.create(Registries.DIMENSION, TALL_ID);
+    public static final ResourceKey<LevelStem> TALL_STEM = ResourceKey.create(Registries.LEVEL_STEM, TALL_ID);
+
     private SectionWorldgenEntry() {
+    }
+
+    /**
+     * GameTest's flat overworld is a test fixture: it keeps vanilla worldgen, so P3 section writes cannot overwrite test
+     * structures, and tests that exercise P3 use explicit sessions. The tall dimension is not a fixture: tests run it as
+     * a real world runs it.
+     */
+    public static boolean isTestFixture(ServerLevel level) {
+        return level.getServer() instanceof GameTestServer && !TALL_DIMENSION.equals(level.dimension());
     }
 
     public static boolean isManaged(ServerLevel level) {
         Objects.requireNonNull(level, "level");
-        // GameTest's flat level is a test fixture, not a production managed dimension. Keeping it
-        // on vanilla worldgen prevents P3 section writes from overwriting test structures; tests
-        // that exercise P3 use explicit sessions.
-        if (level.getServer() instanceof GameTestServer) {
+        if (isTestFixture(level)) {
             return false;
         }
         return Config.p3Enabled()

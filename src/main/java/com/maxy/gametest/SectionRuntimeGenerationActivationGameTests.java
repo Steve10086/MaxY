@@ -334,8 +334,8 @@ public final class SectionRuntimeGenerationActivationGameTests {
                     runtime.deferredWriteBus().isCompleted(section),
                     "Rebuild must clear the section's completed deferred-write marker");
             helper.assertTrue(
-                    runtime.deferredWriteBus().pendingWriteCount(section) == 0,
-                    "Rebuild must discard deferred writes from the replaced section");
+                    runtime.deferredWriteBus().pendingWriteCount(section) == 1,
+                    "Rebuild must keep the deferred writes other sections made into it: they wait for the new content");
             helper.assertTrue(
                     runtime.hasPendingGeneratedAccess(sectionPos),
                     "Rebuild must request a fresh FEATURES generation");
@@ -351,6 +351,36 @@ public final class SectionRuntimeGenerationActivationGameTests {
             runtime.getStore().delete(sectionPos);
             level.setBlock(neighbourMarker, Blocks.AIR.defaultBlockState(), 3);
             releaseTestChunk(level, chunkPos);
+        }
+        helper.succeed();
+    }
+
+    /** A section being rebuilt must keep the writes its features make into the other sections of its column. */
+    @GameTest(template = "empty", timeoutTicks = 100, batch = "p3Lifecycle")
+    public static void rebuildDoesNotSuppressWritesIntoOtherSectionsOfItsColumn(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = runtime(helper);
+        if (runtime == null) {
+            return;
+        }
+        var bus = runtime.deferredWriteBus();
+        ChunkPos chunkPos = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
+        int sectionY = level.getMinSection() + 10;
+        SectionPos rebuilt = SectionPos.of(chunkPos.x, sectionY, chunkPos.z);
+        SectionPos above = SectionPos.of(chunkPos.x, sectionY + 1, chunkPos.z);
+        BlockPos crown = new BlockPos(
+                chunkPos.getMinBlockX() + 1,
+                SectionPos.sectionToBlockCoord(sectionY + 1) + 1,
+                chunkPos.getMinBlockZ() + 1);
+        bus.beginRebuild(rebuilt);
+        try {
+            bus.publish(above, crown, Blocks.STONE.defaultBlockState());
+            helper.assertTrue(
+                    bus.pendingWriteCount(above) == 1,
+                    "A rebuilding section's write into its column must not be suppressed");
+        } finally {
+            bus.endRebuild(rebuilt);
+            bus.discardSection(above);
         }
         helper.succeed();
     }

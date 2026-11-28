@@ -147,13 +147,20 @@ public abstract class LevelChunkBlockAccessMixin {
             return true;
         }
 
+
+        // Vanilla's setBlock reads the chunk with require=true: the write waits for the section (saved data or
+        // generation) and lands in it. Only a timeout keeps the write for later (maxy$ensureWriteSection).
+        if (write) {
+            return runtime.loadForWrite(sectionPos);
+        }
+
         if (!write && runtime.isAwaitingGeneration(sectionPos)) {
             return SectionRuntime.generatesOnRead(pos.getY()) && runtime.generateNow(sectionPos);
         }
         if (SectionRuntime.generatesOnRead(pos.getY())) {
             return runtime.generateNow(sectionPos);
         }
-        return runtime.ensureSectionAccess(sectionPos, FullSectionStatus.FULL).isReady();
+        return runtime.isBlockAccessReady(sectionPos);
     }
 
     private static SectionRuntime maxy$runtime(LevelChunk chunk) {

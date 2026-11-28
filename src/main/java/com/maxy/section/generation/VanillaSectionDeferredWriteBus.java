@@ -44,6 +44,11 @@ public final class VanillaSectionDeferredWriteBus {
             new Long2ObjectLinkedOpenHashMap<>();
     private final Long2ObjectLinkedOpenHashMap<SectionWrites> lateBySection =
             new Long2ObjectLinkedOpenHashMap<>();
+    // Late writes of unloaded columns: they leave memory for the level's store (see parkColumn). New late writes into a
+    // parked column wait here until the level flushes them.
+    private final LongOpenHashSet parkedColumns = new LongOpenHashSet();
+    private final Long2ObjectLinkedOpenHashMap<SectionWrites> parkedBySection =
+            new Long2ObjectLinkedOpenHashMap<>();
     private final LongSet completedSections = new LongOpenHashSet();
     private final Long2ObjectLinkedOpenHashMap<LongOpenHashSet> rebuildTargetsByColumn =
             new Long2ObjectLinkedOpenHashMap<>();
@@ -56,6 +61,8 @@ public final class VanillaSectionDeferredWriteBus {
     private int rebuildSuppressedWrites;
     private volatile LateWriteListener lateWriteListener;
     private long nextSequence;
+    /** Bumped by every change to the pending, late or completed state; the saved copy follows it. */
+    private long version;
 
     @FunctionalInterface
     public interface LateWriteListener {
@@ -107,19 +114,16 @@ public final class VanillaSectionDeferredWriteBus {
         Objects.requireNonNull(state, "state");
         long sectionKey = sectionPos.asLong();
         long posKey = pos.asLong();
+        this.version++;
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
-        LongOpenHashSet rebuildTargets = this.rebuildTargetsByColumn.get(columnKey);
-        if (rebuildTargets != null && !rebuildTargets.contains(sectionKey)) {
-            this.rebuildSuppressedWrites++;
-            return null;
-        }
         boolean completed = this.completedSections.contains(sectionKey);
         this.deferredWrites++;
         if (completed) {
             this.lateWrites++;
         }
         SectionWrites target = completed
-                ? this.lateBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites())
+                ? (this.parkedColumns.contains(columnKey) ? this.parkedBySection : this.lateBySection)
+                        .computeIfAbsent(sectionKey, ignored -> new SectionWrites())
                 : this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
         DeferredWrite write = new DeferredWrite(pos.immutable(), state, ++this.nextSequence, blockEntity, sourceSection);
         DeferredWrite existing = target.get(posKey);
@@ -146,6 +150,7 @@ public final class VanillaSectionDeferredWriteBus {
      * A second drain without an intervening publish returns an empty list.
      */
     public synchronized List<DeferredWrite> drain(SectionPos sectionPos) {
+        this.version++;
         Objects.requireNonNull(sectionPos, "sectionPos");
         SectionWrites writes = this.pendingBySection.remove(sectionPos.asLong());
         if (writes == null) {
@@ -165,12 +170,14 @@ public final class VanillaSectionDeferredWriteBus {
     }
 
     public synchronized List<DeferredWrite> drainLate(SectionPos sectionPos) {
+        this.version++;
         Objects.requireNonNull(sectionPos, "sectionPos");
         SectionWrites writes = this.lateBySection.remove(sectionPos.asLong());
         return writes == null ? List.of() : writes.drain();
     }
 
     public synchronized void requeueLate(SectionPos sectionPos, List<DeferredWrite> writes) {
+        this.version++;
         Objects.requireNonNull(sectionPos, "sectionPos");
         Objects.requireNonNull(writes, "writes");
         if (writes.isEmpty()) {
@@ -194,6 +201,7 @@ public final class VanillaSectionDeferredWriteBus {
     }
 
     public synchronized void markCompleted(SectionPos sectionPos) {
+        this.version++;
         this.completedSections.add(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
     }
 
@@ -293,6 +301,7 @@ public final class VanillaSectionDeferredWriteBus {
      * instead of walking every tracked section of the level.
      */
     public synchronized void discardColumn(ChunkPos chunkPos, int minSection, int maxSection) {
+        this.version++;
         for (int y = minSection - 1; y <= maxSection; y++) {
             long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
             SectionWrites pending = this.pendingBySection.remove(sectionKey);
@@ -300,9 +309,122 @@ public final class VanillaSectionDeferredWriteBus {
                 this.pendingWrites -= pending.size();
             }
             this.lateBySection.remove(sectionKey);
+            this.parkedBySection.remove(sectionKey);
             this.completedSections.remove(sectionKey);
         }
+        this.parkedColumns.remove(chunkPos.toLong());
         this.rebuildTargetsByColumn.remove(chunkPos.toLong());
+    }
+
+    /**
+     * The column unloaded: its late writes (into sections already generated) leave memory. They are parked until the
+     * level flushes them to its store ({@link #drainParked}); writes that arrive for the column meanwhile are parked
+     * too, until the column loads again ({@link #unparkColumn}).
+     */
+    public synchronized void parkColumn(ChunkPos chunkPos, int minSection, int maxSection) {
+        long columnKey = chunkPos.toLong();
+        this.parkedColumns.add(columnKey);
+        for (int y = minSection - 1; y <= maxSection; y++) {
+            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+            SectionWrites late = this.lateBySection.remove(sectionKey);
+            if (late != null) {
+                SectionWrites parked = this.parkedBySection.get(sectionKey);
+                if (parked == null) {
+                    this.parkedBySection.put(sectionKey, late);
+                } else {
+                    mergeOlder(parked, late);
+                }
+            }
+        }
+    }
+
+    /**
+     * The column loaded: its late writes are the ones the store kept ({@code stored}, by section) and the ones parked
+     * since. Writes already in memory for it are newer, so they win over the stored ones.
+     */
+    public synchronized void unparkColumn(ChunkPos chunkPos, int minSection, int maxSection,
+            Map<Long, List<DeferredWrite>> stored) {
+        this.version++;
+        this.parkedColumns.remove(chunkPos.toLong());
+        for (Map.Entry<Long, List<DeferredWrite>> entry : stored.entrySet()) {
+            SectionWrites target = this.lateBySection.computeIfAbsent(entry.getKey(), ignored -> new SectionWrites());
+            for (DeferredWrite write : entry.getValue()) {
+                target.put(write.pos().asLong(), write);
+            }
+        }
+        for (int y = minSection - 1; y <= maxSection; y++) {
+            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+            SectionWrites parked = this.parkedBySection.remove(sectionKey);
+            if (parked != null) {
+                SectionWrites target = this.lateBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
+                for (DeferredWrite write : parked.snapshot()) {
+                    target.put(write.pos().asLong(), write);
+                }
+            }
+        }
+    }
+
+    /** Whether any parked late writes wait for the store. */
+    public synchronized boolean hasParked() {
+        return !this.parkedBySection.isEmpty();
+    }
+
+    /** The late writes of a section that the bus still holds: in memory, or parked for the store. */
+    public synchronized int retainedLateWriteCount(SectionPos sectionPos) {
+        long sectionKey = sectionPos.asLong();
+        SectionWrites late = this.lateBySection.get(sectionKey);
+        SectionWrites parked = this.parkedBySection.get(sectionKey);
+        return (late == null ? 0 : late.size()) + (parked == null ? 0 : parked.size());
+    }
+
+    /** The number of parked late writes (in memory, waiting for the store). */
+    public synchronized int parkedWriteCount() {
+        int count = 0;
+        for (SectionWrites writes : this.parkedBySection.values()) {
+            count += writes.size();
+        }
+        return count;
+    }
+
+    /**
+     * Takes the parked late writes out of memory, by column then section, for the store. The caller hands back what
+     * it could not store ({@link #requeueParked}).
+     */
+    public synchronized Map<Long, Map<Long, List<DeferredWrite>>> drainParked() {
+        if (this.parkedBySection.isEmpty()) {
+            return Map.of();
+        }
+        this.version++;
+        Map<Long, Map<Long, List<DeferredWrite>>> byColumn = new LinkedHashMap<>();
+        for (Long2ObjectMap.Entry<SectionWrites> entry : this.parkedBySection.long2ObjectEntrySet()) {
+            long sectionKey = entry.getLongKey();
+            long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
+            byColumn.computeIfAbsent(columnKey, ignored -> new LinkedHashMap<>())
+                    .put(sectionKey, entry.getValue().snapshot());
+        }
+        this.parkedBySection.clear();
+        return byColumn;
+    }
+
+    /** Puts back late writes {@link #drainParked} took but the store did not take. */
+    public synchronized void requeueParked(Map<Long, List<DeferredWrite>> sections) {
+        for (Map.Entry<Long, List<DeferredWrite>> entry : sections.entrySet()) {
+            SectionWrites parked = this.parkedBySection.computeIfAbsent(entry.getKey(), ignored -> new SectionWrites());
+            for (DeferredWrite write : entry.getValue()) {
+                if (parked.get(write.pos().asLong()) == null) {
+                    parked.put(write.pos().asLong(), write);
+                }
+            }
+        }
+    }
+
+    /** Adds {@code older} to {@code newer} where {@code newer} has no write for the position yet. */
+    private static void mergeOlder(SectionWrites newer, SectionWrites older) {
+        for (DeferredWrite write : older.snapshot()) {
+            if (newer.get(write.pos().asLong()) == null) {
+                newer.put(write.pos().asLong(), write);
+            }
+        }
     }
 
     /**
@@ -311,6 +433,7 @@ public final class VanillaSectionDeferredWriteBus {
      * must not leak into the replacement.
      */
     public synchronized void discardSection(SectionPos sectionPos) {
+        this.version++;
         long sectionKey = Objects.requireNonNull(sectionPos, "sectionPos").asLong();
         SectionWrites pending = this.pendingBySection.remove(sectionKey);
         if (pending != null) {
@@ -331,6 +454,8 @@ public final class VanillaSectionDeferredWriteBus {
     public synchronized void clear() {
         this.pendingBySection.clear();
         this.lateBySection.clear();
+        this.parkedBySection.clear();
+        this.parkedColumns.clear();
         this.completedSections.clear();
         this.rebuildTargetsByColumn.clear();
         this.pendingWrites = 0;
@@ -370,6 +495,102 @@ public final class VanillaSectionDeferredWriteBus {
             Objects.requireNonNull(pos, "pos");
             Objects.requireNonNull(state, "state");
         }
+    }
+
+    /** The version of the pending, late and completed state (see {@link #snapshot}). */
+    public synchronized long version() {
+        return this.version;
+    }
+
+    /**
+     * The state a level save keeps: the pending and late writes by section, and the completed sections.
+     * Writes are kept until their section applies them (drain, applyPendingLateWrites), so a column
+     * that unloads before its target section generates loses nothing.
+     */
+    public synchronized Snapshot snapshot() {
+        Map<Long, List<DeferredWrite>> pending = new LinkedHashMap<>();
+        for (Long2ObjectMap.Entry<SectionWrites> entry : this.pendingBySection.long2ObjectEntrySet()) {
+            pending.put(entry.getLongKey(), entry.getValue().snapshot());
+        }
+        Map<Long, List<DeferredWrite>> late = new LinkedHashMap<>();
+        for (Long2ObjectMap.Entry<SectionWrites> entry : this.lateBySection.long2ObjectEntrySet()) {
+            late.put(entry.getLongKey(), entry.getValue().snapshot());
+        }
+        // Parked writes not yet in the store belong to the saved state too; the store keeps the rest.
+        for (Long2ObjectMap.Entry<SectionWrites> entry : this.parkedBySection.long2ObjectEntrySet()) {
+            late.put(entry.getLongKey(), entry.getValue().snapshot());
+        }
+        return new Snapshot(pending, late, new LongOpenHashSet(this.completedSections), this.nextSequence);
+    }
+
+    /**
+     * Replaces the pending, late and completed state with a saved one (level load). With {@code parkLate}, the late
+     * writes are parked (their columns are not loaded yet), and the level stores them.
+     */
+    public synchronized void restore(Snapshot saved, boolean parkLate) {
+        Objects.requireNonNull(saved, "saved");
+        this.pendingBySection.clear();
+        this.lateBySection.clear();
+        this.parkedBySection.clear();
+        this.parkedColumns.clear();
+        this.completedSections.clear();
+        this.pendingWrites = 0;
+        for (Map.Entry<Long, List<DeferredWrite>> entry : saved.pending().entrySet()) {
+            SectionWrites writes = restored(entry.getValue());
+            this.pendingBySection.put(entry.getKey().longValue(), writes);
+            this.pendingWrites += writes.size();
+        }
+        for (Map.Entry<Long, List<DeferredWrite>> entry : saved.late().entrySet()) {
+            long sectionKey = entry.getKey().longValue();
+            if (parkLate) {
+                this.parkedBySection.put(sectionKey, restored(entry.getValue()));
+                this.parkedColumns.add(ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)));
+            } else {
+                this.lateBySection.put(sectionKey, restored(entry.getValue()));
+            }
+        }
+        this.completedSections.addAll(saved.completed());
+        this.nextSequence = Math.max(this.nextSequence, saved.nextSequence());
+        this.version++;
+    }
+
+    private static SectionWrites restored(List<DeferredWrite> list) {
+        SectionWrites writes = new SectionWrites();
+        for (DeferredWrite write : list) {
+            writes.put(write.pos().asLong(), write);
+        }
+        return writes;
+    }
+
+    /**
+     * A rebuild replaces the section's own content. The writes other sections made into it are part of the
+     * world (a tree's crown written from the section below), so they wait for the new content: late writes move
+     * to pending, and the completed marker goes, so the regenerated section applies them at its FEATURES.
+     */
+    public synchronized void reopenSection(SectionPos sectionPos) {
+        Objects.requireNonNull(sectionPos, "sectionPos");
+        long sectionKey = sectionPos.asLong();
+        this.version++;
+        SectionWrites late = this.lateBySection.remove(sectionKey);
+        if (late != null) {
+            SectionWrites pending = this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
+            for (DeferredWrite write : late.snapshot()) {
+                long posKey = write.pos().asLong();
+                if (pending.get(posKey) == null) {
+                    pending.put(posKey, write);
+                    this.pendingWrites++;
+                }
+            }
+        }
+        this.completedSections.remove(sectionKey);
+    }
+
+    /** A saved copy of the bus state: pending and late writes by section, and the completed sections. */
+    public record Snapshot(
+            Map<Long, List<DeferredWrite>> pending,
+            Map<Long, List<DeferredWrite>> late,
+            LongSet completed,
+            long nextSequence) {
     }
 
     private static final class SectionWrites {

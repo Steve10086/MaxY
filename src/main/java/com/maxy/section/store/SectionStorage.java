@@ -175,6 +175,14 @@ public final class SectionStorage implements AutoCloseable {
      * write still failed; its data stays pending (and readable) so nothing is lost while running.
      */
     public boolean flush() {
+        return this.flush(FLUSH_WAIT_SECONDS);
+    }
+
+    /** Server-thread callers (saves) wait this long at most: a stuck IO thread is logged, not waited on forever. */
+    private static final long FLUSH_WAIT_SECONDS = 20;
+
+    /** Waits for the queued writes; {@code waitSeconds <= 0} waits without a limit (level close). */
+    private boolean flush(long waitSeconds) {
         CompletableFuture<Void> barrier = new CompletableFuture<>();
         this.io.tell(() -> {
             for (Long sectionPos : java.util.List.copyOf(this.pending.keySet())) {
@@ -187,7 +195,21 @@ public final class SectionStorage implements AutoCloseable {
             }
             barrier.complete(null);
         });
-        barrier.join();
+        try {
+            if (waitSeconds > 0) {
+                barrier.get(waitSeconds, java.util.concurrent.TimeUnit.SECONDS);
+            } else {
+                barrier.join();
+            }
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            // The writes stay queued and the IO thread still runs them; the caller reports the save as not flushed.
+            LOGGER.error("MaxY: section writes did not finish within {} s ({} pending)", waitSeconds, this.pending.size());
+            return false;
+        } catch (InterruptedException | java.util.concurrent.ExecutionException failure) {
+            Thread.currentThread().interrupt();
+            LOGGER.error("MaxY: waiting for section writes failed", failure);
+            return false;
+        }
         return this.pending.isEmpty();
     }
 
@@ -195,7 +217,7 @@ public final class SectionStorage implements AutoCloseable {
     @Override
     public void close() {
         this.readers.shutdownNow();
-        this.flush();
+        this.flush(0);
         try {
             this.regionFiles.close();
         } catch (IOException exception) {

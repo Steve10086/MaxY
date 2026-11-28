@@ -48,6 +48,7 @@ import com.maxy.section.generation.VanillaSectionGeneratedWindow;
 import com.maxy.section.contract.LoadedSectionSet;
 import com.maxy.section.generation.VanillaSectionGenerationPipeline;
 import com.maxy.section.generation.VanillaSectionGenerationSession;
+import com.maxy.section.generation.IndexStructureManager;
 import com.maxy.section.generation.VanillaSectionStructureIndex;
 import com.maxy.section.store.CarverSnapshotStorage;
 import com.maxy.section.store.ColumnStore;
@@ -62,7 +63,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortList;
 import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
@@ -95,8 +95,10 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.storage.LevelResource;
 
 public final class SectionRuntime {
-    private static final Reference2ObjectOpenHashMap<ServerLevel, SectionRuntime> RUNTIMES =
-            new Reference2ObjectOpenHashMap<>();
+    // Read by vanilla's worldgen threads (prepareColumnMetadataForGeneration), written by the server thread.
+    // ServerLevel does not override equals/hashCode, so the map keys by identity as before.
+    private static final java.util.concurrent.ConcurrentHashMap<ServerLevel, SectionRuntime> RUNTIMES =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final int VIEW_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.ENTITY_TICKING);
     private static final int PLAYER_VIEW_TICKET_LEVEL = SectionLevel.byStatus(FullSectionStatus.FULL);
     private static final int MAX_ENTITY_EXTRACTION_CHUNKS_PER_TICK = 8;
@@ -147,13 +149,48 @@ public final class SectionRuntime {
     private static final net.minecraft.server.level.TicketType<ChunkPos> STRUCTURE_COLUMN_TICKET =
             net.minecraft.server.level.TicketType.create(
                     "maxy_structure_column", java.util.Comparator.comparingLong(ChunkPos::toLong));
+    /** Holds the columns of each view's far ring at STRUCTURE_REFERENCES (see FarShell). */
+    private static final net.minecraft.server.level.TicketType<ChunkPos> FAR_SHELL_TICKET =
+            net.minecraft.server.level.TicketType.create(
+                    "maxy_far_shell", java.util.Comparator.comparingLong(ChunkPos::toLong));
+    private final FarShell farShell = new FarShell(new FarShell.Tickets() {
+        @Override
+        public void add(long column) {
+            ChunkPos pos = new ChunkPos(column);
+            SectionRuntime.this.distanceManager().addTicket(FAR_SHELL_TICKET, pos, FAR_SHELL_LEVEL, pos);
+        }
+
+        @Override
+        public void remove(long column) {
+            ChunkPos pos = new ChunkPos(column);
+            SectionRuntime.this.distanceManager().removeTicket(FAR_SHELL_TICKET, pos, FAR_SHELL_LEVEL, pos);
+        }
+    });
+    /**
+     * A far column's metadata reads its own structure references and its neighbours' starts within 8 chunks: at this
+     * level vanilla's propagation holds that neighbourhood, as it does around its own view.
+     */
+    private static final int FAR_SHELL_LEVEL = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
     private final ColumnMetadataStore columnMetadata;
+    /** The far ring's surface range per column, with the metadata object it was read from (see farSurfaceRange). */
+    private final Long2ObjectOpenHashMap<FarSurfaceRange> farSurfaceRanges = new Long2ObjectOpenHashMap<>();
+    private static final int FAR_SURFACE_RANGE_LIMIT = 1 << 16;
+    private record FarSurfaceRange(ColumnMetadata metadata, int[] range) {
+    }
     /** Null when section persistence is disabled: CARVERS snapshots are then not persisted either. */
     @Nullable
     private final CarverSnapshotStorage carverSnapshots;
     /** Columns whose CARVERS record this session has written or restored (so it may need deleting). */
     private final LongOpenHashSet carverRecordColumns = new LongOpenHashSet();
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
+    /** The level's saved copy of the write bus (cross-section writes survive unloads and restarts). */
+    private final PendingWriteData pendingWriteData;
+    /** The late writes of unloaded columns, kept by the level (null without persistence: they then stay in memory). */
+    @Nullable
+    private final LateWriteStore lateWriteStore;
+    private int lateWriteFlushCountdown;
+    private static final int LATE_WRITE_FLUSH_TICKS = 40;
+    private long persistedWriteVersion;
     private final VanillaSectionGeneratedWindow generatedSections;
     // Diagnostics only (/maxy gen dump): what each section's last deferral was blocked on.
     private final Long2ObjectOpenHashMap<GenerationDeadlockReport.Deferral> generationDeferrals =
@@ -178,6 +215,286 @@ public final class SectionRuntime {
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     // Server-thread halves of worker-run stages (FEATURES + publication). Drained inside the
     // generation budget in tickGeneration, unlike server tasks, which run unbounded between ticks.
+    /** Column metadata requests in flight, server thread only; a request waits for its structure neighbourhood. */
+    private final Long2ObjectOpenHashMap<CompletableFuture<ColumnMetadata>> metadataRequests = new Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet metadataWaiting = new LongOpenHashSet();
+
+    /**
+     * TEMP diagnostics: the structure tickets, requests and metadata waits of columns outside every player's rings. A column
+     * nobody needs any more should not keep any of them.
+     */
+    public String orphanState() {
+        int tickets = 0;
+        int ticketsOutside = 0;
+        int requestsOutside = 0;
+        int waitingOutside = 0;
+        for (long key : this.structureColumnTickets) {
+            tickets++;
+            if (this.outsideEveryView(key)) {
+                ticketsOutside++;
+            }
+        }
+        for (long key : this.structureColumnRequests) {
+            if (this.outsideEveryView(key)) {
+                requestsOutside++;
+            }
+        }
+        for (long key : this.metadataWaiting) {
+            if (this.outsideEveryView(key)) {
+                waitingOutside++;
+            }
+        }
+        return "runtime=" + System.identityHashCode(this) + " views=" + this.viewRingStates.size() + " structureTickets=" + tickets + " ticketsOutside=" + ticketsOutside
+                + " requestsOutside=" + requestsOutside + " waitingOutside=" + waitingOutside;
+    }
+
+    /**
+     * TEMP diagnostics: the five oldest live generation tasks, with what they wait for (scheduled status, cancellation),
+     * the holder's ticket level, and whether they are outside every player's rings.
+     */
+    public String liveTaskState() {
+        java.util.List<java.util.Map.Entry<Object, String>> entries = new java.util.ArrayList<>(MaxYMeasure.LIVE_TASKS.entrySet());
+        entries.sort(java.util.Comparator.comparingLong(e -> Long.parseLong(e.getValue().substring(0, e.getValue().indexOf('|')))));
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < Math.min(5, entries.size()); i++) {
+            Object task = entries.get(i).getKey();
+            ChunkPos pos = (ChunkPos) readField(task, "pos");
+            net.minecraft.server.level.ChunkHolder holder = this.level.getChunkSource().chunkMap.getVisibleChunkIfPresent(pos.toLong());
+            if (i == 0) {
+                // The neighbours of the oldest task (radius 2): their latest status, and what waits on them here.
+                // Per neighbour: latest status, ticket level, the statuses still open, the live task on it, its refs.
+                java.util.Map<Long, String> liveOn = new java.util.HashMap<>();
+                for (java.util.Map.Entry<Object, String> live : entries) {
+                    ChunkPos livePos = (ChunkPos) readField(live.getKey(), "pos");
+                    liveOn.put(livePos.toLong(), "task:" + readField(live.getKey(), "targetStatus") + "/sched:"
+                            + readField(live.getKey(), "scheduledStatus"));
+                }
+                text.append(" neighbours:");
+                for (int dz = -2; dz <= 2; dz++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        ChunkPos near = new ChunkPos(pos.x + dx, pos.z + dz);
+                        long nearKey = near.toLong();
+                        net.minecraft.server.level.ChunkHolder nearHolder =
+                                this.level.getChunkSource().chunkMap.getVisibleChunkIfPresent(nearKey);
+                        StringBuilder detail = new StringBuilder();
+                        if (nearHolder == null) {
+                            detail.append("none");
+                        } else {
+                            detail.append(String.valueOf(nearHolder.getLatestStatus()).replace("minecraft:", ""))
+                                    .append(" L").append(nearHolder.getTicketLevel())
+                                    .append(" refs").append(nearHolder.getGenerationRefCount());
+                            StringBuilder open = new StringBuilder();
+                            for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.chunk.status.ChunkStatus,
+                                    java.util.concurrent.CompletableFuture<net.minecraft.server.level.ChunkResult<net.minecraft.world.level.chunk.ChunkAccess>>> future
+                                    : nearHolder.getAllFutures()) {
+                                if (future.getSecond() != null && !future.getSecond().isDone()) {
+                                    open.append(String.valueOf(future.getFirst()).replace("minecraft:", "")).append(',');
+                                }
+                            }
+                            detail.append(" open[").append(open).append(']');
+                        }
+                        String live = liveOn.get(nearKey);
+                        String marks = (this.metadataWaiting.contains(nearKey) ? "W" : "")
+                                + (this.structureColumnRequests.contains(nearKey) ? "R" : "")
+                                + (this.neighbourStartRequests.contains(nearKey) ? "S" : "");
+                        text.append(" (").append(dx).append(',').append(dz).append(") ").append(detail)
+                                .append(live == null ? "" : " " + live)
+                                .append(marks.isEmpty() ? "" : " " + marks).append(';');
+                    }
+                }
+                text.append(" scheduler: ").append(this.generationDriver.scheduler().deferralSummary());
+                // TEMP: the stages the centre and its distance-1 and distance-2 neighbours have reached, and how long ago.
+                text.append(" centreMarks: ").append(com.maxy.section.generation.ChunkStatusTimeline.marks(this.level, pos)).append(';');
+                for (int dz = -2; dz <= 2; dz++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) == 0) {
+                            continue;
+                        }
+                        ChunkPos near = new ChunkPos(pos.x + dx, pos.z + dz);
+                        text.append(" (").append(dx).append(',').append(dz).append(") ")
+                                .append(com.maxy.section.generation.ChunkStatusTimeline.marks(this.level, near)).append(';');
+                    }
+                }
+                text.append(';');
+            }
+            text.append(" [").append(readField(task, "targetStatus")).append(" ").append(pos)
+                    .append(" scheduled=").append(readField(task, "scheduledStatus"))
+                    .append(" cancelled=").append(readField(task, "markedForCancellation"))
+                    .append(" holder=").append(holder != null)
+                    .append(" ticketLevel=").append(holder == null ? "-" : String.valueOf(holder.getTicketLevel()))
+                    .append(" outsideViews=").append(this.outsideEveryView(pos.toLong())).append("]");
+        }
+        return text.toString();
+    }
+
+    /**
+     * TEMP diagnostics: what waits in the main-thread queue. The sorter's queue for the main thread (by ticket level, the
+     * chunk messages not yet handed over) and the chunk executor's pending runnables (by the class that defines them).
+     */
+    public String mainQueueState() {
+        StringBuilder text = new StringBuilder();
+        try {
+            Object sorter = readField(this.level.getChunkSource().chunkMap, "queueSorter");
+            java.util.Map<?, ?> queues = (java.util.Map<?, ?>) readField(sorter, "queues");
+            for (java.util.Map.Entry<?, ?> entry : queues.entrySet()) {
+                Object handle = entry.getKey();
+                String name = String.valueOf(net.minecraft.util.thread.ProcessorHandle.class.getMethod("name").invoke(handle));
+                if (!"main".equals(name)) {
+                    continue;
+                }
+                Object queue = entry.getValue();
+                java.util.List<?> levels = (java.util.List<?>) readField(queue, "taskQueue");
+                int total = 0;
+                StringBuilder perLevel = new StringBuilder();
+                for (int level = 0; level < levels.size(); level++) {
+                    java.util.Map<?, ?> byChunk = (java.util.Map<?, ?>) levels.get(level);
+                    int count = 0;
+                    for (Object list : byChunk.values()) {
+                        count += ((java.util.List<?>) list).size();
+                    }
+                    total += count;
+                    if (count > 0) {
+                        perLevel.append(level).append(':').append(count).append(' ');
+                    }
+                }
+                java.util.Set<?> acquired = (java.util.Set<?>) readField(queue, "acquired");
+                text.append("sorterMain queued=").append(total).append(" acquired=").append(acquired.size())
+                        .append(" byLevel[").append(perLevel.toString().trim()).append("] ");
+            }
+            Object executor = chunkMainThread(this.level);
+            java.lang.reflect.Field pendingField = net.minecraft.util.thread.BlockableEventLoop.class.getDeclaredField("pendingRunnables");
+            pendingField.setAccessible(true);
+            java.util.Collection<?> pending = (java.util.Collection<?>) pendingField.get(executor);
+            java.util.Map<String, Integer> byDefiner = new java.util.HashMap<>();
+            for (Object task : pending) {
+                String definer = task.getClass().getName();
+                int cut = definer.indexOf("$$Lambda");
+                definer = cut >= 0 ? definer.substring(0, cut) : definer;
+                byDefiner.merge(definer.replaceAll("^.*\\.", ""), 1, Integer::sum);
+            }
+            text.append("executorPending=").append(pending.size()).append(" byDefiner=")
+                    .append(byDefiner.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(8)
+                            .map(e -> e.getKey() + ":" + e.getValue()).collect(java.util.stream.Collectors.joining(" ")));
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            text.append("unreadable ").append(failure);
+        }
+        return text.toString();
+    }
+
+    /** TEMP diagnostics: the live generation tasks whose neighbourhood cache holds this holder (and how many). */
+    public String tasksHolding(net.minecraft.server.level.GenerationChunkHolder holder) {
+        int count = 0;
+        StringBuilder described = new StringBuilder();
+        for (Object task : MaxYMeasure.LIVE_TASKS.keySet()) {
+            if (!(readField(task, "cache") instanceof net.minecraft.util.StaticCache2D<?> raw)) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            net.minecraft.util.StaticCache2D<net.minecraft.server.level.GenerationChunkHolder> cache =
+                    (net.minecraft.util.StaticCache2D<net.minecraft.server.level.GenerationChunkHolder>) raw;
+            boolean[] holds = {false};
+            cache.forEach(neighbour -> {
+                if (neighbour == holder) {
+                    holds[0] = true;
+                }
+            });
+            if (holds[0]) {
+                count++;
+                if (count <= 4) {
+                    described.append(" [").append(readField(task, "targetStatus")).append("/sched:")
+                            .append(readField(task, "scheduledStatus")).append(" centre:").append(readField(task, "pos")).append(']');
+                }
+            }
+        }
+        return count + " live tasks hold it:" + described;
+    }
+
+    private static Object readField(Object target, String name) {
+        try {
+            java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            return "?";
+        }
+    }
+
+    private boolean outsideEveryView(long chunkKey) {
+        int x = ChunkPos.getX(chunkKey);
+        int z = ChunkPos.getZ(chunkKey);
+        for (ViewRingState state : this.viewRingStates.values()) {
+            int dx = Math.abs(x - SectionPosKey.x(state.center()));
+            int dz = Math.abs(z - SectionPosKey.z(state.center()));
+            if (Math.max(dx, dz) <= state.rings().far() + 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Dev: the request state, for a run that is stuck. */
+    public String metadataStatus() {
+        return "metadataRequests=" + this.metadataRequests.size() + " waiting=" + this.metadataWaiting.size()
+                + " structureRequests=" + this.structureColumnRequests.size() + " structureTickets=" + this.structureColumnTickets.size()
+                + " neighbourStartRequests=" + this.neighbourStartRequests.size() + " neighbourStarts=" + this.neighbourStarts.size()
+                + " structureColumns=" + this.structureColumns.size() + " ready=" + this.structureRequestsReady
+                + " missing=" + this.structureRequestsMissing + " generationFinishes=" + this.generationFinishes.size()
+                + " stalls:" + this.stallReport();
+    }
+
+    /** TEMP diagnostics: why the first waiting columns wait, from the caches only (no requests are made). */
+    private String stallReport() {
+        StringBuilder report = new StringBuilder();
+        int shown = 0;
+        for (long column : this.metadataWaiting) {
+            if (shown++ == 3) {
+                break;
+            }
+            ChunkPos columnPos = new ChunkPos(column);
+            VanillaSectionStructureIndex.ColumnStructureSource cacheOnly = pos -> {
+                ColumnStore loaded = this.columns.get(pos.toLong());
+                if (loaded != null) {
+                    return VanillaSectionStructureIndex.ColumnStructureData.from(loaded.getChunk());
+                }
+                VanillaSectionStructureIndex.ColumnStructureData known = this.structureColumns.get(pos.toLong());
+                return known != null ? known : this.neighbourStarts.get(pos.toLong());
+            };
+            VanillaSectionStructureIndex index = VanillaSectionStructureIndex.fromColumn(columnPos, cacheOnly);
+            report.append(" [").append(columnPos)
+                    .append(" waitingOn=").append(this.describeNeighbours(index.waitingColumns()))
+                    .append(" missingStart=").append(this.describeNeighbours(index.missingStartColumns())).append("]");
+        }
+        return report.toString();
+    }
+
+    private String describeNeighbours(List<ChunkPos> neighbours) {
+        StringBuilder text = new StringBuilder();
+        for (ChunkPos neighbour : neighbours) {
+            long key = neighbour.toLong();
+            boolean requested = this.neighbourStartRequests.contains(key) || this.structureColumnRequests.contains(key);
+            net.minecraft.server.level.ChunkHolder chunkHolder = this.level.getChunkSource().chunkMap.getVisibleChunkIfPresent(key);
+            boolean holder = chunkHolder != null;
+            StringBuilder open = new StringBuilder();
+            if (chunkHolder != null) {
+                open.append("latest=").append(chunkHolder.getLatestStatus()).append(" open=");
+                for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.chunk.status.ChunkStatus,
+                        java.util.concurrent.CompletableFuture<net.minecraft.server.level.ChunkResult<net.minecraft.world.level.chunk.ChunkAccess>>> future
+                        : chunkHolder.getAllFutures()) {
+                    if (future.getSecond() != null && !future.getSecond().isDone()) {
+                        open.append(future.getFirst()).append(' ');
+                    }
+                }
+            }
+            LongOpenHashSet waiters = this.structureWaiters.get(key);
+            text.append(neighbour).append("(req=").append(requested).append(",holder=").append(holder)
+                    .append(",").append(open)
+                    .append(",refs=").append(this.structureColumns.containsKey(key))
+                    .append(",starts=").append(this.neighbourStarts.containsKey(key))
+                    .append(",loaded=").append(this.columns.containsKey(key))
+                    .append(",waiters=").append(waiters == null ? 0 : waiters.size()).append(") ");
+        }
+        return text.toString().trim();
+    }
     private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> generationFinishes =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final GeneratedSectionLifecycle generatedSectionLifecycle;
@@ -305,6 +622,11 @@ public final class SectionRuntime {
                 this::runScheduledGenerationStage,
                 this.generationPins);
         this.deferredWriteBus.setLateWriteListener(this::onLateWritePublished);
+        this.lateWriteStore = createLateWriteStore(level);
+        this.pendingWriteData = level.getDataStorage().computeIfAbsent(PendingWriteData.FACTORY, PendingWriteData.NAME);
+        this.pendingWriteData.restoreInto(this.deferredWriteBus, this.lateWriteStore != null);
+        this.pendingWriteData.bind(this.deferredWriteBus);
+        this.persistedWriteVersion = this.deferredWriteBus.version();
         this.activeCounts = new HashMap<>();
         this.activeByChunk = new Long2ObjectOpenHashMap<>();
         this.blockTickingByChunk = new Long2ObjectOpenHashMap<>();
@@ -365,6 +687,14 @@ public final class SectionRuntime {
     }
 
     @Nullable
+    private static LateWriteStore createLateWriteStore(ServerLevel level) {
+        MinecraftServer server = level.getServer();
+        if (server == null || level.registryAccess() == null) {
+            return null;
+        }
+        return new LateWriteStore(server.getWorldPath(LevelResource.ROOT), level.dimension(), level.registryAccess());
+    }
+
     private static ColumnMetadataStorage createColumnMetadataStorage(ServerLevel level) {
         MinecraftServer server = level.getServer();
         if (server == null || level.registryAccess() == null) {
@@ -507,11 +837,9 @@ public final class SectionRuntime {
     }
 
     public static void onServerStopping() {
-        List<SectionRuntime> runtimes = List.copyOf(RUNTIMES.values());
-        RUNTIMES.clear();
-        for (SectionRuntime runtime : runtimes) {
-            runtime.close();
-        }
+        // The runtimes stay registered through vanilla's stop loop: the chunks still waiting on them are answered
+        // (as failures), and the loop does not see them as work forever. They close when their level unloads.
+        beginShutdown();
     }
 
     public static boolean tryBeginBlockEntityMaterialization() {
@@ -565,8 +893,37 @@ public final class SectionRuntime {
             return cached;
         }
 
-        this.requestStructureColumn(pos);
-        // The caller keeps the section deferred; it is retried when the request completes.
+        com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        if (!this.structureReadOnly) {
+            this.requestStructureColumn(pos);
+        }
+        // The caller keeps the column waiting; the request's completion wakes it.
+        return null;
+    }
+
+    /**
+     * A structure neighbour's data for a column that waits on it. Only the neighbour's starts are read, and they are
+     * final at STRUCTURE_STARTS, so the neighbour is brought to that status alone: asking for STRUCTURE_REFERENCES
+     * would also make it wait for its own 17x17 neighbourhood at STRUCTURE_STARTS.
+     */
+    @Nullable
+    private VanillaSectionStructureIndex.ColumnStructureData getNeighbourStructureData(ChunkPos pos) {
+        long chunkKey = pos.toLong();
+        ColumnStore loaded = this.columns.get(chunkKey);
+        if (loaded != null) {
+            return VanillaSectionStructureIndex.ColumnStructureData.from(loaded.getChunk());
+        }
+        VanillaSectionStructureIndex.ColumnStructureData known = this.structureColumns.get(chunkKey);
+        if (known == null) {
+            known = this.neighbourStarts.get(chunkKey);
+        }
+        if (known != null) {
+            return known;
+        }
+        com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        if (!this.structureReadOnly) {
+            this.requestNeighbourStarts(pos);
+        }
         return null;
     }
 
@@ -577,31 +934,247 @@ public final class SectionRuntime {
      * async chunk consumers, a ticket holds the column while its future completes (getChunkFuture's
      * own UNKNOWN ticket expires after one tick).
      */
+    /** Neighbour columns whose STRUCTURE_REFERENCES ticket is held until their structure data is read. */
+    private final LongOpenHashSet structureColumnTickets = new LongOpenHashSet();
+    /** Neighbour columns asked for STRUCTURE_STARTS (the only status a neighbour's data is read at), and their tickets. */
+    private final LongOpenHashSet neighbourStartRequests = new LongOpenHashSet();
+    private final LongOpenHashSet neighbourStartTickets = new LongOpenHashSet();
+    private final Long2ObjectOpenHashMap<VanillaSectionStructureIndex.ColumnStructureData> neighbourStarts =
+            new Long2ObjectOpenHashMap<>();
+    /** Columns whose metadata waits, by what they wait for: the column's data arriving wakes them (no polling). */
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> structureWaiters = new Long2ObjectOpenHashMap<>();
+    /** Delay before a structure request that came back unfinished is asked again (only while a column waits on it). */
+    private static final int STRUCTURE_RETRY_MILLIS = 250;
+    /** Structure requests to ask again after the next distance update (see tickGeneration). Server thread only. */
+    private final ArrayDeque<Runnable> afterDistanceUpdate = new ArrayDeque<>();
+    /** Delay before a request is asked again when its holder did not exist yet (the ticket creates it on a tick). */
+    private static final int STRUCTURE_HOLDER_RETRY_MILLIS = 20;
+    /** TEMP experiment F: set while the per-tick check runs (it reads the caches and makes no structure requests). */
+    private boolean structureReadOnly;
+    private int structureRequestsReady;
+    private int structureRequestsMissing;
+
     private void requestStructureColumn(ChunkPos pos) {
+        this.requestStructureStatus(pos, ChunkStatus.STRUCTURE_REFERENCES,
+                this.structureColumnRequests, this.structureColumnTickets);
+    }
+
+    /**
+     * HIGH-RISK (not measured): a waiting column's work is bounded by its 17x17 neighbourhood, but the work each
+     * neighbour does may grow with the column's sections, so with the world height (maxy_tall has far more sections
+     * than the overworld). Measure the per-column time against height before relying on this path.
+     */
+    private void requestNeighbourStarts(ChunkPos pos) {
+        this.requestStructureStatus(pos, ChunkStatus.STRUCTURE_STARTS,
+                this.neighbourStartRequests, this.neighbourStartTickets);
+    }
+
+    /**
+     * TEMP measurement: the lowest level the MaxY structure tickets of this runtime give the chunk. A ticket gives its
+     * level plus the chessboard distance to the chunk. Integer.MAX_VALUE when there is none. Remove after the measurement.
+     */
+    public int maxyLevelAt(long chunkKey) {
+        int x = net.minecraft.world.level.ChunkPos.getX(chunkKey);
+        int z = net.minecraft.world.level.ChunkPos.getZ(chunkKey);
+        int refLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
+        int startLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_STARTS);
+        int best = Integer.MAX_VALUE;
+        for (long key : this.structureColumnTickets.toLongArray()) {
+            best = Math.min(best, refLevel + chessboard(x, z, key));
+        }
+        for (long key : this.neighbourStartTickets.toLongArray()) {
+            best = Math.min(best, startLevel + chessboard(x, z, key));
+        }
+        return best;
+    }
+
+    /**
+     * TEMP measurement: the chessboard distance at which the structure-reference tickets (index 0) or the starts tickets
+     * (index 1) give exactly this level, or -1 when they do not. Remove after the measurement.
+     */
+    public int[] maxyBindingDistances(long chunkKey, int level) {
+        int x = net.minecraft.world.level.ChunkPos.getX(chunkKey);
+        int z = net.minecraft.world.level.ChunkPos.getZ(chunkKey);
+        int refDistance = level - net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
+        int startDistance = level - net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_STARTS);
+        boolean refBinds = refDistance >= 0 && anyAtDistance(this.structureColumnTickets.toLongArray(), x, z, refDistance);
+        boolean startBinds = startDistance >= 0 && anyAtDistance(this.neighbourStartTickets.toLongArray(), x, z, startDistance);
+        return new int[] {refBinds ? refDistance : -1, startBinds ? startDistance : -1};
+    }
+
+    private static boolean anyAtDistance(long[] keys, int x, int z, int distance) {
+        for (long key : keys) {
+            if (chessboard(x, z, key) == distance) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int chessboard(int x, int z, long key) {
+        return Math.max(Math.abs(net.minecraft.world.level.ChunkPos.getX(key) - x),
+                Math.abs(net.minecraft.world.level.ChunkPos.getZ(key) - z));
+    }
+
+    /**
+     * TEMP measurement: whether this chunk holds a structure ticket of this runtime (0), a neighbour does (1), or
+     * neither does (2). Remove after the measurement.
+     */
+    public int maxyTicketRelation(long chunkKey) {
+        if (this.structureColumnTickets.contains(chunkKey) || this.neighbourStartTickets.contains(chunkKey)) {
+            return 0;
+        }
+        int x = net.minecraft.world.level.ChunkPos.getX(chunkKey);
+        int z = net.minecraft.world.level.ChunkPos.getZ(chunkKey);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long key = net.minecraft.world.level.ChunkPos.asLong(x + dx, z + dz);
+                if (this.structureColumnTickets.contains(key) || this.neighbourStartTickets.contains(key)) {
+                    return 1;
+                }
+            }
+        }
+        return 2;
+    }
+
+    /**
+     * Brings a column to {@code target} for the structure data that waits on it. The completion wakes the columns that
+     * wait on it, or asks again after a delay when it came back unfinished.
+     */
+    private void requestStructureStatus(ChunkPos pos, ChunkStatus target,
+            LongOpenHashSet inFlight, LongOpenHashSet tickets) {
         long chunkKey = pos.toLong();
-        if (!this.level.getServer().isSameThread() || !this.structureColumnRequests.add(chunkKey)) {
+        if (this.closing || !this.level.getServer().isSameThread() || !inFlight.add(chunkKey)) {
             return;
         }
-        int ticketLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
+        int ticketLevel = net.minecraft.server.level.ChunkLevel.byStatus(target);
         net.minecraft.server.level.DistanceManager distanceManager =
                 ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
-        distanceManager.addTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
-        this.level.getChunkSource()
-                .getChunkFuture(pos.x, pos.z, ChunkStatus.STRUCTURE_REFERENCES, true)
+        // The ticket is what makes the column generate; it is released only once its data is read.
+        // Releasing it on an unfinished request left the column ungenerated, so it never completed.
+        boolean newTicket = tickets.add(chunkKey);
+        if (newTicket) {
+            // TEMP measurement: a new ticket on a holder still waiting to unload revives it.
+            net.minecraft.server.level.ChunkMap countedChunkMap =
+                    ((net.minecraft.server.level.ServerChunkCache) this.level.getChunkSource()).chunkMap;
+            com.maxy.section.MaxYMeasure.TICKET_ADDED.incrementAndGet();
+            if (((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$pendingUnloads().containsKey(chunkKey)) {
+                com.maxy.section.MaxYMeasure.TICKET_REVIVES.incrementAndGet();
+            }
+            // TEMP measurement: does this ticket raise the column's level (vanilla does not hold it at this level)?
+            net.minecraft.server.level.ChunkHolder before =
+                    ((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$updatingHolder(chunkKey);
+            int levelBefore = before == null ? 99 : before.getTicketLevel();
+            int playerDistance = Integer.MAX_VALUE;
+            for (net.minecraft.server.level.ServerPlayer player : this.level.players()) {
+                ChunkPos playerChunk = player.chunkPosition();
+                playerDistance = Math.min(playerDistance,
+                        Math.max(Math.abs(playerChunk.x - pos.x), Math.abs(playerChunk.z - pos.z)));
+            }
+            com.maxy.section.MaxYMeasure.classifyTicket(
+                    this.measureMetaColumn == Long.MIN_VALUE ? -1L : this.measureMetaColumn,
+                    target == ChunkStatus.STRUCTURE_REFERENCES, ticketLevel, levelBefore, playerDistance);
+            distanceManager.addTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
+        }
+        // ServerChunkCache.getChunkFuture blocks the server thread on the main thread, whatever its flag: the
+        // holder's own scheduling does not. A missing holder is created by the ticket on a later tick.
+        net.minecraft.server.level.ServerChunkCache cache = this.level.getChunkSource();
+        net.minecraft.server.level.ChunkHolder holder = cache.chunkMap.getVisibleChunkIfPresent(chunkKey);
+        if (holder == null) {
+            // The ticket just added creates the holder on the next distance update: ask again after one tick.
+            inFlight.remove(chunkKey);
+            com.maxy.section.MaxYMeasure.holderMissing(); // TEMP measurement
+            this.scheduleStructureRetry(pos, target, STRUCTURE_HOLDER_RETRY_MILLIS);
+            return;
+        }
+        com.maxy.section.MaxYMeasure.requestStarted(chunkKey,
+                !com.maxy.section.generation.ChunkStatusTimeline.reached(this.level, pos, 0)); // TEMP measurement
+        holder.scheduleChunkGenerationTask(target, cache.chunkMap)
                 .whenCompleteAsync((result, error) -> {
-                    distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
-                    this.structureColumnRequests.remove(chunkKey);
+                    inFlight.remove(chunkKey);
                     ChunkAccess chunk = error == null && result != null && result.isSuccess() ? result.orElse(null) : null;
+                    com.maxy.section.MaxYMeasure.requestDone(chunkKey, chunk != null); // TEMP measurement
                     if (chunk == null) {
-                        // Retried by the deferred section's next attempt.
-                        MaxYMod.LOGGER.debug("Structure column {} unavailable", pos, error);
+                        // Not generated yet (its own dependencies are not done): asked again after a delay.
+                        this.structureRequestsMissing++;
+                        com.maxy.section.MaxYMeasure.structureMissing(); // TEMP measurement
+                        com.maxy.section.MaxYMeasure.recordEmpty(this.describeEmpty(target, chunkKey, holder, error, result)); // TEMP measurement
+                        // "Unloaded chunk" means the holder's status is not there yet (the ticket is not applied): sooner.
+                        boolean notYetAllowed = error == null && result instanceof net.minecraft.server.level.ChunkResult.Fail<ChunkAccess> fail
+                                && "Unloaded chunk".equals(fail.getError());
+                        if (notYetAllowed) {
+                            // The holder's allowed status changes on a distance update (once per tick): ask again after it.
+                            this.afterDistanceUpdate.add(() -> {
+                                if (!this.closing && this.hasLiveWaiter(chunkKey)) {
+                                    this.requestStructureStatus(pos, target, inFlight, tickets);
+                                }
+                            });
+                        } else {
+                            this.scheduleStructureRetry(pos, target, STRUCTURE_RETRY_MILLIS);
+                        }
                         return;
                     }
-                    this.structureColumns.put(chunkKey, VanillaSectionStructureIndex.ColumnStructureData.from(chunk));
+                    this.structureRequestsReady++;
+                    distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
+                    tickets.remove(chunkKey);
+                    com.maxy.section.MaxYMeasure.neighbourArrived(chunkKey); // TEMP measurement
+                    VanillaSectionStructureIndex.ColumnStructureData data =
+                            VanillaSectionStructureIndex.ColumnStructureData.from(chunk);
+                    if (target == ChunkStatus.STRUCTURE_REFERENCES) {
+                        this.structureColumns.put(chunkKey, data);
+                    } else {
+                        this.neighbourStarts.put(chunkKey, data);
+                    }
                     this.generationDriver.notifyColumnAvailable(chunkKey);
-                // Server thread, in MaxY's own finish queue: a blocking read's pump (generateNow)
-                // drains it too, but not the server's task queue.
-                }, this.generationFinishes::add);
+                    this.wakeStructureWaiters(chunkKey);
+                }, chunkMainThread(this.level));
+    }
+
+    /** TEMP diagnostics: why an empty structure request came back (its error, and whether its holder is still the one). */
+    private String describeEmpty(ChunkStatus target, long chunkKey, net.minecraft.server.level.ChunkHolder held,
+            Throwable error, net.minecraft.server.level.ChunkResult<ChunkAccess> result) {
+        String reason;
+        if (error != null) {
+            reason = "exception " + error.getClass().getSimpleName();
+        } else if (result == null) {
+            reason = "nullResult";
+        } else if (result instanceof net.minecraft.server.level.ChunkResult.Fail<ChunkAccess> fail) {
+            String text = fail.getError();
+            reason = "fail " + (text.length() > 60 ? text.substring(0, 60) : text);
+        } else {
+            reason = "notSuccess";
+        }
+        net.minecraft.server.level.ChunkHolder now = this.level.getChunkSource().chunkMap.getVisibleChunkIfPresent(chunkKey);
+        return target + " | " + reason + " | sameHolder=" + (now == held) + " visible=" + (now != null)
+                + " ticketLevelAtRequest=" + held.getTicketLevel() + " latest=" + held.getLatestStatus()
+                + " allowedAtLevel=" + net.minecraft.server.level.ChunkLevel.generationStatus(held.getTicketLevel())
+                + " allowedAt35=" + net.minecraft.server.level.ChunkLevel.generationStatus(35)
+                + " allowedAt34=" + net.minecraft.server.level.ChunkLevel.generationStatus(34)
+                + " runtime=" + System.identityHashCode(this) + " tickets=[" + this.describeTickets(chunkKey) + "]";
+    }
+
+    /** TEMP diagnostics: the tickets on a chunk (type and level), read from the distance manager's map. */
+    private String describeTickets(long chunkKey) {
+        try {
+            net.minecraft.server.level.DistanceManager distanceManager =
+                    ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
+            java.lang.reflect.Field field = net.minecraft.server.level.DistanceManager.class.getDeclaredField("tickets");
+            field.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.SortedArraySet<net.minecraft.server.level.Ticket<?>>> map =
+                    (it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.SortedArraySet<net.minecraft.server.level.Ticket<?>>>)
+                            field.get(distanceManager);
+            net.minecraft.util.SortedArraySet<net.minecraft.server.level.Ticket<?>> set = map.get(chunkKey);
+            StringBuilder text = new StringBuilder();
+            if (set != null) {
+                for (net.minecraft.server.level.Ticket<?> ticket : set) {
+                    text.append(ticket.getType()).append('@').append(ticket.getTicketLevel()).append(' ');
+                }
+            }
+            return text.toString().trim();
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            return "unreadable " + failure.getClass().getSimpleName();
+        }
     }
 
     @Nullable
@@ -624,46 +1197,321 @@ public final class SectionRuntime {
     }
 
     /**
-     * Creates the 2D column metadata at the column-generation boundary and persists it. This is
-     * the only place allowed to produce a missing metadata snapshot; section stages only read it.
+     * The one path that creates column metadata: generated on a background thread from the column's
+     * structure index (no chunk loads), then published on the server thread. Completed when the
+     * metadata already exists. Server thread only.
      */
-    public ColumnMetadata initializeColumnMetadata(long chunkKey) {
+    public CompletableFuture<ColumnMetadata> requestColumnMetadata(long chunkKey) {
+        CompletableFuture<ColumnMetadata> inFlight = this.metadataRequests.get(chunkKey);
+        if (inFlight != null) {
+            return inFlight;
+        }
         if (this.noiseRangeViolation != null) {
             requestCrash(this.noiseRangeViolation);
-            throw new ColumnMetadataUnavailableException(chunkKey, this.noiseRangeViolation);
+            return CompletableFuture.failedFuture(
+                    new ColumnMetadataUnavailableException(chunkKey, this.noiseRangeViolation));
         }
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
-        if (existing != null && !this.needsNoiseProfile(existing)) {
-            return existing;
-        }
-
         if (existing == null) {
-            ColumnMetadata loaded = this.columnMetadata.load(chunkKey);
-            if (loaded != null && !this.needsNoiseProfile(loaded)) {
-                return loaded;
+            existing = this.loadColumnMetadata(chunkKey);
+        }
+        if (existing != null && !this.needsNoiseProfile(existing)) {
+            return CompletableFuture.completedFuture(existing);
+        }
+        if (this.closing) {
+            // Nothing ticks the waits again once the server is stopping: fail now, as abandonColumnRequests does.
+            return CompletableFuture.failedFuture(
+                    new ColumnMetadataUnavailableException(chunkKey, "the server is stopping"));
+        }
+        CompletableFuture<ColumnMetadata> future = new CompletableFuture<>();
+        this.metadataRequests.put(chunkKey, future);
+        this.startMetadataGeneration(chunkKey, future);
+        return future;
+    }
+
+    /** TEMP measurement: columns held by the far shell. */
+    public int farShellColumnsForMeasure() {
+        return this.farShell.heldColumns();
+    }
+
+    /**
+     * TEMP measurement: the pending deferred writes by target section: how many sections, writes per section, the
+     * section's y offset from the walker's section, and how many of those sections are active (loaded).
+     */
+    public String pendingSectionStatsForMeasure(int walkerSectionY) {
+        java.util.Map<Long, Integer> bySection = this.deferredWriteBus.pendingWritesBySection();
+        int maxPerSection = 0;
+        long total = 0;
+        int active = 0;
+        int[] byOffset = new int[5]; // <= -3, -2..-1, 0..1, 2..3, >= 4 (relative to the walker's section)
+        for (java.util.Map.Entry<Long, Integer> section : bySection.entrySet()) {
+            long pos = section.getKey();
+            int count = section.getValue();
+            total += count;
+            maxPerSection = Math.max(maxPerSection, count);
+            if (this.isActive(pos)) {
+                active++;
+            }
+            int dy = SectionPos.y(pos) - walkerSectionY;
+            byOffset[dy <= -3 ? 0 : dy <= -2 ? 1 : dy <= 1 ? 2 : dy <= 3 ? 3 : 4] += count;
+        }
+        return "pendingSections=" + bySection.size() + " writes=" + total
+                + " perSection avg=" + (bySection.isEmpty() ? 0 : total / bySection.size()) + " max=" + maxPerSection
+                + " activeSections=" + active
+                + " writesByDy[<=-3,-2..-1,0..1,2..3,>=4]=" + java.util.Arrays.toString(byOffset);
+    }
+
+    /** TEMP measurement: pending deferred writes by the column of their target section. */
+    public java.util.Map<Long, Integer> pendingWritesByColumnForMeasure() {
+        java.util.Map<Long, Integer> byColumn = new java.util.HashMap<>();
+        for (java.util.Map.Entry<Long, Integer> section : this.deferredWriteBus.pendingWritesBySection().entrySet()) {
+            long sectionKey = section.getKey();
+            byColumn.merge(ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)), section.getValue(), Integer::sum);
+        }
+        return byColumn;
+    }
+
+    /** TEMP measurement: parked late writes still in memory (waiting for the store). */
+    public int parkedLateWriteCount() {
+        return this.deferredWriteBus.parkedWriteCount();
+    }
+
+    private net.minecraft.server.level.DistanceManager distanceManager() {
+        return ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
+    }
+
+    /** Starts the background generation once the column's structure neighbourhood is known; otherwise waits. */
+    // TEMP measurement: the metadata column whose structure lookups are running (for the ticket classification).
+    private long measureMetaColumn = Long.MIN_VALUE;
+
+    private void startMetadataGeneration(long chunkKey, CompletableFuture<ColumnMetadata> future) {
+        long previous = this.measureMetaColumn;
+        this.measureMetaColumn = chunkKey;
+        try {
+            this.startMetadataGenerationMeasured(chunkKey, future);
+        } finally {
+            this.measureMetaColumn = previous;
+        }
+    }
+
+    private void startMetadataGenerationMeasured(long chunkKey, CompletableFuture<ColumnMetadata> future) {
+        ChunkPos columnPos = new ChunkPos(chunkKey);
+        // No structure set can place a start near the column: nothing to read, so nothing to wait for.
+        VanillaSectionStructureIndex index = null;
+        if (this.mayHaveStructureStarts(columnPos)) {
+            // The column's own data is read at STRUCTURE_REFERENCES, each neighbour's at STRUCTURE_STARTS.
+            VanillaSectionStructureIndex.ColumnStructureSource source =
+                    pos -> pos.equals(columnPos) ? this.getColumnStructureData(pos) : this.getNeighbourStructureData(pos);
+            index = VanillaSectionStructureIndex.fromColumn(columnPos, source);
+            if (!index.resolutionComplete()) {
+                this.metadataWaiting.add(chunkKey);
+                // Waits on what the index is missing: each request made while it was built wakes this column.
+                for (ChunkPos waitedFor : index.waitingColumns()) {
+                    this.addStructureWaiter(waitedFor.toLong(), chunkKey);
+                }
+                for (ChunkPos waitedFor : index.missingStartColumns()) {
+                    this.addStructureWaiter(waitedFor.toLong(), chunkKey);
+                }
+                return;
             }
         }
-
-        // Either a fresh column or a record written before the NOISE-stage profile existed. This
-        // is still the column-initialization boundary (section stages never get here), so it is
-        // the one place allowed to (re)create the snapshot.
-        ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
-        ColumnMetadata generated = ColumnMetadata.generate(this.level, columnPos);
-        if (!this.columnMetadata.save(generated)) {
-            throw new ColumnMetadataUnavailableException(
-                    chunkKey, "failed to persist column metadata during column initialization");
-        }
-        // A generation context built from the stale record would keep serving it.
-        this.generationColumns.remove(chunkKey);
-        return generated;
+        this.metadataWaiting.remove(chunkKey);
+        VanillaSectionStructureIndex structures = index;
+        ServerLevel serverLevel = this.level;
+        net.minecraft.world.level.chunk.ChunkGenerator generator = serverLevel.getChunkSource().getGenerator();
+        RandomState randomState = serverLevel.getChunkSource().randomState();
+        CompletableFuture.supplyAsync(
+                        Util.wrapThreadWithTaskName("maxy_column_metadata", () -> ColumnMetadata.generate(
+                                serverLevel, columnPos, generator, randomState,
+                                IndexStructureManager.create(serverLevel, structures))),
+                        Util.backgroundExecutor())
+                .whenCompleteAsync((generated, error) -> {
+                    this.metadataRequests.remove(chunkKey);
+                    if (error != null) {
+                        MaxYMod.LOGGER.warn("MaxY: column metadata of {} failed", columnPos, error);
+                        future.completeExceptionally(error);
+                        return;
+                    }
+                    this.columnMetadata.put(generated);
+                    this.markVisibilityDirty();
+                    this.columnMetadata.saveAsync(generated);
+                    // A generation context built from the stale record would keep serving it.
+                    this.generationColumns.remove(chunkKey);
+                    future.complete(generated);
+                }, chunkMainThread(this.level));
     }
+
+
+    /**
+     * Starts the requests that ticks start (metadata generation, structure columns). The initial spawn search
+     * waits for chunks before the first tick, so a wait on those requests starts them itself.
+     */
+    /**
+     * The level is closing. Vanilla's stopServer loops until ChunkMap.hasWork() is false, which waits for every
+     * ticket and queued chunk task. The structure tickets and retries of this runtime would keep that loop running
+     * (a neighbour that does not load again keeps its ticket), so they end here. Metadata waits fail, and the chunks
+     * waiting on them fail with them: the server is not going to start them.
+     */
+    private void abandonColumnRequests() {
+        this.farShell.clear();
+        net.minecraft.server.level.DistanceManager distanceManager =
+                ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
+        int ticketLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
+        for (long chunkKey : this.structureColumnTickets.toLongArray()) {
+            ChunkPos pos = new ChunkPos(chunkKey);
+            distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
+        }
+        this.structureColumnTickets.clear();
+        int startLevel = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_STARTS);
+        for (long chunkKey : this.neighbourStartTickets.toLongArray()) {
+            ChunkPos pos = new ChunkPos(chunkKey);
+            distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, startLevel, pos);
+        }
+        this.neighbourStartTickets.clear();
+        this.neighbourStartRequests.clear();
+        this.structureWaiters.clear();
+        this.metadataWaiting.clear();
+        for (var entry : this.metadataRequests.long2ObjectEntrySet()) {
+            entry.getValue().completeExceptionally(
+                    new ColumnMetadataUnavailableException(entry.getLongKey(), "the server is stopping"));
+        }
+        this.metadataRequests.clear();
+    }
+
+    private void pumpColumnRequests() {
+        if (this.closing) {
+            return;
+        }
+        this.pumpMetadataRequests();
+    }
+
+    /**
+     * Retries pumpColumnRequests on the chunk main thread shortly after: a neighbour's ticket is only processed
+     * by the distance manager, which the chunk main thread runs while it waits, so one pump is not enough.
+     */
+    /** Registers a column as waiting on {@code waitedFor}'s structure data. */
+    private void addStructureWaiter(long waitedFor, long column) {
+        this.structureWaiters.computeIfAbsent(waitedFor, key -> new LongOpenHashSet()).add(column);
+    }
+
+    /** Whether a column still waits on this neighbour (a retry for a neighbour nobody waits on is dropped). */
+    private boolean hasLiveWaiter(long chunkKey) {
+        LongOpenHashSet waiters = this.structureWaiters.get(chunkKey);
+        if (waiters == null) {
+            return false;
+        }
+        for (long column : waiters) {
+            if (this.metadataWaiting.contains(column)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A structure request that came back unfinished is asked again after {@link #STRUCTURE_RETRY_MILLIS}, and only
+     * while a column still waits on it. This replaces asking every waiting column again on every tick.
+     */
+    private void scheduleStructureRetry(ChunkPos pos, ChunkStatus target, int delayMillis) {
+        if (this.closing) {
+            return;
+        }
+        com.maxy.section.MaxYMeasure.RETRIES.incrementAndGet(); // TEMP measurement
+        java.util.concurrent.CompletableFuture.delayedExecutor(delayMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .execute(() -> chunkMainThread(this.level).execute(() -> {
+                    if (this.closing || !this.hasLiveWaiter(pos.toLong())) {
+                        return;
+                    }
+                    if (target == ChunkStatus.STRUCTURE_REFERENCES) {
+                        this.requestStructureColumn(pos);
+                    } else {
+                        this.requestNeighbourStarts(pos);
+                    }
+                }));
+    }
+
+    /** A column's structure data arrived: the columns that waited on it are resolved again now (server thread). */
+    private void wakeStructureWaiters(long chunkKey) {
+        LongOpenHashSet waiters = this.structureWaiters.remove(chunkKey);
+        if (waiters == null) {
+            return;
+        }
+        for (long column : waiters) {
+            if (!this.metadataWaiting.contains(column)) {
+                continue;
+            }
+            CompletableFuture<ColumnMetadata> future = this.metadataRequests.get(column);
+            if (future == null) {
+                this.metadataWaiting.remove(column);
+            } else {
+                this.startMetadataGeneration(column, future);
+            }
+        }
+    }
+    /** Set when the level closes: nothing reschedules column requests, which would keep the stop loop running. */
+    /** Read on the worldgen threads (prepareColumnMetadataForGeneration), set by the server thread. */
+    private volatile boolean closing;
+
+    private void pumpMetadataRequests() {
+        if (this.metadataWaiting.isEmpty()) {
+            return;
+        }
+        for (LongIterator iterator = new LongOpenHashSet(this.metadataWaiting).iterator(); iterator.hasNext(); ) {
+            long chunkKey = iterator.nextLong();
+            CompletableFuture<ColumnMetadata> future = this.metadataRequests.get(chunkKey);
+            if (future == null) {
+                this.metadataWaiting.remove(chunkKey);
+                continue;
+            }
+            this.startMetadataGeneration(chunkKey, future);
+        }
+    }
+
+    /**
+     * False when no structure set can place a start within the structure-reference radius. The placement
+     * checks are deterministic and load nothing; a true answer only means a start is possible.
+     */
+    private boolean mayHaveStructureStarts(ChunkPos columnPos) {
+        net.minecraft.world.level.chunk.ChunkGeneratorStructureState state =
+                ((com.maxy.mixin.ChunkMapGeneratorStateAccessor) this.level.getChunkSource().chunkMap).maxy$generatorState();
+        int radius = VanillaSectionStructureIndex.STRUCTURE_REFERENCE_RADIUS;
+        for (net.minecraft.core.Holder<net.minecraft.world.level.levelgen.structure.StructureSet> set
+                : state.possibleStructureSets()) {
+            net.minecraft.world.level.levelgen.structure.placement.StructurePlacement placement = set.value().placement();
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (placement.isStructureChunk(state, columnPos.x + dx, columnPos.z + dz)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
 
     private boolean needsNoiseProfile(ColumnMetadata metadata) {
         return metadata.noiseProfile() == null
                 && this.level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator;
     }
 
-    private ColumnMetadata initializeColumnMetadataForTest(long chunkKey) {
+    /** GameTest fixtures only: full-column metadata, generated and persisted on the calling thread. */
+    public ColumnMetadata initializeColumnMetadataSyncForTests(long chunkKey) {
+        ColumnMetadata existing = this.columnMetadata.get(chunkKey);
+        if (existing != null && !this.needsNoiseProfile(existing)) {
+            return existing;
+        }
+        ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
+        ColumnMetadata generated = ColumnMetadata.generate(this.level, columnPos);
+        if (!this.columnMetadata.save(generated)) {
+            throw new ColumnMetadataUnavailableException(chunkKey, "failed to persist column metadata");
+        }
+        this.generationColumns.remove(chunkKey);
+        return generated;
+    }
+
+    /** GameTest fixtures only: surface-only metadata for the flat test generator. */
+    public ColumnMetadata initializeColumnMetadataForTest(long chunkKey) {
         ColumnMetadata existing = this.columnMetadata.get(chunkKey);
         if (existing != null) {
             return existing;
@@ -671,58 +1519,79 @@ public final class SectionRuntime {
         ChunkPos columnPos = new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey));
         ColumnMetadata generated = ColumnMetadata.generateSurfaceOnly(this.level, columnPos);
         this.columnMetadata.put(generated);
+        this.markVisibilityDirty();
         return generated;
     }
 
-    /**
-     * Vanilla NOISE chunk step for a managed level: prepares the column metadata like vanilla's
-     * {@code fillFromNoise} prepares a chunk, on {@code Util.backgroundExecutor} with a
-     * region-scoped structure manager, and completes the step when it is stored. Sampling inline
-     * here ran ~43 ms per column on the step's thread and capped column loading at ~18 columns/s.
-     */
-    public static CompletableFuture<Void> prepareColumnMetadataForGeneration(
-            ServerLevel level,
-            ChunkPos columnPos,
-            net.minecraft.world.level.StructureManager regionStructures) {
+    /** Vanilla's noise step waits for the column's metadata, which comes from {@link #requestColumnMetadata}. */
+    public static CompletableFuture<Void> prepareColumnMetadataForGeneration(ServerLevel level, ChunkPos columnPos) {
         SectionRuntime runtime = RUNTIMES.get(level);
         if (runtime == null) {
-            throw new ColumnMetadataUnavailableException(
-                    columnPos.toLong(), "no MaxY runtime is registered for the level");
+            return CompletableFuture.failedFuture(new ColumnMetadataUnavailableException(
+                    columnPos.toLong(), "no MaxY runtime is registered for the level"));
         }
-        long chunkKey = columnPos.toLong();
-        if (runtime.noiseRangeViolation != null) {
-            requestCrash(runtime.noiseRangeViolation);
-            return CompletableFuture.failedFuture(
-                    new ColumnMetadataUnavailableException(chunkKey, runtime.noiseRangeViolation));
+        if (runtime.closing) {
+            return CompletableFuture.failedFuture(new ColumnMetadataUnavailableException(
+                    columnPos.toLong(), "the server is stopping"));
         }
-        runtime.columnNoiseStart.putIfAbsent(chunkKey, System.nanoTime());
-        ColumnMetadata existing = runtime.columnMetadata.get(chunkKey);
-        if (existing == null) {
-            existing = runtime.columnMetadata.load(chunkKey);
+        CompletableFuture<Void> ready = new CompletableFuture<>();
+        runtime.pendingPrepares.put(ready, columnPos.toLong());
+        ready.whenComplete((ignored, error) -> runtime.pendingPrepares.remove(ready));
+        // TEMP measurement (MaxYMeasure)
+        com.maxy.section.MaxYMeasure.PREPARES.incrementAndGet();
+        long measureStart = System.nanoTime();
+        ready.whenComplete((ignored, error) -> {
+            com.maxy.section.MaxYMeasure.READY.incrementAndGet();
+            com.maxy.section.MaxYMeasure.READY_NANOS.addAndGet(System.nanoTime() - measureStart);
+        });
+        if (runtime.closing) {
+            // The server started stopping after the check above: answer now, as beginClosing does for the queued ones.
+            ready.completeExceptionally(
+                    new ColumnMetadataUnavailableException(columnPos.toLong(), "the server is stopping"));
+            return ready;
         }
-        if (existing != null && !runtime.needsNoiseProfile(existing)) {
-            return CompletableFuture.completedFuture(null);
-        }
-        net.minecraft.world.level.chunk.ChunkGenerator generator = level.getChunkSource().getGenerator();
-        RandomState randomState = level.getChunkSource().randomState();
-        return CompletableFuture.supplyAsync(
-                        Util.wrapThreadWithTaskName("maxy_column_metadata", () ->
-                                ColumnMetadata.generate(level, columnPos, generator, randomState, regionStructures)),
-                        Util.backgroundExecutor())
-                .thenAccept(generated -> {
-                    runtime.columnMetadata.saveAsync(generated);
-                    // generationColumns is server-thread state; drop a stale context there.
-                    runtime.staleGenerationColumns.add(chunkKey);
-                });
+        chunkMainThread(level).execute(() -> {
+            com.maxy.section.MaxYMeasure.metaOrigin(columnPos.toLong(), 0); // TEMP measurement
+            runtime.requestColumnMetadata(columnPos.toLong())
+                    .whenComplete((metadata, error) -> {
+                        if (error != null) {
+                            ready.completeExceptionally(error);
+                        } else {
+                            ready.complete(null);
+                        }
+                    });
+            runtime.pumpColumnRequests();
+        });
+        return ready;
     }
 
-    public static void ensureColumnMetadataForGeneration(ServerLevel level, ChunkPos columnPos) {
-        SectionRuntime runtime = RUNTIMES.get(level);
-        if (runtime == null) {
-            throw new ColumnMetadataUnavailableException(
-                    columnPos.toLong(), "no MaxY runtime is registered for the level");
+
+
+    /**
+     * The chunk cache's main-thread executor: the queue its managedBlock drains while the server thread waits
+     * for a chunk. Completions posted to the server's own queue run only at ticks, so a wait that starts
+     * before the first tick (the initial spawn search) or inside one would never see them.
+     */
+    private static java.util.concurrent.Executor chunkMainThread(ServerLevel level) {
+        try {
+            return (java.util.concurrent.Executor) MAIN_THREAD_PROCESSOR.get(level.getChunkSource());
+        } catch (IllegalAccessException exception) {
+            throw new IllegalStateException("MaxY: the chunk cache's main-thread executor is not reachable", exception);
         }
-        runtime.initializeColumnMetadata(columnPos.toLong());
+    }
+
+    /** ServerChunkCache.mainThreadProcessor: private, and its type is package-private in net.minecraft. */
+    private static final java.lang.reflect.Field MAIN_THREAD_PROCESSOR = mainThreadProcessorField();
+
+    private static java.lang.reflect.Field mainThreadProcessorField() {
+        try {
+            java.lang.reflect.Field field = net.minecraft.server.level.ServerChunkCache.class
+                    .getDeclaredField("mainThreadProcessor");
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException exception) {
+            throw new IllegalStateException("MaxY: ServerChunkCache has no mainThreadProcessor", exception);
+        }
     }
 
     public ColumnMetadata getColumnMetadata(long chunkKey) {
@@ -1080,7 +1949,7 @@ public final class SectionRuntime {
         this.cancelGeneratedSection(sectionPos);
         this.discardGeneratedSection(sectionPos);
 
-        this.deferredWriteBus.discardSection(SectionPos.of(sectionPos));
+        this.deferredWriteBus.reopenSection(SectionPos.of(sectionPos));
         this.deferredWriteBus.beginRebuild(SectionPos.of(sectionPos));
 
         if (column != null) {
@@ -1176,7 +2045,6 @@ public final class SectionRuntime {
         int cancelled = this.generationDriver.cancelColumn(chunkKey);
         this.clearGeneratedAccessForColumn(chunkKey);
         this.discardPartialGeneratedSections(chunkPos);
-        this.deferredWriteBus.discardColumn(chunkPos, this.level.getMinSection(), this.level.getMaxSection());
         return cancelled;
     }
 
@@ -1416,18 +2284,79 @@ public final class SectionRuntime {
         return true;
     }
 
+    /**
+     * Whether block access (reads, writes, block entities) can use the section now. Vanilla needs only that the section
+     * object is in the chunk, from FEATURES on; the lighting stages are no reason to refuse it. The network and the
+     * persistence keep their own rule: a LIGHT_PENDING section is neither sent nor saved as FULL (isReady stays READY only).
+     */
+    public boolean isBlockAccessReady(long pos) {
+        SectionAccessResult access = this.ensureSectionAccess(pos, FullSectionStatus.FULL);
+        if (access.isReady()) {
+            return true;
+        }
+        if (access.status() != SectionAccessStatus.LIGHT_PENDING || access.section() == null) {
+            return false;
+        }
+        ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
+        if (column == null) {
+            return false;
+        }
+        LevelChunk chunk = column.getChunk();
+        int index = sectionIndex(chunk, SectionPosKey.y(pos));
+        return index >= 0 && sectionsOf(chunk)[index] == access.section();
+    }
+
+
+    /**
+     * A block write needs its section now, as vanilla's setBlock does: ServerLevel reads the chunk with require=true,
+     * which blocks until it is loaded (saved data) or generated. Blocks on the same pump as generateNow. Returns
+     * whether the section is loaded afterwards; false only when the wait timed out (the caller keeps the write).
+     */
+    public boolean loadForWrite(long pos) {
+        if (this.isSectionLoaded(pos)) {
+            return true;
+        }
+        if (!this.columns.containsKey(SectionPosKey.chunkKey(pos))) {
+            this.level.getChunk(SectionPosKey.x(pos), SectionPosKey.z(pos));
+        }
+        long deadline = System.nanoTime() + GENERATE_NOW_TIMEOUT_NANOS;
+        boolean[] timedOut = {false};
+        int depth = generateOnReadDepth;
+        generateOnReadDepth = 0;
+        try {
+            this.pumpUntilLoaded(pos, deadline, timedOut);
+        } finally {
+            generateOnReadDepth = depth;
+        }
+        // The pump returns when the section is accessible: materialized, or ready as an air placeholder when nothing is
+        // generated or saved there (vanilla writes straight into that placeholder), or light is the only thing left.
+        if (timedOut[0]) {
+            return false;
+        }
+        return true;
+    }
+
     private void pumpUntilLoaded(long pos, long deadline, boolean[] timedOut) {
         net.minecraft.server.level.ServerChunkCache chunks = this.level.getChunkSource();
         while (true) {
             // LIGHT_PENDING: the generated blocks are installed in the chunk; only light is still
             // in progress, which reads do not need.
             SectionAccessResult access = this.ensureSectionAccess(pos, FullSectionStatus.FULL, true);
-            if (access.isReady() || access.status() == SectionAccessStatus.LIGHT_PENDING || this.isSectionLoaded(pos)) {
+            // Done when the section is materialized, or when nothing is left to wait for: a READY or LIGHT_PENDING access
+            // of a section still awaiting its saved data is not done (it is not in the chunk yet).
+            boolean awaitingDisk = this.awaitingDiskLoad.contains(pos);
+            if (this.isSectionLoaded(pos) || (!awaitingDisk && (access.isReady() || access.status() == SectionAccessStatus.LIGHT_PENDING))) {
                 return;
             }
             this.distanceManager.runAllUpdates();
             this.tickGeneration();
             this.flushCompletedGeneratedAccess();
+            // The blocking read installs what the tick would: saved data that arrived, and the level changes it caused
+            // (a view section waiting for its data is installed here, not only by a later tick).
+            this.materializeFromDisk();
+            for (long changed : this.sectionMap.drainChanged()) {
+                this.applyChangedLevel(changed);
+            }
             if (System.nanoTime() > deadline) {
                 timedOut[0] = true;
                 MaxYMod.LOGGER.warn("MaxY: blocking read of {} gave up: access {}, {}",
@@ -1537,13 +2466,20 @@ public final class SectionRuntime {
             CompletableFuture<SectionGenerationScheduler.RequestResult> future;
             try {
                 long columnKey = SectionPosKey.chunkKey(pos);
-                if (this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer) {
+                boolean access = trigger == GenerationTrigger.ACCESS;
+                if (SectionWorldgenEntry.isTestFixture(this.level)) {
                     this.initializeColumnMetadataForTest(columnKey);
+                    future = this.generationDriver.request(pos, SectionStatus.FEATURES, access);
                 } else {
-                    this.initializeColumnMetadata(columnKey);
+                    // The scheduler needs the column's metadata: request it, then request the section.
+                    com.maxy.section.MaxYMeasure.metaOrigin(columnKey, 1); // TEMP measurement
+                    CompletableFuture<ColumnMetadata> metadata = this.requestColumnMetadata(columnKey);
+                    future = metadata.isDone() && !metadata.isCompletedExceptionally()
+                            ? this.generationDriver.request(pos, SectionStatus.FEATURES, access)
+                            : metadata.thenComposeAsync(
+                                    ignored -> this.generationDriver.request(pos, SectionStatus.FEATURES, access),
+                                    chunkMainThread(this.level));
                 }
-                future = this.generationDriver.request(
-                        pos, SectionStatus.FEATURES, trigger == GenerationTrigger.ACCESS);
             } catch (RuntimeException exception) {
                 MaxYMod.LOGGER.warn(
                         "Failed to request generated section access at {}",
@@ -1773,15 +2709,21 @@ public final class SectionRuntime {
         // The three rings come from the player's own settings (the client sends them: ViewRingsPayload).
         // Without them the inner ring is the requested view distance and the outer and far rings the defaults.
         int[] clientRings = this.clientViewRings.get(player.getUUID());
+        // Rings beyond the player's view distance are cut to it (ViewRings.of): vanilla's view tickets load
+        // exactly that view, so a ring never needs a ticket of its own.
         ViewRings rings = ViewRings.of(
                 clientRings != null ? clientRings[0] : viewRadius,
                 clientRings != null ? clientRings[1] : ViewRings.DEFAULT_OUTER,
                 clientRings != null ? clientRings[2] : ViewRings.DEFAULT_FAR,
-                simulationRadius);
+                simulationRadius,
+                viewRadius);
         // The client's fog sees as far as the largest ring (ViewRings keeps far >= outer >= inner), so the
         // vertical radius it is sent is the far ring's: the far sections reach that high.
         int verticalRadius = verticalRadius(rings.far(), this.level.getSectionsCount());
-        this.viewRingStates.put(player.getUUID(), new ViewRingState(centerSectionPos, rings));
+        ViewRingState ringState = new ViewRingState(centerSectionPos, rings);
+        if (!ringState.equals(this.viewRingStates.put(player.getUUID(), ringState))) {
+            this.markVisibilityDirty();
+        }
         // The view box is the inner ring. The outer ring holds the sections a player can see
         // (refreshVisibility) and the far ring the sections its surface reaches (refreshVisibility).
         this.updateView(
@@ -1897,12 +2839,24 @@ public final class SectionRuntime {
      */
     /**
      * How shared holders are kept (MaxYViewTest with several players): positions held by more than one
-     * view, ring-set membership that disagrees with the position map, and column reference counts that
-     * disagree with the ring holders. Every count should be zero for the mismatches.
+     * view, and ring-set membership that disagrees with the position map. Mismatches should be zero.
      */
-    public record SharingReport(
-            int holderPositions, int sharedPositions, int membershipMismatches, int columnsHeld,
-            int columnRefMismatches) {
+    public record SharingReport(int holderPositions, int sharedPositions, int membershipMismatches) {
+    }
+
+    /**
+     * How many section positions a view is recorded on (its inner box and its ring holders, as playerViewsBySection
+     * holds them). Checks use it for the views they created: after such a view is removed this must be zero,
+     * whatever other views (a real player's, say) still hold.
+     */
+    public int heldPositionCount(UUID viewId) {
+        int count = 0;
+        for (Set<UUID> viewIds : this.playerViewsBySection.values()) {
+            if (viewIds.contains(viewId)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public SharingReport sharingReport() {
@@ -1920,24 +2874,11 @@ public final class SectionRuntime {
                 }
             }
         }
-        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap expectedRefs = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
         for (Map.Entry<UUID, RingHoldings> entry : this.ringHoldings.entrySet()) {
-            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().outer(), expectedRefs);
-            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().far(), expectedRefs);
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().outer());
+            membershipMismatches += this.countUnrecorded(entry.getKey(), entry.getValue().far());
         }
-        int refMismatches = 0;
-        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry ref : expectedRefs.long2IntEntrySet()) {
-            if (this.viewColumnRefs.get(ref.getLongKey()) != ref.getIntValue()) {
-                refMismatches++;
-            }
-        }
-        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry ref : this.viewColumnRefs.long2IntEntrySet()) {
-            if (!expectedRefs.containsKey(ref.getLongKey())) {
-                refMismatches++;
-            }
-        }
-        return new SharingReport(this.playerViewsBySection.size(), shared, membershipMismatches,
-                this.viewColumnRefs.size(), refMismatches);
+        return new SharingReport(this.playerViewsBySection.size(), shared, membershipMismatches);
     }
 
     /** Whether a view's sets (inner box, outer and far holders) include the position. */
@@ -1956,14 +2897,13 @@ public final class SectionRuntime {
     }
 
     /** Ring holders of a view that the position map does not record for it; also counts their columns. */
-    private int countUnrecorded(UUID viewId, LongOpenHashSet positions, it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap refs) {
+    private int countUnrecorded(UUID viewId, LongOpenHashSet positions) {
         int unrecorded = 0;
         for (long pos : positions) {
             Set<UUID> viewIds = this.playerViewsBySection.get(pos);
             if (viewIds == null || !viewIds.contains(viewId)) {
                 unrecorded++;
             }
-            refs.addTo(SectionPosKey.chunkKey(pos), 1);
         }
         return unrecorded;
     }
@@ -2051,6 +2991,16 @@ public final class SectionRuntime {
                 return null;
             }
         }
+        // The range is read once per metadata object: every visibility search asks for each column of the far
+        // square (256 height reads each), and a column's metadata is not changed after it is built. Only whole-column
+        // reads are kept: a height band active on this thread answers for a different range.
+        boolean whole = com.maxy.section.generation.HeightBand.current() == null;
+        if (whole) {
+            FarSurfaceRange cached = this.farSurfaceRanges.get(chunkKey);
+            if (cached != null && cached.metadata() == metadata) {
+                return cached.range();
+            }
+        }
         int lowest = Integer.MAX_VALUE;
         int highest = Integer.MIN_VALUE;
         try {
@@ -2064,7 +3014,14 @@ public final class SectionRuntime {
         } catch (ColumnMetadataUnavailableException ignored) {
             return null;
         }
-        return new int[] {lowest, highest};
+        int[] range = new int[] {lowest, highest};
+        if (whole) {
+            if (this.farSurfaceRanges.size() >= FAR_SURFACE_RANGE_LIMIT) {
+                this.farSurfaceRanges.clear();
+            }
+            this.farSurfaceRanges.put(chunkKey, new FarSurfaceRange(metadata, range));
+        }
+        return range;
     }
 
     private void updateSimulationView(UUID viewId, SectionTrackingView newView) {
@@ -2106,29 +3063,43 @@ public final class SectionRuntime {
         this.views.put(viewId, newView);
     }
 
+    /**
+     * Checks only: removes every view the runtime still holds (views other tests left behind share its holders and
+     * move them, which a check of one view cannot tell apart from its own changes).
+     */
+    /** Checks only: the views the runtime holds (their ids). */
+    public int viewCountForTest() {
+        return this.views.size();
+    }
+
+    /** Checks only: the access status of a section as block access sees it (LIGHT_PENDING is the case isBlockAccessReady covers). */
+    public String sectionAccessStatusForTest(long pos) {
+        return this.ensureSectionAccess(pos, FullSectionStatus.FULL).status().name();
+    }
+
+    public void forgetAllViewsForTest() {
+        java.util.Set<UUID> ids = new java.util.HashSet<>(this.views.keySet());
+        ids.addAll(this.viewRingStates.keySet());
+        ids.addAll(this.ringHoldings.keySet());
+        for (UUID viewId : ids) {
+            this.removeView(viewId);
+        }
+    }
+
     public void removeView(UUID viewId) {
+        this.markVisibilityDirty();
+        this.lastPlayerPositions.remove(viewId);
         this.sentVerticalRadius.remove(viewId);
         this.viewRingStates.remove(viewId);
         this.clientViewRings.remove(viewId);
+        this.farShell.remove(viewId);
         // Before the view's level is forgotten: its ring holders are removed at their level.
         RingHoldings holdings = this.ringHoldings.remove(viewId);
         if (holdings != null) {
             // Once per position: a position in both sets holds its column once (refreshVisibility).
             for (long pos : union(holdings.outer(), holdings.far())) {
-                this.dropRingHolder(pos, viewId);
+                this.removePlayerView(pos, viewId);
             }
-        }
-        if (this.ringHoldings.isEmpty() && !this.viewColumnRefs.isEmpty()) {
-            // Nothing holds a ring any more: a column still retained is a leak, and its START ticket
-            // would keep the server from stopping (it waits for every ticket to go).
-            MaxYMod.LOGGER.warn("MaxY: {} view columns were still retained with no ring holders; releasing them",
-                    this.viewColumnRefs.size());
-            for (long chunkKey : this.viewColumnRefs.keySet().toLongArray()) {
-                this.level.getChunkSource().removeRegionTicket(
-                        net.minecraft.server.level.TicketType.START, new ChunkPos(chunkKey), 0,
-                        net.minecraft.util.Unit.INSTANCE);
-            }
-            this.viewColumnRefs.clear();
         }
         SectionTrackingView view = this.views.remove(viewId);
         if (view == null) {
@@ -2142,36 +3113,6 @@ public final class SectionRuntime {
         });
         this.removeSimulationViews(viewId);
         this.viewLevels.remove(viewId);
-    }
-
-    /**
-     * Columns held by player-view holders: a holder's column stays loaded (a START ticket at radius 0,
-     * which loads the chunk at full status without ticking it) while any holder of it exists. Vanilla's
-     * view distance does not reach the far ring, so without this its columns never load.
-     */
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap viewColumnRefs =
-            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-
-    private void retainViewColumn(long pos) {
-        long chunkKey = SectionPosKey.chunkKey(pos);
-        if (this.viewColumnRefs.addTo(chunkKey, 1) == 0) {
-            this.level.getChunkSource().addRegionTicket(
-                    net.minecraft.server.level.TicketType.START, new ChunkPos(chunkKey), 0,
-                    net.minecraft.util.Unit.INSTANCE);
-        }
-    }
-
-    private void releaseViewColumn(long pos) {
-        long chunkKey = SectionPosKey.chunkKey(pos);
-        int refs = this.viewColumnRefs.get(chunkKey) - 1;
-        if (refs > 0) {
-            this.viewColumnRefs.put(chunkKey, refs);
-            return;
-        }
-        this.viewColumnRefs.remove(chunkKey);
-        this.level.getChunkSource().removeRegionTicket(
-                net.minecraft.server.level.TicketType.START, new ChunkPos(chunkKey), 0,
-                net.minecraft.util.Unit.INSTANCE);
     }
 
     private void addPlayerView(long pos, UUID viewId) {
@@ -2188,15 +3129,11 @@ public final class SectionRuntime {
         }
     }
 
-    /**
-     * A ring holder (outer or far): a player view whose column is kept loaded while the holder exists.
-     * Each ring claim retains its column once, whether or not the inner box also claims the position.
-     */
+    /** A ring holder (outer or far): the view holds the section while the ring claims it. */
     private void addRingHolder(long pos, UUID viewId) {
         if (!this.isSectionYInRange(pos)) {
             return;
         }
-        this.retainViewColumn(pos);
         this.addPlayerView(pos, viewId);
     }
 
@@ -2208,19 +3145,10 @@ public final class SectionRuntime {
         if (!this.isSectionYInRange(pos)) {
             return;
         }
-        this.releaseViewColumn(pos);
         SectionTrackingView view = this.views.get(viewId);
         if (view == null || !view.contains(pos)) {
             this.removePlayerView(pos, viewId);
         }
-    }
-
-    /** The view ends: its ring claim goes, whatever else claims the position. */
-    private void dropRingHolder(long pos, UUID viewId) {
-        if (this.isSectionYInRange(pos)) {
-            this.releaseViewColumn(pos);
-        }
-        this.removePlayerView(pos, viewId);
     }
 
     /** The inner box gives up a position: the view stops holding it unless a ring still claims it. */
@@ -2240,11 +3168,7 @@ public final class SectionRuntime {
         RingHoldings holdings = this.ringHoldings.get(viewId);
         if (state != null && holdings != null && this.isSectionYInRange(pos)
                 && state.rings().ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
-            // One column retain per position in outer or far: the far set may already hold it.
-            boolean held = holdings.far().contains(pos);
-            if (holdings.outer().add(pos) && !held) {
-                this.retainViewColumn(pos);
-            }
+            holdings.outer().add(pos);
         }
         this.removeBoxHolder(pos, viewId);
     }
@@ -2542,29 +3466,110 @@ public final class SectionRuntime {
                 ("maxy:" + type.name() + ":" + pos).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Once a second: the front of the generation, sent to this level's players (SectionRatePayload). The front is what
+     * the views wait for; sections generated far out (structure neighbours) are not counted in it.
+     */
+    private void publishRates() {
+        if (this.rateWindowTick < 0) {
+            this.startRateWindow();
+            return;
+        }
+        long elapsed = this.tickCount - this.rateWindowTick;
+        if (elapsed < 20) {
+            return;
+        }
+        double seconds = elapsed / 20.0;
+        FrontStats front = this.frontStats();
+        com.maxy.network.SectionRatePayload rates = new com.maxy.network.SectionRatePayload(
+                (int) Math.round((this.finishedInView - this.rateWindowFinished) / seconds),
+                front.inFlightView(),
+                front.inFlightTotal(),
+                front.waitingView(),
+                front.missingInner(),
+                (int) Math.round(this.level.getServer().getCurrentSmoothedTickTime() * 100));
+        for (ServerPlayer player : this.level.players()) {
+            com.maxy.network.SectionRatePayload.send(player, rates);
+        }
+        this.startRateWindow();
+    }
+
+    private void startRateWindow() {
+        this.rateWindowTick = this.tickCount;
+        this.rateWindowFinished = this.finishedInView;
+    }
+
+    /**
+     * The front as the views see it now: sections in flight inside a view, all sections in flight, sections waiting
+     * for a view's turn, and the sections of the players' inner boxes that are not loaded yet.
+     */
+    public record FrontStats(int inFlightView, int inFlightTotal, int waitingView, int missingInner) {
+    }
+
+    public FrontStats frontStats() {
+        int inFlightView = 0;
+        int inFlightTotal;
+        synchronized (this.generatedAccessLock) {
+            inFlightTotal = this.pendingGeneratedAccess.size();
+            for (long pos : this.pendingGeneratedAccess.keySet()) {
+                if (this.isWithinAnyView(pos)) {
+                    inFlightView++;
+                }
+            }
+        }
+        int missing = 0;
+        for (long pos : this.playerViewsBySection.keySet()) {
+            if (!this.isSectionLoaded(pos) && this.innerBoxClaims(pos)) {
+                missing++;
+            }
+        }
+        return new FrontStats(inFlightView, inFlightTotal, this.viewGenerationWishes.size(), missing);
+    }
+
+    /** Sections of views that finished generating so far, inside a view (the front's throughput). */
+    public long finishedInViewCount() {
+        return this.finishedInView;
+    }
+
+    private boolean innerBoxClaims(long pos) {
+        for (SectionTrackingView view : this.views.values()) {
+            if (view.contains(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void tick() {
         if (!Config.p3Enabled()) {
             return;
         }
+        this.publishRates();
 
         long startNanos = System.nanoTime();
         int budgetMs = Config.SECTION_TICK_BUDGET_MS.get();
         long budgetNanos = Math.max(1, budgetMs) * 1_000_000L;
 
+        // Each phase's time is kept (TICK_PHASES) and logged with the instrument flag, so a slow tick says where it went.
+        long mark = startNanos;
         this.syncForcedViews();
 
         for (ServerPlayer player : this.level.players()) {
             this.updateView(player, SectionPos.asLong(player.blockPosition()));
         }
+        mark = this.phaseMark(0, mark);
 
         this.distanceManager.purgeExpiredTickets(this.tickCount);
         this.distanceManager.runAllUpdates();
+        mark = this.phaseMark(1, mark);
         this.tickGeneration();
+        mark = this.phaseMark(2, mark);
         this.flushCompletedGeneratedAccess();
         this.materializeFromDisk();
         this.replayPendingWorldWrites();
         this.reextractPendingChunks(startNanos, budgetNanos);
         this.extractPendingChunkEntities(System.nanoTime(), budgetNanos);
+        mark = this.phaseMark(3, mark);
 
         Set<Long> changed = this.sectionMap.drainChanged();
         if (!changed.isEmpty()) {
@@ -2576,8 +3581,13 @@ public final class SectionRuntime {
             }
             this.scheduleUnloads(changed);
         }
+        mark = this.phaseMark(4, mark);
+        long searchStart = System.nanoTime(); // TEMP measurement (remove after the measurement)
         this.refreshVisibility();
+        com.maxy.section.MaxYMeasure.SEARCH_NANOS.addAndGet(System.nanoTime() - searchStart);
+        mark = this.phaseMark(5, mark);
         this.admitViewGeneration();
+        mark = this.phaseMark(6, mark);
 
         int batchSize = budgetMs;
         int processed;
@@ -2586,6 +3596,7 @@ public final class SectionRuntime {
         } while (processed > 0
                 && this.sectionMap.pendingUnloadCount() > 0
                 && System.nanoTime() - startNanos < budgetNanos);
+        mark = this.phaseMark(7, mark);
 
         this.lightLifecycle.tick(budgetMs);
         this.flushPendingSkyLight();
@@ -2596,6 +3607,7 @@ public final class SectionRuntime {
         this.flushPendingEntityActivations();
         this.flushSectionNetwork(true);
         this.flushLightChanges();
+        this.phaseMark(8, mark);
         this.lastTickNanos = System.nanoTime() - startNanos;
         if (DIAG && this.tickCount % 10 == 0) {
             this.logDiagnostics();
@@ -2640,7 +3652,29 @@ public final class SectionRuntime {
                     this.generationDriver.scheduler().deferralSummary(),
                     this.pendingGeneratedAccessCount(),
                     this.sectionMap.pendingUnloadCount());
+            MaxYMod.LOGGER.info("[MaxYBenchmark] tickPhases ms per tick over the last 100 ticks: {}", this.tickPhaseReport());
+            java.util.Arrays.fill(this.tickPhaseNanos, 0L);
         }
+    }
+
+    /** The tick() phases, in the order tick() runs them (see phaseMark). */
+    private static final String[] TICK_PHASES = {
+        "views", "purgeAndRunUpdates", "generation", "materialize", "changedApply", "visibility", "admit", "unloads", "flush"};
+    private final long[] tickPhaseNanos = new long[TICK_PHASES.length];
+
+    /** Adds the time since {@code mark} to a phase; returns now, the mark of the next phase. */
+    private long phaseMark(int phase, long mark) {
+        long now = System.nanoTime();
+        this.tickPhaseNanos[phase] += now - mark;
+        return now;
+    }
+
+    private String tickPhaseReport() {
+        StringBuilder report = new StringBuilder();
+        for (int i = 0; i < TICK_PHASES.length; i++) {
+            report.append(String.format("%s=%.2f ", TICK_PHASES[i], this.tickPhaseNanos[i] / 100.0 / 1e6));
+        }
+        return report.toString().trim();
     }
 
     /**
@@ -2650,6 +3684,22 @@ public final class SectionRuntime {
      * 3x3x3 CARVERS neighbourhood), which caps throughput regardless of how cheap the stages are.
      */
     private void tickGeneration() {
+        // Structure requests refused for a holder whose allowed status had not been updated yet: this tick's distance
+        // update has run before this point, so they are asked again now.
+        for (Runnable retry = this.afterDistanceUpdate.poll(); retry != null; retry = this.afterDistanceUpdate.poll()) {
+            retry.run();
+        }
+        long writeVersion = this.deferredWriteBus.version();
+        if (writeVersion != this.persistedWriteVersion) {
+            this.persistedWriteVersion = writeVersion;
+            this.pendingWriteData.setDirty();
+        }
+        this.flushParkedLateWrites(false);
+        // Waiting columns are re-checked against the caches each tick, but make no structure requests here: the
+        // requests come from their completions and retries. A completion missed the wake in tests, so this stays.
+        this.structureReadOnly = true;
+        this.pumpMetadataRequests();
+        this.structureReadOnly = false;
         for (Long stale = this.staleGenerationColumns.poll(); stale != null; stale = this.staleGenerationColumns.poll()) {
             VanillaColumnGenerationContext context = this.generationColumns.get(stale.longValue());
             if (context != null && context.metadata() != null && !this.needsNoiseProfile(context.metadata())) {
@@ -2727,15 +3777,68 @@ public final class SectionRuntime {
     private static final int DISK_INSTALL_MIN_PER_TICK = 16;
     /** Time per tick for installing view sections whose data is ready. */
     private static final long DISK_INSTALL_BUDGET_NANOS = 20_000_000L;
-    /** Saved data arrived since the last visibility search: search again next tick, not in five. */
+    /**
+     * A visibility input changed since the last search (see {@link #markVisibilityDirty}). The search runs only
+     * when this is set: design 4.4, with no dirty input there is no full search.
+     */
     private boolean visibilityDirty;
+    /** The tick the earliest outer-ring grace expires: the search runs then even if nothing else changed. */
+    private long visibilityExpiryTick = Long.MAX_VALUE;
+    /** Visibility searches run so far (see {@link #visibilitySearchCount()}). */
+    private long visibilitySearchCount;
+
+    /**
+     * Visibility searches run so far. Checks use it: a view with no change runs none (design 4.4), so an idle
+     * server must not grow it.
+     */
+    public long visibilitySearchCount() {
+        return this.visibilitySearchCount;
+    }
+
+    /**
+     * Records a change to what the visibility search reads: a section loaded, unloaded or changed (its faces),
+     * a column appeared or left, a view moved or was removed, a column's metadata arrived (the far ring reads it),
+     * or saved data arrived. The next tick's search picks it up.
+     */
+    private void markVisibilityDirty() {
+        this.visibilityDirty = true;
+        this.visibilityInputChanges++;
+    }
+
+    /** Every {@link #markVisibilityDirty} call so far (see {@link #visibilityInputChanges()}). */
+    private long visibilityInputChanges;
+    /** View sections installed and dematerialized so far: a view that moves without a change in what it holds adds none. */
+    private long installs;
+    private long dematerializations;
+    /** Sections in a view whose generation finished so far, and the one-second window the F3 front rates are taken over. */
+    private long finishedInView;
+    private long rateWindowTick = -1L;
+    private long rateWindowInstalls;
+    private long rateWindowFinished;
+
+    public long installCount() {
+        return this.installs;
+    }
+
+    public long dematerializationCount() {
+        return this.dematerializations;
+    }
+
+
+    /**
+     * Visibility input changes so far. A search needs at least one of these before it (design 4.4), so checks
+     * compare the two counts: a search without a change is a regression.
+     */
+    public long visibilityInputChanges() {
+        return this.visibilityInputChanges;
+    }
     /** {@code -Dmaxy.diag=true}: section state in the log every 10 ticks and at each visibility search ([MaxYDiag]). */
     private static final boolean DIAG = Boolean.getBoolean("maxy.diag");
-    /** The far ring is recomputed every {@link #VIEW_GENERATION_REORDER_TICKS}, not with every search. */
-    private long farRefreshTick = Long.MIN_VALUE / 2;
     /** An outer section stays a holder this long after a player last could see it (ticks). */
     private static final long OUTER_GRACE_TICKS = 200L;
     private long visibilityRefreshTick = Long.MIN_VALUE / 2;
+    /** Ticks between two visibility searches (and far-ring passes). */
+    public static final int VISIBILITY_SEARCH_TICKS = 5;
 
     private static it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap noVisibility() {
         it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
@@ -2868,7 +3971,7 @@ public final class SectionRuntime {
      * way ahead comes before what lies behind.
      */
     /**
-     * Visibility, and the outer-ring holders it implies, every {@link #VIEW_GENERATION_REORDER_TICKS}.
+     * Visibility, and the outer-ring holders it implies, when a visibility input changed ({@link #markVisibilityDirty}).
      * A player's search (VisibilityOrder) reaches out to its outer ring only through loaded sections:
      * an unloaded section ends it but is itself visible. The outer-ring sections the search reaches
      * get holders, so generation spreads as far as it is visible and no further.
@@ -2880,15 +3983,21 @@ public final class SectionRuntime {
     }
 
     private void refreshVisibility() {
-        // Every few ticks, and the tick after sections were installed: a search reaches only through
-        // installed sections, so each search after a batch of loads reaches one layer further.
-        boolean due = this.tickCount - this.visibilityRefreshTick >= VIEW_GENERATION_REORDER_TICKS
-                || this.visibilityDirty && this.tickCount > this.visibilityRefreshTick;
+        // The one time input: an outer section that was not seen for OUTER_GRACE_TICKS leaves the ring.
+        if (this.tickCount >= this.visibilityExpiryTick) {
+            this.markVisibilityDirty();
+        }
+        // Every VISIBILITY_SEARCH_TICKS: a search is a flood fill over the outer ring plus a far-ring pass, so input
+        // changes (markVisibilityDirty) wait for the next search instead of each starting one. A search reaches only
+        // through installed sections, so each search reaches one layer further than the last.
+        boolean due = this.tickCount - this.visibilityRefreshTick >= VISIBILITY_SEARCH_TICKS;
         if (this.viewRingStates.isEmpty() || !due) {
             return;
         }
         this.visibilityRefreshTick = this.tickCount;
+        this.visibilitySearchCount++;
         this.visibilityDirty = false;
+        this.visibilityExpiryTick = Long.MAX_VALUE;
         int sectionsCount = this.level.getSectionsCount();
         VisibilityOrder.World world = new VisibilityOrder.World() {
             @Override
@@ -2901,37 +4010,38 @@ public final class SectionRuntime {
                 return SectionRuntime.this.openFaces(pos);
             }
         };
-        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap merged = noVisibility();
-        boolean farDue = this.tickCount - this.farRefreshTick >= VIEW_GENERATION_REORDER_TICKS;
-        if (farDue) {
-            this.farRefreshTick = this.tickCount;
-        }
+        // One view: its depths are the merged depths (no per-entry merge). Several views: the minimum per section.
+        boolean single = this.viewRingStates.size() == 1;
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap merged = single ? null : noVisibility();
         for (Map.Entry<UUID, ViewRingState> entry : this.viewRingStates.entrySet()) {
             UUID viewId = entry.getKey();
             ViewRingState state = entry.getValue();
             ViewRings rings = state.rings();
             it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = VisibilityOrder.depths(
                     state.center(), rings.outer(), verticalRadius(rings.outer(), sectionsCount), world);
-            LongOpenHashSet visibleOuter = new LongOpenHashSet();
+            if (single) {
+                depths.defaultReturnValue(Integer.MAX_VALUE);
+                merged = depths;
+            }
+            LongOpenHashSet outer = new LongOpenHashSet();
             for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry depth : depths.long2IntEntrySet()) {
                 long pos = depth.getLongKey();
-                if (depth.getIntValue() < merged.get(pos)) {
+                if (!single && depth.getIntValue() < merged.get(pos)) {
                     merged.put(pos, depth.getIntValue());
                 }
                 if (this.isSectionYInRange(pos)
                         && rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER) {
-                    visibleOuter.add(pos);
+                    outer.add(pos);
                 }
             }
             RingHoldings previous = this.ringHoldings.get(viewId);
             long now = this.tickCount;
+            // The grace map belongs to this view's holdings and the record is replaced below: it is updated in place.
             it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap lastVisible = previous == null
-                    ? new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap()
-                    : new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap(previous.lastVisible());
-            for (long pos : visibleOuter) {
+                    ? new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap() : previous.lastVisible();
+            for (long pos : outer) {
                 lastVisible.put(pos, now);
             }
-            LongOpenHashSet outer = new LongOpenHashSet(visibleOuter);
             it.unimi.dsi.fastutil.objects.ObjectIterator<it.unimi.dsi.fastutil.longs.Long2LongMap.Entry> seen =
                     lastVisible.long2LongEntrySet().iterator();
             while (seen.hasNext()) {
@@ -2942,30 +4052,49 @@ public final class SectionRuntime {
                         && rings.ringOf(sectionDistance(pos, state.center())) == ViewRings.Ring.OUTER;
                 if (keep) {
                     outer.add(pos);
+                    this.visibilityExpiryTick = Math.min(
+                            this.visibilityExpiryTick, seenEntry.getLongValue() + OUTER_GRACE_TICKS + 1);
                 } else {
                     seen.remove();
                 }
             }
-            // The far ring does not depend on what is visible: searches between its recomputations
-            // (after saved data arrived) keep it as it is.
-            FarRingSections.Result far = farDue || previous == null
-                    ? FarRingSections.compute(state.center(), rings,
-                            this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange,
-                            previous == null ? null : previous.far(), com.maxy.Config.FAR_RING_SHELL.get())
-                    : new FarRingSections.Result(previous.far(), previous.pendingColumns());
-            LongOpenHashSet previousHeld = previous == null
-                    ? new LongOpenHashSet() : union(previous.outer(), previous.far());
-            LongOpenHashSet heldNow = union(outer, far.positions());
+            // The far ring reads column surfaces (markVisibilityDirty covers their arrival), so it is recomputed
+            // with the search that saw the change.
+            // Every column the far ring reads a surface for (out to far + hysteresis) is held before it is read.
+            if (SectionWorldgenEntry.isManaged(this.level) && !SectionWorldgenEntry.isTestFixture(this.level)
+                    && !"1".equals(System.getenv("MAXY_NO_FAR_SHELL"))) { // TEMP switch for the A/B
+                this.farShell.update(viewId, SectionPosKey.x(state.center()), SectionPosKey.z(state.center()),
+                        rings.far() + FarRingSections.HYSTERESIS);
+            }
+            FarRingSections.Result far = FarRingSections.compute(state.center(), rings,
+                    this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange,
+                    previous == null ? null : previous.far(), com.maxy.Config.FAR_RING_SHELL.get());
+            // Holders are the outer and far sets; a section in both is one holder. Compared in place (no union copies).
+            LongOpenHashSet farNow = far.positions();
             int removed = 0;
             int added = 0;
-            for (long pos : previousHeld) {
-                if (!heldNow.contains(pos)) {
-                    this.removeRingHolder(pos, viewId);
-                    removed++;
+            if (previous != null) {
+                for (long pos : previous.outer()) {
+                    if (!outer.contains(pos) && !farNow.contains(pos)) {
+                        this.removeRingHolder(pos, viewId);
+                        removed++;
+                    }
+                }
+                for (long pos : previous.far()) {
+                    if (!previous.outer().contains(pos) && !outer.contains(pos) && !farNow.contains(pos)) {
+                        this.removeRingHolder(pos, viewId);
+                        removed++;
+                    }
                 }
             }
-            for (long pos : heldNow) {
-                if (!previousHeld.contains(pos)) {
+            for (long pos : outer) {
+                if (previous == null || !previous.outer().contains(pos) && !previous.far().contains(pos)) {
+                    this.addRingHolder(pos, viewId);
+                    added++;
+                }
+            }
+            for (long pos : farNow) {
+                if (!outer.contains(pos) && (previous == null || !previous.outer().contains(pos) && !previous.far().contains(pos))) {
                     this.addRingHolder(pos, viewId);
                     added++;
                 }
@@ -2977,9 +4106,10 @@ public final class SectionRuntime {
                         frontier++;
                     }
                 }
-                MaxYMod.LOGGER.info("[MaxYDiag] search tick={} farDue={} visible={} frontier={} visibleOuter={} "
+                MaxYMod.LOGGER.info("[MaxYDiag] search tick={} visible={} frontier={} visibleOuter={} "
                                 + "added={} removed={} held={}",
-                        this.tickCount, farDue, depths.size(), frontier, visibleOuter.size(), added, removed, heldNow.size());
+                        this.tickCount, depths.size(), frontier, outer.size(), added, removed,
+                        union(outer, farNow).size());
             }
             this.ringHoldings.put(viewId,
                     new RingHoldings(outer, far.positions(), lastVisible, far.pendingColumns()));
@@ -3147,7 +4277,11 @@ public final class SectionRuntime {
                 }
             } else {
                 this.awaitingDiskLoad.remove(pos);
-                this.installViewSection(pos);
+                // Already installed: the ticking edge of a moving view crossed it, which is no load. Installing it
+                // again would mark the visibility dirty (a full search each time the edge crosses).
+                if (!this.isSectionMaterialized(pos, column)) {
+                    this.installViewSection(pos);
+                }
             }
         }
 
@@ -3167,6 +4301,8 @@ public final class SectionRuntime {
      * FEATURES.
      */
     private void installViewSection(long pos) {
+        this.markVisibilityDirty();
+        this.installs++;
         this.materializeSection(pos);
         if (SectionWorldgenEntry.isManaged(this.level)) {
             this.requestGeneratedAccess(pos, GenerationTrigger.ACTIVE_VIEW);
@@ -3278,6 +4414,7 @@ public final class SectionRuntime {
             return false;
         }
         this.sectionFaceMasks.put(pos, (byte) SectionFaces.of(section));
+        this.markVisibilityDirty();
         return true;
     }
 
@@ -3407,6 +4544,7 @@ public final class SectionRuntime {
     private void queueSectionNetwork(LevelChunk chunk, long pos, boolean fullChunk, boolean generated) {
         long chunkKey = chunk.getPos().toLong();
         this.sectionFaceMasks.remove(pos);
+        this.markVisibilityDirty();
         if (fullChunk) {
             this.pendingNetworkFullChunks.add(chunkKey);
             return;
@@ -3776,6 +4914,7 @@ public final class SectionRuntime {
         long chunkKey = chunk.getPos().toLong();
         com.maxy.section.generation.ChunkStatusTimeline.mark(this.level, chunk.getPos(),
                 com.maxy.section.generation.ChunkStatusTimeline.LOADED);
+        this.unparkLateWrites(chunk.getPos());
         Long noiseStart = this.columnNoiseStart.remove(chunkKey);
         if (noiseStart != null) {
             GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.COLUMN_LATENCY, noiseStart);
@@ -3783,9 +4922,16 @@ public final class SectionRuntime {
         ColumnMetadata metadata = this.columnMetadata.load(chunkKey);
         if (metadata == null && SectionWorldgenEntry.isManaged(this.level)) {
             // Lost async write or an older storage format: metadata is a pure function of the
-            // seed and column, so regenerate it (as ColumnMetadataStore.saveAsync documents).
+            // seed and column, so regenerate it in the background (as ColumnMetadataStore.saveAsync documents).
             MaxYMod.LOGGER.warn("MaxY: regenerating missing column metadata for {}", chunk.getPos());
-            metadata = this.initializeColumnMetadata(chunkKey);
+            com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 2); // TEMP measurement
+            this.requestColumnMetadata(chunkKey).thenAcceptAsync(regenerated -> {
+                ColumnStore current = this.columns.get(chunkKey);
+                if (current != null && current.getChunk() == chunk) {
+                    initializeHeightmaps(chunk, regenerated);
+                    this.restoreCarverSnapshots(chunk.getPos());
+                }
+            }, chunkMainThread(this.level));
         }
         if (metadata != null && SectionWorldgenEntry.isManaged(this.level)) {
             initializeHeightmaps(chunk, metadata);
@@ -3793,11 +4939,12 @@ public final class SectionRuntime {
         }
         // GameTest uses a non-managed flat fixture rather than the worldgen pipeline. Its test
         // columns need metadata too, but this branch never runs for a production managed level.
-        if (metadata == null && this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer) {
+        if (metadata == null && SectionWorldgenEntry.isTestFixture(this.level)) {
             this.initializeColumnMetadataForTest(chunkKey);
         }
         ColumnStore column = new ColumnStore(chunk);
         this.columns.put(chunkKey, column);
+        this.markVisibilityDirty();
         ColumnSectionIndex sectionIndex = new ColumnSectionIndex();
         for (SectionData data : this.store.getByChunk(chunkKey)) {
             sectionIndex.add(data.getPos());
@@ -3848,6 +4995,51 @@ public final class SectionRuntime {
                 com.maxy.section.generation.ChunkStatusTimeline.LOAD_DONE);
     }
 
+    /** A column loads: the late writes the store kept for it are its own again (see VanillaSectionDeferredWriteBus). */
+    private void unparkLateWrites(ChunkPos column) {
+        java.util.Map<Long, java.util.List<com.maxy.section.generation.VanillaSectionDeferredWriteBus.DeferredWrite>> stored =
+                java.util.Map.of();
+        if (this.lateWriteStore != null) {
+            try {
+                stored = this.lateWriteStore.read(column);
+                if (!stored.isEmpty()) {
+                    this.lateWriteStore.clear(column);
+                }
+            } catch (java.io.IOException | RuntimeException failure) {
+                MaxYMod.LOGGER.warn("MaxY: could not read the stored late writes of {}", column, failure);
+            }
+        }
+        this.deferredWriteBus.unparkColumn(column, this.level.getMinSection(), this.level.getMaxSection(), stored);
+    }
+
+    /**
+     * Stores the parked late writes of unloaded columns, every {@link #LATE_WRITE_FLUSH_TICKS} ticks (or now, when
+     * {@code force}, as the level closes). A write that fails to store goes back into memory.
+     */
+    private void flushParkedLateWrites(boolean force) {
+        if (this.lateWriteStore == null || !this.deferredWriteBus.hasParked()) {
+            return;
+        }
+        if (!force && ++this.lateWriteFlushCountdown < LATE_WRITE_FLUSH_TICKS) {
+            return;
+        }
+        this.lateWriteFlushCountdown = 0;
+        java.util.Map<Long, java.util.Map<Long, java.util.List<com.maxy.section.generation.VanillaSectionDeferredWriteBus.DeferredWrite>>> parked =
+                this.deferredWriteBus.drainParked();
+        // The saved copy no longer holds these: it must be saved again.
+        this.pendingWriteData.setDirty();
+        for (java.util.Map.Entry<Long, java.util.Map<Long, java.util.List<com.maxy.section.generation.VanillaSectionDeferredWriteBus.DeferredWrite>>> column
+                : parked.entrySet()) {
+            ChunkPos pos = new ChunkPos(column.getKey());
+            try {
+                this.lateWriteStore.append(pos, column.getValue());
+            } catch (java.io.IOException | RuntimeException failure) {
+                MaxYMod.LOGGER.warn("MaxY: could not store the late writes of {}; kept in memory", pos, failure);
+                this.deferredWriteBus.requeueParked(column.getValue());
+            }
+        }
+    }
+
     public void onChunkUnload(LevelChunk chunk) {
         long chunkKey = chunk.getPos().toLong();
         this.generationDriver.cancelColumn(chunkKey);
@@ -3884,12 +5076,18 @@ public final class SectionRuntime {
         this.releaseColumnLifecycle(chunk);
         this.deactivateColumn(chunkKey);
         this.columns.remove(chunkKey);
+        this.markVisibilityDirty();
         this.columnSections.remove(chunkKey);
         this.clearBlockEntityIndex(chunkKey);
         this.generationColumns.remove(chunkKey);
         this.structureColumns.remove(chunkKey);
+        this.neighbourStarts.remove(chunkKey);
         this.columnMetadata.remove(chunkKey);
-        this.deferredWriteBus.discardColumn(chunk.getPos(), this.level.getMinSection(), this.level.getMaxSection());
+        // Pending writes into this column's sections are kept (and saved): their sections apply them. Late writes
+        // leave memory for the store (flushed on the tick), and come back when the column loads.
+        if (this.lateWriteStore != null) {
+            this.deferredWriteBus.parkColumn(chunk.getPos(), this.level.getMinSection(), this.level.getMaxSection());
+        }
         this.persistCarverSnapshots(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
         // By Y, not by walking every generated section of the level.
@@ -4228,6 +5426,9 @@ public final class SectionRuntime {
             LevelChunk chunk,
             LevelChunkSection section,
             SectionData data) {
+        if (this.isWithinAnyView(pos)) {
+            this.finishedInView++;
+        }
         this.releaseAwaitingMaterialization(pos);
         SectionAccess access = data.getAccess() instanceof VanillaSectionAccess existing
                 && existing.getSection() == section
@@ -4367,6 +5568,8 @@ public final class SectionRuntime {
     }
 
     public void dematerializeSection(long pos) {
+        this.markVisibilityDirty();
+        this.dematerializations++;
         boolean materializeBlocks = isBlockMaterializationEnabled();
         boolean materializeEntities = isEntityMaterializationEnabled();
         if (!materializeBlocks && !materializeEntities) {
@@ -4972,7 +6175,63 @@ public final class SectionRuntime {
         return List.copyOf(problems);
     }
 
+    /**
+     * The server has started stopping (MinecraftServer.stopServer, before the loop over ChunkMap.hasWork that
+     * waits for every chunk). Close() comes only after that loop, so the runtimes stop asking for column
+     * metadata and structure columns here: a request made inside the loop would wait on a tick that never comes.
+     */
+    public static void beginShutdown() {
+        for (SectionRuntime runtime : RUNTIMES.values()) {
+            runtime.beginClosing();
+        }
+    }
+
+    /** Checks only: queues a task on the chunk main thread, the queue the stop loop has to run (GameTest). */
+    public static void postToChunkMainThreadForTest(ServerLevel level, Runnable task) {
+        chunkMainThread(level).execute(task);
+    }
+
+    /** The runtimes' requests still in flight, for the stop diagnostic (ServerChunkCacheStopMixin). */
+    public static String shutdownState() {
+        StringBuilder state = new StringBuilder();
+        for (SectionRuntime runtime : RUNTIMES.values()) {
+            state.append(String.format(" closing=%s prepares=%d metadata=%d structureTickets=%d",
+                    runtime.closing, runtime.pendingPrepares.size(), runtime.metadataRequests.size(),
+                    runtime.structureColumnTickets.size()));
+        }
+        return state.toString();
+    }
+
+    /**
+     * Checks only: the GameTest server keeps running after a check of beginShutdown, so its runtimes are
+     * reopened here (the column requests abandoned by beginShutdown stay abandoned).
+     */
+    public static void reopenAfterShutdownForTest() {
+        for (SectionRuntime runtime : RUNTIMES.values()) {
+            runtime.closing = false;
+        }
+    }
+
+    private void beginClosing() {
+        if (this.closing) {
+            return;
+        }
+        this.closing = true;
+        this.abandonColumnRequests();
+        // The prepare requests still queued on the chunk main thread would run only when that executor is polled,
+        // which the stop loop does not do: they are answered here, so the chunks waiting on them can finish.
+        for (Map.Entry<CompletableFuture<Void>, Long> queued : this.pendingPrepares.entrySet()) {
+            queued.getKey().completeExceptionally(
+                    new ColumnMetadataUnavailableException(queued.getValue(), "the server is stopping"));
+        }
+    }
+
+    /** prepareColumnMetadataForGeneration calls not yet answered, with their column key. Worldgen threads add them. */
+    private final java.util.concurrent.ConcurrentHashMap<CompletableFuture<Void>, Long> pendingPrepares =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public void close() {
+        this.beginClosing();
         for (Long pos : List.copyOf(this.distanceManager.getSourceLevels().keySet())) {
             this.distanceManager.removeAllTickets(pos);
         }
@@ -4984,8 +6243,16 @@ public final class SectionRuntime {
         for (ColumnStore column : List.copyOf(this.columns.values())) {
             this.saveSectionsForChunk(column.getChunk());
         }
+        this.flushParkedLateWrites(true);
         this.store.saveDirty();
         this.store.flush();
+        if (this.lateWriteStore != null) {
+            try {
+                this.lateWriteStore.close();
+            } catch (java.io.IOException failure) {
+                MaxYMod.LOGGER.warn("MaxY: could not close the late write store", failure);
+            }
+        }
         // Release the region files of this level (flushes them first).
         if (this.store.getStorage() != null) {
             this.store.getStorage().close();
@@ -5138,6 +6405,7 @@ public final class SectionRuntime {
     }
 
     private void onSectionUnloaded(SectionHolder holder) {
+        this.markVisibilityDirty();
         long pos = holder.getPos();
         this.deactivateSection(pos);
         ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
@@ -5258,31 +6526,28 @@ public final class SectionRuntime {
         }
     }
 
-    // ponytail: sync metadata on the server thread, capped per tick; an async path would need a
-    // vanilla NOISE ticket for the column (its step prepares metadata off-thread).
-    private static final int FRESH_METADATA_PER_TICK = 2;
-    private long freshMetadataTick = Long.MIN_VALUE;
-    private int freshMetadataThisTick;
+    // A column without metadata starts its background request here. For the far ring the column is inside the view's
+    // FarShell, so the request's structure tickets do not change any level.
 
-    /** Whether the unloaded column {@code chunkKey} has metadata, creating it within the per-tick cap. */
     private boolean ensureFreshColumnMetadata(long chunkKey) {
-        if (this.level.getServer() instanceof net.minecraft.gametest.framework.GameTestServer
+        if (SectionWorldgenEntry.isTestFixture(this.level)
                 || !SectionWorldgenEntry.isManaged(this.level)
                 || this.getGenerationColumn(chunkKey) != null) {
             return true;
         }
-        long tick = this.level.getGameTime();
-        if (tick != this.freshMetadataTick) {
-            this.freshMetadataTick = tick;
-            this.freshMetadataThisTick = 0;
+        ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
+        if (metadata == null) {
+            metadata = this.loadColumnMetadata(chunkKey);
         }
-        if (this.freshMetadataThisTick >= FRESH_METADATA_PER_TICK) {
-            return false;
+        if (metadata != null && !this.needsNoiseProfile(metadata)) {
+            return true;
         }
-        this.freshMetadataThisTick++;
-        this.initializeColumnMetadata(chunkKey);
-        return true;
+        // Not ready: the background request is started (or reused); the caller retries later.
+        com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 3); // TEMP measurement
+        this.requestColumnMetadata(chunkKey);
+        return false;
     }
+
 
     private CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> executeScheduledGenerationStage(
             SectionGenerationRun run,
@@ -5328,6 +6593,7 @@ public final class SectionRuntime {
             // An unloaded neighbour column vanilla has not taken to its NOISE step has no metadata
             // yet; without it the session's column context is empty and SURFACE failed on it.
             // Create it here, as a request does for its own column, a few per tick.
+            com.maxy.section.MaxYMeasure.metaOrigin(SectionPosKey.chunkKey(sectionPos), 5); // TEMP measurement
             if (!this.ensureFreshColumnMetadata(SectionPosKey.chunkKey(sectionPos))) {
                 return CompletableFuture.completedFuture(deferredScheduledGeneration(
                         run,

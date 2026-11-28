@@ -108,6 +108,14 @@ public final class CarverSnapshotStorage implements AutoCloseable {
      * record stays pending (and readable).
      */
     public boolean flush() {
+        return this.flush(FLUSH_WAIT_SECONDS);
+    }
+
+    /** Server-thread callers wait this long at most (see SectionStorage.flush). */
+    private static final long FLUSH_WAIT_SECONDS = 20;
+
+    /** Waits for the queued writes; {@code waitSeconds <= 0} waits without a limit (level close). */
+    private boolean flush(long waitSeconds) {
         CompletableFuture<Void> barrier = new CompletableFuture<>();
         this.io.tell(() -> {
             for (Long key : java.util.List.copyOf(this.pending.keySet())) {
@@ -120,14 +128,27 @@ public final class CarverSnapshotStorage implements AutoCloseable {
             }
             barrier.complete(null);
         });
-        barrier.join();
+        try {
+            if (waitSeconds > 0) {
+                barrier.get(waitSeconds, java.util.concurrent.TimeUnit.SECONDS);
+            } else {
+                barrier.join();
+            }
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            LOGGER.error("MaxY: carver snapshot writes did not finish within {} s ({} pending)", waitSeconds, this.pending.size());
+            return false;
+        } catch (InterruptedException | java.util.concurrent.ExecutionException failure) {
+            Thread.currentThread().interrupt();
+            LOGGER.error("MaxY: waiting for carver snapshot writes failed", failure);
+            return false;
+        }
         return this.pending.isEmpty();
     }
 
     /** Flushes, then closes the region files (level unload). */
     @Override
     public void close() {
-        this.flush();
+        this.flush(0);
         try {
             this.regionFiles.close();
         } catch (IOException exception) {

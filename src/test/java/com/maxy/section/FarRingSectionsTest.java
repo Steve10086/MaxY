@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 
 class FarRingSectionsTest {
     private static final long CENTER = SectionPosKey.asLong(0, 0, 0);
-    private static final ViewRings RINGS = ViewRings.of(2, 3, 4, 2);
+    private static final ViewRings RINGS = ViewRings.of(2, 3, 4, 2, 32);
 
     /** Every column has its surface at block y 8 (section 0): only the far ring's own ring of columns. */
     @Test

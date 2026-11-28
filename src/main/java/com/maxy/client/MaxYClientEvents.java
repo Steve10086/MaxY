@@ -110,6 +110,17 @@ public final class MaxYClientEvents {
                 FrontierFog.describe(mc.gameRenderer.getMainCamera()), GapFog.fieldGaps(), GapFog.trackedGaps(),
                 com.maxy.network.VerticalViewPayload.clientSections, SkyEnvironment.darkness(), SkyEnvironment.fogDarkness(),
                 FogControl.shaderPackInUse() ? " (shader pack: fog extras off)" : ""));
+        com.maxy.network.SectionRatePayload rates = com.maxy.network.SectionRatePayload.clientRates;
+        if (rates == null) {
+            lines.add("MaxY front: no data from the server");
+        } else {
+            long ageMs = (System.nanoTime() - com.maxy.network.SectionRatePayload.clientRatesNanos) / 1_000_000L;
+            lines.add(String.format(
+                    "MaxY front: generated %d/s in view, in flight %d in view (%d total), waiting %d, missing %d in inner box, server tick %.1f ms%s",
+                    rates.finishedInViewPerSecond(), rates.inFlightView(), rates.inFlightTotal(), rates.waitingView(),
+                    rates.missingInner(), rates.tickCentiMillis() / 100.0,
+                    ageMs > 3000 ? " (no update for " + ageMs / 1000 + " s)" : ""));
+        }
 
         if (!Config.DEBUG_SECTION_HUD.get()) {
             return;

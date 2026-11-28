@@ -120,4 +120,30 @@ public abstract class ServerLevelMixin {
 
         return chunk.getMinSection() + index;
     }
+
+    // TEMP measurement: absolute time of ServerLevel.tick (vanilla level tick, without the MaxY tick). Remove after.
+    private long maxy$levelTickStart;
+
+    @Inject(method = "tick(Ljava/util/function/BooleanSupplier;)V", at = @At("HEAD"))
+    private void maxy$levelTickStart(CallbackInfo callback) {
+        this.maxy$levelTickStart = System.nanoTime();
+    }
+
+    @Inject(method = "tick(Ljava/util/function/BooleanSupplier;)V", at = @At("RETURN"))
+    private void maxy$levelTickEnd(CallbackInfo callback) {
+        com.maxy.section.MaxYMeasure.LEVEL_TICK_NANOS.addAndGet(System.nanoTime() - this.maxy$levelTickStart);
+    }
+
+    // TEMP measurement: ServerLevel.unload (block entities and tick containers of an unloaded chunk). Remove after.
+    private long maxy$levelUnloadStart;
+
+    @Inject(method = "unload(Lnet/minecraft/world/level/chunk/LevelChunk;)V", at = @At("HEAD"))
+    private void maxy$levelUnloadStart(CallbackInfo callback) {
+        this.maxy$levelUnloadStart = System.nanoTime();
+    }
+
+    @Inject(method = "unload(Lnet/minecraft/world/level/chunk/LevelChunk;)V", at = @At("RETURN"))
+    private void maxy$levelUnloadEnd(CallbackInfo callback) {
+        com.maxy.section.MaxYMeasure.LEVEL_UNLOAD_NANOS.addAndGet(System.nanoTime() - this.maxy$levelUnloadStart);
+    }
 }

@@ -72,6 +72,7 @@ public class MaxYMod {
         modEventBus.addListener(com.maxy.network.VerticalViewPayload::register);
         modEventBus.addListener(com.maxy.network.ViewRingsPayload::register);
         modEventBus.addListener(com.maxy.network.SectionBatchPayload::register);
+        modEventBus.addListener(com.maxy.network.SectionRatePayload::register);
 
         // Dev testing: -Dmaxy.dev.columnWindow=<noise settings id>=<minY>:<maxY> declares a fixed
         // ColumnNoiseWindow for those noise settings, without a separate generator mod.

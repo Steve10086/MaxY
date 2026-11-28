@@ -130,7 +130,10 @@ public final class SectionEvents {
         if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk chunk) {
             SectionRuntime runtime = SectionRuntime.get(level);
             if (runtime != null) {
+                long unloadStart = System.nanoTime(); // TEMP measurement (remove after)
                 runtime.onChunkUnload(chunk);
+                com.maxy.section.MaxYMeasure.UNLOAD_NANOS.addAndGet(System.nanoTime() - unloadStart);
+                com.maxy.section.MaxYMeasure.UNLOAD_COUNT.incrementAndGet();
             }
         }
     }
@@ -221,7 +224,9 @@ public final class SectionEvents {
         if (event.getLevel() instanceof ServerLevel level) {
             SectionRuntime runtime = SectionRuntime.get(level);
             if (runtime != null) {
+                long maxyTickStart = System.nanoTime(); // TEMP measurement (remove after)
                 runtime.tick();
+                com.maxy.section.MaxYMeasure.MAXY_TICK_NANOS.addAndGet(System.nanoTime() - maxyTickStart);
             }
         }
     }

@@ -34,13 +34,7 @@ public abstract class ChunkStatusTasksMixin {
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (SectionWorldgenEntry.isManaged(context.level())) {
             com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 3);
-            // Same region-scoped structure access vanilla's generateNoise hands to fillFromNoise.
-            net.minecraft.server.level.WorldGenRegion region =
-                    new net.minecraft.server.level.WorldGenRegion(context.level(), cache, step, chunk);
-            cir.setReturnValue(SectionRuntime.prepareColumnMetadataForGeneration(
-                            context.level(),
-                            chunk.getPos(),
-                            context.level().structureManager().forWorldGenRegion(region))
+            cir.setReturnValue(SectionRuntime.prepareColumnMetadataForGeneration(context.level(), chunk.getPos())
                     .thenApply(ignored -> chunk));
         }
     }
@@ -219,5 +213,6 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 10);
+        com.maxy.section.MaxYMeasure.fullStart(chunk.getPos().toLong()); // TEMP measurement
     }
 }

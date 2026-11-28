@@ -66,6 +66,7 @@ $process = Start-Process -FilePath $env:ComSpec `
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $complete = $false
+$exitedInTime = $true
 $resultLine = ''
 
 try {
@@ -90,6 +91,7 @@ try {
         while (-not $process.HasExited -and (Get-Date) -lt $exitDeadline) {
             Start-Sleep -Seconds 1
         }
+        $exitedInTime = $process.HasExited
     }
 } finally {
     if (-not $process.HasExited) {
@@ -106,6 +108,12 @@ if (Test-Path -LiteralPath $LogPath) {
 $match = [regex]::Match($text, '(?m)^.*\[MaxYCommand\] RESULT .*$')
 if ($match.Success) {
     $resultLine = $match.Value.Trim()
+}
+
+# A result that is printed but a client that does not exit is the save-and-quit hang: a failure, not a pass.
+if (-not $exitedInTime) {
+    Write-Host "EXIT_TIMEOUT: the client did not exit within $CompleteExitTimeoutSeconds s after the result: $resultLine" -ForegroundColor Red
+    exit 3
 }
 
 if ([string]::IsNullOrWhiteSpace($resultLine)) {

@@ -35,4 +35,42 @@ public abstract class MinecraftServerTickIntervalMixin {
         long interval = Util.getNanos() - this.lastTickNanos;
         ServerTickProfiler.recordFullTickInterval(interval, interval - this.idleTimeNanos);
     }
+
+    // TEMP measurement: this tick's deadline (the time the tick may use up to), read when the tick starts.
+    @Shadow
+    private long nextTickTimeNanos;
+
+    @Shadow
+    private long delayedTasksMaxNextTickTimeNanos;
+
+    @Shadow
+    private boolean mayHaveDelayedTasks;
+
+    // TEMP measurement: absolute time of the tick body (tickServer) and of the wait that follows it (waitUntilNextTick,
+    // which runs every queued task and then waits). Remove after the measurement.
+    private long maxy$tickServerStart;
+    private long maxy$waitStart;
+
+    @Inject(method = "tickServer", at = @At("HEAD"))
+    private void maxy$tickServerStart(CallbackInfo callback) {
+        this.maxy$tickServerStart = System.nanoTime();
+        // The deadline haveTime() uses: the delayed-task deadline when one may be pending, else the tick's own.
+        com.maxy.section.MaxYMeasure.TICK_DEADLINE_NANOS.set(
+                this.mayHaveDelayedTasks ? this.delayedTasksMaxNextTickTimeNanos : this.nextTickTimeNanos);
+    }
+
+    @Inject(method = "tickServer", at = @At("RETURN"))
+    private void maxy$tickServerEnd(CallbackInfo callback) {
+        com.maxy.section.MaxYMeasure.TICK_SERVER_NANOS.addAndGet(System.nanoTime() - this.maxy$tickServerStart);
+    }
+
+    @Inject(method = "waitUntilNextTick", at = @At("HEAD"))
+    private void maxy$waitStart(CallbackInfo callback) {
+        this.maxy$waitStart = System.nanoTime();
+    }
+
+    @Inject(method = "waitUntilNextTick", at = @At("RETURN"))
+    private void maxy$waitEnd(CallbackInfo callback) {
+        com.maxy.section.MaxYMeasure.WAIT_NANOS.addAndGet(System.nanoTime() - this.maxy$waitStart);
+    }
 }

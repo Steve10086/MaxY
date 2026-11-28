@@ -15,4 +15,10 @@ public class MinecraftServerMixin {
     private void maxy$logMixinsActive(CallbackInfo ci) {
         LogUtils.getLogger().info("MaxY mixins active");
     }
+
+    /** Before vanilla's wait for every chunk to finish (see SectionRuntime.beginShutdown). */
+    @Inject(method = "stopServer()V", at = @At("HEAD"))
+    private void maxy$beginShutdown(CallbackInfo ci) {
+        com.maxy.section.SectionRuntime.beginShutdown();
+    }
 }

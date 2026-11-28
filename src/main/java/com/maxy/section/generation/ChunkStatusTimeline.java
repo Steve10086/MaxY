@@ -29,6 +29,25 @@ public final class ChunkStatusTimeline {
     private static final LongAdder TICK_BUSY_NANOS = new LongAdder();
 
     private static final ConcurrentHashMap<Long, long[]> STARTS = new ConcurrentHashMap<>();
+    /** TEMP measurement: the FULL stage index, the FULL-to-main-thread waits (count, sum, max; nanoseconds). */
+    private static final int FULL_STAGE = 10;
+    public static final java.util.concurrent.atomic.AtomicLong FULL_WAIT_N = new java.util.concurrent.atomic.AtomicLong();
+    public static final java.util.concurrent.atomic.AtomicLong FULL_WAIT_SUM = new java.util.concurrent.atomic.AtomicLong();
+    public static final java.util.concurrent.atomic.AtomicLong FULL_WAIT_MAX = new java.util.concurrent.atomic.AtomicLong();
+
+    /** TEMP measurement: FULL tasks started but whose main-thread body has not started: count and the oldest age (ms). */
+    public static String pendingFull() {
+        long now = System.nanoTime();
+        int count = 0;
+        long oldest = 0L;
+        for (long[] starts : STARTS.values()) {
+            if (starts[FULL_STAGE] != 0 && starts[MAIN_START] == 0) {
+                count++;
+                oldest = Math.max(oldest, now - starts[FULL_STAGE]);
+            }
+        }
+        return "pendingFull n=" + count + " oldestMs=" + oldest / 1_000_000L;
+    }
     // [managed?1:0][stage] -> {total nanos from previous stage, count}
     private static final LongAdder[][][] INTERVALS = new LongAdder[2][STAGES.length][];
 
@@ -43,11 +62,42 @@ public final class ChunkStatusTimeline {
     private ChunkStatusTimeline() {
     }
 
+    /** TEMP diagnostics: whether the chunk has already entered {@code stage} (the mark is kept until LOAD_DONE). */
+    public static boolean reached(ServerLevel level, ChunkPos pos, int stage) {
+        long key = pos.toLong() ^ ((long) System.identityHashCode(level) << 40);
+        long[] starts = STARTS.get(key);
+        return starts != null && starts[stage] != 0;
+    }
+
+    /** TEMP diagnostics: the stages a chunk has reached, with how long ago each was reached (ms). */
+    public static String marks(ServerLevel level, ChunkPos pos) {
+        long key = pos.toLong() ^ ((long) System.identityHashCode(level) << 40);
+        long[] starts = STARTS.get(key);
+        if (starts == null) {
+            return "none";
+        }
+        long now = System.nanoTime();
+        StringBuilder text = new StringBuilder();
+        for (int stage = 0; stage < STAGES.length; stage++) {
+            if (starts[stage] != 0) {
+                text.append(STAGES[stage]).append('@').append((now - starts[stage]) / 1_000_000L).append("ms ");
+            }
+        }
+        return text.toString().trim();
+    }
+
     public static void mark(ServerLevel level, ChunkPos pos, int stage) {
         long key = pos.toLong() ^ ((long) System.identityHashCode(level) << 40);
         long now = System.nanoTime();
         long[] starts = STARTS.computeIfAbsent(key, ignored -> new long[STAGES.length]);
         starts[stage] = now;
+        // TEMP measurement: how long a FULL conversion waited between its task start and its main-thread body.
+        if (stage == MAIN_START && starts[FULL_STAGE] != 0) {
+            long wait = now - starts[FULL_STAGE];
+            FULL_WAIT_N.incrementAndGet();
+            FULL_WAIT_SUM.addAndGet(wait);
+            FULL_WAIT_MAX.accumulateAndGet(wait, Math::max);
+        }
         for (int previous = stage - 1; previous >= 0; previous--) {
             if (starts[previous] != 0) {
                 int path = SectionWorldgenEntry.isManaged(level) ? 1 : 0;

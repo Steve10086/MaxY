@@ -34,8 +34,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(LevelChunk.class)
 public abstract class LevelChunkMixin {
     // Diagnostics: vanilla's FULL task body starts here on the main thread.
+    // TEMP measurement: the FULL body starts at the LevelChunk constructor of the conversion and ends when the chunk is
+    // registered in the level (registerTickContainerInLevel is the last step of the FULL supplier). Remove after.
+    @Inject(method = "<init>(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V", at = @At("HEAD"))
+    private static void maxy$fullBodyBegin(CallbackInfo callbackInfo) {
+        com.maxy.section.MaxYMeasure.beginFullBody();
+    }
+
+    @Inject(method = "registerTickContainerInLevel(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("RETURN"))
+    private void maxy$fullBodyEnd(net.minecraft.server.level.ServerLevel level, CallbackInfo callbackInfo) {
+        com.maxy.section.MaxYMeasure.endFullBody();
+    }
+
     @Inject(method = "setFullStatus", at = @At("HEAD"))
     private void maxy$timelineMainStart(java.util.function.Supplier<?> status, CallbackInfo ci) {
+        com.maxy.section.MaxYMeasure.fullMainStart(((LevelChunk) (Object) this).getPos().toLong()); // TEMP measurement
         LevelChunk chunk = (LevelChunk) (Object) this;
         if (chunk.getLevel() instanceof ServerLevel level) {
             com.maxy.section.generation.ChunkStatusTimeline.mark(
@@ -68,7 +81,8 @@ public abstract class LevelChunkMixin {
 
     private void maxy$windowColumn() {
         LevelChunk chunk = (LevelChunk) (Object) this;
-        if (chunk.getLevel() instanceof ServerLevel level && SectionRuntime.get(level) != null) {
+        // A vanilla baseline (maxy.forceVanilla) keeps the runtime but not its sections: its chunks stay whole.
+        if (chunk.getLevel() instanceof ServerLevel level && Config.p3Enabled() && SectionRuntime.get(level) != null) {
             com.maxy.section.ColumnWindow.enable(chunk);
         }
     }

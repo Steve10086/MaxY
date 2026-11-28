@@ -112,7 +112,7 @@ public final class VanillaColumnGenerationContextGameTests {
                 runtime.getColumnStore(chunkPos.toLong()) == null,
                 "Expected the metadata fixture column to be unloaded");
 
-        ColumnMetadata metadata = runtime.initializeColumnMetadata(chunkPos.toLong());
+        ColumnMetadata metadata = runtime.initializeColumnMetadataSyncForTests(chunkPos.toLong());
         helper.assertTrue(metadata != null, "Column initialization must not require a loaded column");
         helper.assertTrue(metadata.columnKey() == chunkPos.toLong(), "Expected fresh metadata key");
         helper.assertTrue(metadata.surfaceValueCount() == 512, "Expected only 2D metadata values");
@@ -145,7 +145,7 @@ public final class VanillaColumnGenerationContextGameTests {
                 runtime.getColumnStore(chunkPos.toLong()) == null,
                 "Metadata persistence fixture must not be a loaded column");
 
-        ColumnMetadata generated = runtime.initializeColumnMetadata(chunkPos.toLong());
+        ColumnMetadata generated = runtime.initializeColumnMetadataSyncForTests(chunkPos.toLong());
         var storage = new ColumnMetadataStorage(
                 level.getServer().getWorldPath(LevelResource.ROOT),
                 level.dimension(),

@@ -84,6 +84,7 @@ public final class MaxYPersistTest {
             runtime.updateView(viewId, sectionPos);
             runtime.tick();
             activate(level, sectionPos);
+            // No wait: the write waits for its own section (SectionRuntime.loadForWrite) as vanilla setBlock does.
 
             clearScene(level, chunk);
             buildScene(level, chunk);

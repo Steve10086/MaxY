@@ -6,7 +6,7 @@
 
 ### 1.1 目标
 
-- 突破原版按维度配置的世界高度限制，目标 demo 高度为 1024。
+- 突破原版按维度配置的世界高度限制，demo 目标高度上限为 4096，测试验证到 2048。
 - 所有维度生效；不针对单个维度写特例。
 - 方块、实体、区块创建都以 16³ section 为生命周期单位。
 - section 级逻辑必须完整继承原版 chunk 的生命周期和生成阶段，不能另造简化状态机。
@@ -141,7 +141,8 @@ ServerLevel
 - 以 `SectionMap` / `SectionHolder` / `SectionDistanceManager` / `SectionLevel` / `FullSectionStatus` / `SectionStatus` 对应原版 `ChunkMap` / `ChunkHolder` / `DistanceManager` / `ChunkLevel` / `FullChunkStatus` / `ChunkStatus`。
 - `SectionMap` / `SectionHolder` / `SectionDistanceManager` 是 ticket、加载、full status、卸载的唯一权威；`activeCounts`/`activeByChunk` 只能作为派生统计或 tick 缓存，不能作为状态来源。
 - 未物化 section 没有 section data；ticket source 位置由 `SectionHolder` 行承载，传播得到的位置只保留 level（见 4.4）。需要数据时按原版 `getChunk(..., require=true)` 语义 load-on-access（`SectionRuntime.ensureSection`）；存在真实玩家视图时，视图外的访问只能返回已有 holder，不得新建 holder/ticket/materialization（严格视图距离）。
-- 不新增 dormant 状态、pending section 队列或 read-through 语义；`DormantSectionHolder` 及其 BitSet/read-through 路径必须删除。
+- 不新增 dormant 状态或 read-through 语义；`DormantSectionHolder` 及其 BitSet/read-through 路径必须删除。
+- pending 数据载体允许存在。原因：原版生成流程存在跨区段数据（一个区段的生成结果需要写入相邻的、尚未生成或未加载的区段），必须有载体保存这些 pending 数据，因此保留 `PendingWriteData`（随存储保存的跨区段待写数据）。视图区段的异步磁盘读取同样需要等待队列（`awaitingDiskLoad` / `diskReady`）。这些载体不是 section 生命周期的状态来源，holder 状态仍只由 `SectionMap` / `SectionHolder` / `SectionDistanceManager` 决定。
 - 复用原版 full status 驱动 tick/entity/BE/light/network 生命周期；block/fluid/BE/write/biome 访问必须经过 `ensureSection`。
 - `getSections()` 仍返回原版大小的 dense 数组，未加载位置用空 `LevelChunkSection` 占位，不因该调用物化整列。
 - 代价：代码量大、3D ticket 体积、与原版 column 系统耦合、需要重写实体/tick/light 的部分管理器；这些成本按 P1-P4 显式计入。
@@ -231,10 +232,10 @@ feature 的垂直写范围是 `SectionStep.blockStateWriteRadius` 的 Y 分量�
 
 ### 5.3 生成器兼容
 
-- 原版 `NoiseBasedChunkGenerator` 和基于原版管线/数据包的地形 mod：走 section-aware 适配层。
-- 自定义 `ChunkGenerator`：通过 `SectionAwareChunkGenerator` 接口 opt-in。
-- 未接入该接口的生成器：不伪装成 section 生成；要么不启用高度扩展，要么明确进入 column 兼容模式。
-- 对“自己管理高度”的 mod（如 Tectonic、ReTerraForged 等）提供 `maxy:no_height_patch` / `maxy:height_override` 标签，让它们接管高度。
+- 生成器兼容通过一组 MaxY API 接入（`com.maxy.api`，当前为 `MaxYApi` 与 `ColumnNoiseWindow` 等），不完整代理原版 `ChunkGenerator`。
+- 原版 `NoiseBasedChunkGenerator` 和基于原版管线/数据包的地形 mod：通过上述 API 走 section-aware 适配。
+- 未接入 API 的生成器：不伪装成 section 生成；要么不启用高度扩展，要么明确进入 column 兼容模式（fail closed）。
+- “自己管理高度”的 mod（如 Tectonic、ReTerraForged 等）的接管方式（设想为 `maxy:no_height_patch` / `maxy:height_override` 标签）尚未实现，待 API 设计确定后再定。
 
 ## 6. 实体生命周期
 
@@ -335,9 +336,9 @@ key：`SectionPos`
 
 - 保留原版 column facade；客户端 `LevelChunkSection[]` 保持 dense、非 null。
 - 未加载/未物化 section 用空 `LevelChunkSection` 占位，即 air proxy；不实现 section-absent 渲染。
-- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`；当前 section 更新通过原版 `ClientboundLevelChunkWithLightPacket` 发送，携带完整 block/sky light（light mask 为 null），并更新 section 数据/block entities 的 dirty 状态。
-- 客户端 light 由原版 packet 和 `LevelLightEngine` 数据路径消费；section 模型不得直接写客户端 DataLayer；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
-- 这是当前光影兼容路径；客户端高度解耦不作为该模式的强制验收。
+- 不替换 `ViewArea`/`SectionOcclusionGraph`/Sodium `RenderSectionManager`。
+- 客户端 light 由 `LevelLightEngine` 数据路径消费；section 模型不得直接写客户端 DataLayer；Sodium/Iris 实际消费需外部运行时验证，不能用 air proxy 测试冒充兼容验收。
+- 客户端高度解耦不作为该模式的强制验收。
 
 ### 9.2 Standalone section-first 模式
 

@@ -17,7 +17,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -904,7 +903,7 @@ public final class VanillaSectionGenerationSession {
             return own;
         }
         SectionRuntime runtime = SectionRuntime.get(this.level);
-        if (runtime != null && !(this.level.getServer() instanceof GameTestServer)) {
+        if (runtime != null && !SectionWorldgenEntry.isTestFixture(this.level)) {
             try {
                 return runtime.getColumnMetadata(columnKey);
             } catch (ColumnMetadataUnavailableException ignored) {
@@ -1119,7 +1118,7 @@ public final class VanillaSectionGenerationSession {
         SectionRuntime runtime = SectionRuntime.get(level);
         if (runtime != null) {
             VanillaColumnGenerationContext column = runtime.getGenerationColumn(columnKey);
-            if (column != null && !(level.getServer() instanceof GameTestServer)) {
+            if (column != null && !SectionWorldgenEntry.isTestFixture(level)) {
                 return column.cache();
             }
             if (column != null && generator == level.getChunkSource().getGenerator()) {
@@ -1127,7 +1126,7 @@ public final class VanillaSectionGenerationSession {
             }
         }
 
-        if (level.getServer() instanceof GameTestServer) {
+        if (SectionWorldgenEntry.isTestFixture(level)) {
             // GameTest constructs explicit noise generators for feature fixtures. Those sessions
             // use test metadata derived from the same generator; the production path above reads
             // only persisted column metadata and never creates it in a section stage.

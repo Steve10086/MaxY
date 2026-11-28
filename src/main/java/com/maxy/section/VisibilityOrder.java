@@ -1,5 +1,6 @@
 package com.maxy.section;
 
+import it.unimi.dsi.fastutil.bytes.ByteArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 
@@ -41,14 +42,20 @@ public final class VisibilityOrder {
         int centerZ = SectionPosKey.z(center);
         Long2IntOpenHashMap depths = new Long2IntOpenHashMap();
         depths.defaultReturnValue(-1);
+        // Each queued section carries its open faces (the faces are looked up once, when it is entered).
         LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
+        ByteArrayFIFOQueue queuedFaces = new ByteArrayFIFOQueue();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     long pos = SectionPosKey.asLong(centerX + dx, centerY + dy, centerZ + dz);
                     depths.put(pos, 0);
-                    if (pos == center || !world.unknown(pos)) {
+                    if (pos == center) {
                         queue.enqueue(pos);
+                        queuedFaces.enqueue((byte) ALL_FACES);
+                    } else if (!world.unknown(pos)) {
+                        queue.enqueue(pos);
+                        queuedFaces.enqueue((byte) world.openFaces(pos));
                     }
                 }
             }
@@ -56,8 +63,8 @@ public final class VisibilityOrder {
 
         while (!queue.isEmpty()) {
             long pos = queue.dequeueLong();
+            int faces = queuedFaces.dequeueByte();
             int depth = depths.get(pos);
-            int faces = pos == center ? ALL_FACES : world.openFaces(pos);
             for (int face = 0; face < STEPS.length; face++) {
                 if ((faces & 1 << face) == 0) {
                     continue;
@@ -72,8 +79,12 @@ public final class VisibilityOrder {
                 }
                 depths.put(next, depth + 1);
                 // Entered through this face, so the neighbour's opposite face must let sight through.
-                if (!world.unknown(next) && (world.openFaces(next) & 1 << (face ^ 1)) != 0) {
-                    queue.enqueue(next);
+                if (!world.unknown(next)) {
+                    int nextFaces = world.openFaces(next);
+                    if ((nextFaces & 1 << (face ^ 1)) != 0) {
+                        queue.enqueue(next);
+                        queuedFaces.enqueue((byte) nextFaces);
+                    }
                 }
             }
         }

@@ -128,6 +128,45 @@ public final class MaxYCommands {
                                                                         IntegerArgumentType.getInteger(context, "viewDistance"),
                                                                         IntegerArgumentType.getInteger(context, "players"),
                                                                         IntegerArgumentType.getInteger(context, "spacingBlocks")))))))))
+                .then(Commands.literal("viewwalk")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
+                                                .then(Commands.argument("blocksPerSecond", IntegerArgumentType.integer(1, 200))
+                                                        .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 600))
+                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.walk(
+                                                                        context.getSource(),
+                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
+                                                                        IntegerArgumentType.getInteger(context, "blocksPerSecond"),
+                                                                        IntegerArgumentType.getInteger(context, "seconds"), false))))))))
+                .then(Commands.literal("vanillawalk")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
+                                                .then(Commands.argument("blocksPerSecond", IntegerArgumentType.integer(1, 200))
+                                                        .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 600))
+                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.walk(
+                                                                        context.getSource(),
+                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
+                                                                        IntegerArgumentType.getInteger(context, "blocksPerSecond"),
+                                                                        IntegerArgumentType.getInteger(context, "seconds"), true))))))))
+                .then(Commands.literal("viewrings")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
+                                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
+                                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
+                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.startWithRings(
+                                                                        context.getSource(),
+                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                        IntegerArgumentType.getInteger(context, "inner"),
+                                                                        IntegerArgumentType.getInteger(context, "outer"),
+                                                                        IntegerArgumentType.getInteger(context, "far")))))))))
                 .then(Commands.literal("carvertest")
                         .then(Commands.argument("chunkX", IntegerArgumentType.integer())
                                 .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
@@ -211,6 +250,18 @@ public final class MaxYCommands {
                                                     context.getSource().sendSuccess(() -> Component.literal(text), false);
                                                     return 1;
                                                 })))))
+                .then(Commands.literal("tickets").executes(context -> tickets(context)))
+                .then(Commands.literal("metastatus").executes(context -> {
+                    SectionRuntime runtime = SectionRuntime.get(context.getSource().getLevel());
+                    String text = runtime == null ? "no runtime" : runtime.metadataStatus();
+                    context.getSource().sendSuccess(() -> Component.literal(text), false);
+                    return 1;
+                }))
+                .then(Commands.literal("metacheck")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("n", IntegerArgumentType.integer(1, 16))
+                                                .executes(context -> metacheck(context))))))
                 .then(Commands.literal("slots")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
@@ -225,6 +276,111 @@ public final class MaxYCommands {
                                                         .executes(context -> column(context,
                                                                 IntegerArgumentType.getInteger(context, "minY"),
                                                                 IntegerArgumentType.getInteger(context, "maxY")))))))));
+    }
+
+    /** Dev: how many vanilla tickets the server holds, by type (purgeStaleTickets walks all of them each tick). */
+    private static int tickets(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        net.minecraft.server.level.DistanceManager distance =
+                ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) level.getChunkSource()).maxy$distanceManager();
+        java.util.Map<String, Integer> byType = new java.util.TreeMap<>();
+        int positions = 0;
+        int total = 0;
+        for (net.minecraft.util.SortedArraySet<net.minecraft.server.level.Ticket<?>> set
+                : ((com.maxy.mixin.DistanceManagerTicketsAccessor) distance).maxy$tickets().values()) {
+            positions++;
+            for (net.minecraft.server.level.Ticket<?> ticket : set) {
+                total++;
+                byType.merge(String.valueOf(ticket.getType()), 1, Integer::sum);
+            }
+        }
+        String text = "Tickets: positions=" + positions + " total=" + total + " " + byType;
+        com.maxy.MaxYMod.LOGGER.info(text);
+        context.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
+    }
+
+    /**
+     * Dev: column metadata from the level's structure manager (vanilla path) against the index-backed
+     * manager (the unified background path), for an n x n block of columns. Blocking is fine here.
+     */
+    private static int metacheck(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        int cx = IntegerArgumentType.getInteger(context, "x") >> 4;
+        int cz = IntegerArgumentType.getInteger(context, "z") >> 4;
+        int n = IntegerArgumentType.getInteger(context, "n");
+        net.minecraft.world.level.chunk.ChunkGenerator generator = level.getChunkSource().getGenerator();
+        net.minecraft.world.level.levelgen.RandomState randomState = level.getChunkSource().randomState();
+        int columns = 0;
+        int mismatched = 0;
+        int withStarts = 0;
+        int emptyDiffers = 0;
+        StringBuilder first = new StringBuilder();
+        for (int dx = 0; dx < n; dx++) {
+            for (int dz = 0; dz < n; dz++) {
+                net.minecraft.world.level.ChunkPos pos = new net.minecraft.world.level.ChunkPos(cx + dx, cz + dz);
+                // Make the structure neighbourhood loaded (dev only), then read it as chunk data.
+                for (int ax = -8; ax <= 8; ax++) {
+                    for (int az = -8; az <= 8; az++) {
+                        level.getChunk(pos.x + ax, pos.z + az, net.minecraft.world.level.chunk.status.ChunkStatus.STRUCTURE_REFERENCES, true);
+                    }
+                }
+                com.maxy.section.generation.VanillaSectionStructureIndex index =
+                        com.maxy.section.generation.VanillaSectionStructureIndex.fromColumn(pos, target -> {
+                            net.minecraft.world.level.chunk.ChunkAccess chunk = level.getChunk(
+                                    target.x, target.z, net.minecraft.world.level.chunk.status.ChunkStatus.STRUCTURE_REFERENCES, true);
+                            return com.maxy.section.generation.VanillaSectionStructureIndex.ColumnStructureData.from(chunk);
+                        });
+                com.maxy.section.generation.ColumnMetadata vanilla =
+                        com.maxy.section.generation.ColumnMetadata.generate(level, pos);
+                com.maxy.section.generation.ColumnMetadata indexed =
+                        com.maxy.section.generation.ColumnMetadata.generate(level, pos, generator, randomState,
+                                com.maxy.section.generation.IndexStructureManager.create(level, index));
+                columns++;
+                // Sanity: a manager with no starts must differ from the vanilla result where structures shape the terrain.
+                com.maxy.section.generation.ColumnMetadata empty =
+                        com.maxy.section.generation.ColumnMetadata.generate(level, pos, generator, randomState,
+                                com.maxy.section.generation.IndexStructureManager.create(level, null));
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        for (net.minecraft.world.level.levelgen.Heightmap.Types type
+                                : net.minecraft.world.level.levelgen.Heightmap.Types.values()) {
+                            if (vanilla.height(type, x, z) != empty.height(type, x, z)) {
+                                emptyDiffers++;
+                                x = 99;
+                                z = 99;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (index.startCount() > 0) {
+                    withStarts++;
+                }
+                boolean same = true;
+                for (int z = 0; z < 16 && same; z++) {
+                    for (int x = 0; x < 16 && same; x++) {
+                        for (net.minecraft.world.level.levelgen.Heightmap.Types type
+                                : net.minecraft.world.level.levelgen.Heightmap.Types.values()) {
+                            if (vanilla.height(type, x, z) != indexed.height(type, x, z)) {
+                                same = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!same) {
+                    mismatched++;
+                    if (first.length() == 0) {
+                        first.append(" first at ").append(pos.x).append(' ').append(pos.z);
+                    }
+                }
+            }
+        }
+        String text = "Metacheck " + n + "x" + n + " at " + cx + " " + cz + ": columns=" + columns
+                + " withStarts=" + withStarts + " mismatched=" + mismatched + " noStartsDiffers=" + emptyDiffers + first;
+        context.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
     }
 
     /**

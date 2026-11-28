@@ -8,8 +8,10 @@ package com.maxy.section;
  * (entity and block ticking) never passes the inner ring.
  *
  * <p>Pure logic with no Minecraft dependency. Invariant: {@code 0 <= simulation <= inner <= outer
- * <= far}. A ring whose requested radius does not extend past the ring inside it is cancelled: its
- * radius collapses onto the inner boundary, so it covers nothing.</p>
+ * <= far <= view radius}. A ring whose requested radius does not extend past the ring inside it is
+ * cancelled: its radius collapses onto the inner boundary, so it covers nothing. A radius beyond the
+ * player's view radius (vanilla's: the requested view distance, capped by the server's) is cut to it:
+ * the rings keep their sizes, they just stop at that edge, which is where vanilla's view tickets end.</p>
  */
 public record ViewRings(int simulation, int inner, int outer, int far) {
     /** Outer and far ring radii of a player whose client has not sent its rings (chunks). */
@@ -24,14 +26,17 @@ public record ViewRings(int simulation, int inner, int outer, int far) {
     }
 
     /**
-     * Rings from the server's view distance and the configured outer and far radii. An outer radius
-     * below the inner ring cancels the outer ring; a far radius below the outer ring cancels the far
-     * ring. The simulation request is clamped to the inner ring.
+     * Rings of one player: the inner radius (the player's view distance), the requested outer and far
+     * radii, all cut to the player's view radius {@code viewRadius}. An outer radius below the inner ring
+     * cancels the outer ring; a far radius below the outer ring cancels the far ring. The simulation
+     * request is clamped to the inner ring.
      */
-    public static ViewRings of(int viewDistance, int requestedOuter, int requestedFar, int requestedSimulation) {
-        int inner = Math.max(0, viewDistance);
-        int outer = Math.max(inner, requestedOuter);
-        int far = Math.max(outer, requestedFar);
+    public static ViewRings of(int viewDistance, int requestedOuter, int requestedFar, int requestedSimulation,
+            int viewRadius) {
+        int cap = Math.max(0, viewRadius);
+        int inner = Math.min(Math.max(0, viewDistance), cap);
+        int outer = Math.min(Math.max(inner, requestedOuter), cap);
+        int far = Math.min(Math.max(outer, requestedFar), cap);
         int simulation = Math.min(Math.max(0, requestedSimulation), inner);
         return new ViewRings(simulation, inner, outer, far);
     }
