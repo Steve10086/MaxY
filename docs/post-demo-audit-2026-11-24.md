@@ -1098,3 +1098,9 @@ F3 调试屏幕新增一行 `MaxY generation:`，用于卡顿时看区段的生�
 - **idle 中服务器仍落后。** idle 时 `tickServer` 60–100 ms/tick，其中 `tickChunks` 45–57 ms（约 10 tps）。`pendingUnloads` 被钉住和光照任务堆积都来自这里。
 
 **下一步。** 在 idle 末和离开后用 `jcmd GC.heap_dump` 做两次堆转储（运行中 jcmd 可以附加），查 `IntArrayTag`（实体 NBT）和 `DataLayer` 的引用链，确定持有者。
+
+### 12.62 探针清理（2026-11-29）
+
+- 先提交现状（`b3b84be`，含探针），再删除 12.42–12.60 这一轮的全部探针：`TicketLog`、`TicketTrace`、`ChunkLifecycleTrace`、`PlayerTicketTrace` 和 7 个 mixin（`DistanceManagerTicketLogMixin`、`DistanceManagerPurgeLogMixin`、`ChunkHolderLevelLogMixin`、`DynamicGraphTraceMixin`、`TicketTrackerSetLevelTraceMixin`、`ChunkMapLifecycleMixin`、`DistanceManagerPlayerTicketMixin`），`maxy.mixins.json` 中对应的条目，`MaxYViewTest.holderCensus`（每秒遍历所有 holder 与票据表）及其调用，`SectionRuntime` 中只供普查用的三个方法，总线的 `parkedWriteCount`。
+- 验证：单元测试通过，GameTest 180/180（mixin 配置加载正常）。
+- 没有清理的是更早几轮的 TEMP 计时（`MaxYMeasure`、`SorterTraceMixin`、`SorterMeasureMixin`、`ChunkPollMeasureMixin`、`MainThreadTaskMeasureMixin`、`GenerationTaskMeasureMixin`（未注册）、`ChunkMapMixin` 与 `SectionRuntime` 中的 TEMP 计数），它们不是这一轮加的，提交前还需要单独清理。`MaxYViewTest` 的 walk 环境变量（`MAXY_WALK_*`）和 idle/release 阶段保留，作为测试工具。

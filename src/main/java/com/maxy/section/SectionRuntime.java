@@ -1234,48 +1234,6 @@ public final class SectionRuntime {
         return this.farShell.heldColumns();
     }
 
-    /**
-     * TEMP measurement: the pending deferred writes by target section: how many sections, writes per section, the
-     * section's y offset from the walker's section, and how many of those sections are active (loaded).
-     */
-    public String pendingSectionStatsForMeasure(int walkerSectionY) {
-        java.util.Map<Long, Integer> bySection = this.deferredWriteBus.pendingWritesBySection();
-        int maxPerSection = 0;
-        long total = 0;
-        int active = 0;
-        int[] byOffset = new int[5]; // <= -3, -2..-1, 0..1, 2..3, >= 4 (relative to the walker's section)
-        for (java.util.Map.Entry<Long, Integer> section : bySection.entrySet()) {
-            long pos = section.getKey();
-            int count = section.getValue();
-            total += count;
-            maxPerSection = Math.max(maxPerSection, count);
-            if (this.isActive(pos)) {
-                active++;
-            }
-            int dy = SectionPos.y(pos) - walkerSectionY;
-            byOffset[dy <= -3 ? 0 : dy <= -2 ? 1 : dy <= 1 ? 2 : dy <= 3 ? 3 : 4] += count;
-        }
-        return "pendingSections=" + bySection.size() + " writes=" + total
-                + " perSection avg=" + (bySection.isEmpty() ? 0 : total / bySection.size()) + " max=" + maxPerSection
-                + " activeSections=" + active
-                + " writesByDy[<=-3,-2..-1,0..1,2..3,>=4]=" + java.util.Arrays.toString(byOffset);
-    }
-
-    /** TEMP measurement: pending deferred writes by the column of their target section. */
-    public java.util.Map<Long, Integer> pendingWritesByColumnForMeasure() {
-        java.util.Map<Long, Integer> byColumn = new java.util.HashMap<>();
-        for (java.util.Map.Entry<Long, Integer> section : this.deferredWriteBus.pendingWritesBySection().entrySet()) {
-            long sectionKey = section.getKey();
-            byColumn.merge(ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)), section.getValue(), Integer::sum);
-        }
-        return byColumn;
-    }
-
-    /** TEMP measurement: parked late writes still in memory (waiting for the store). */
-    public int parkedLateWriteCount() {
-        return this.deferredWriteBus.parkedWriteCount();
-    }
-
     private net.minecraft.server.level.DistanceManager distanceManager() {
         return ((com.maxy.mixin.ChunkMapDistanceManagerAccessor) this.level.getChunkSource()).maxy$distanceManager();
     }

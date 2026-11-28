@@ -377,15 +377,6 @@ public final class VanillaSectionDeferredWriteBus {
         return (late == null ? 0 : late.size()) + (parked == null ? 0 : parked.size());
     }
 
-    /** The number of parked late writes (in memory, waiting for the store). */
-    public synchronized int parkedWriteCount() {
-        int count = 0;
-        for (SectionWrites writes : this.parkedBySection.values()) {
-            count += writes.size();
-        }
-        return count;
-    }
-
     /**
      * Takes the parked late writes out of memory, by column then section, for the store. The caller hands back what
      * it could not store ({@link #requeueParked}).
