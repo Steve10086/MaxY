@@ -57,34 +57,52 @@ public abstract class LevelChunkMixin {
     }
 
     /**
-     * A server chunk with a MaxY runtime starts windowed (ColumnWindow). Each constructor needs its own
-     * injection: a bare "<init>" matches only one of them.
+     * The chunk promoted from a ProtoChunk takes the proto's sections and post-processing lists: a sparse chunk's
+     * constructor sees the proto's empty arrays, the sections are in its table.
      */
-    @Inject(method = "<init>(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ChunkPos;)V", at = @At("RETURN"))
-    private void maxy$windowColumnNew(CallbackInfo callbackInfo) {
-        maxy$windowColumn();
-    }
-
-    @Inject(
-            method = "<init>(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/UpgradeData;Lnet/minecraft/world/ticks/LevelChunkTicks;Lnet/minecraft/world/ticks/LevelChunkTicks;J[Lnet/minecraft/world/level/chunk/LevelChunkSection;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;Lnet/minecraft/world/level/levelgen/blending/BlendingData;)V",
-            at = @At("RETURN"))
-    private void maxy$windowColumnLoaded(CallbackInfo callbackInfo) {
-        maxy$windowColumn();
-    }
-
     @Inject(
             method = "<init>(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V",
             at = @At("RETURN"))
-    private void maxy$windowColumnFromProto(CallbackInfo callbackInfo) {
-        maxy$windowColumn();
+    private void maxy$takeProtoSections(ServerLevel level, net.minecraft.world.level.chunk.ProtoChunk proto,
+            LevelChunk.PostLoadProcessor postLoad, CallbackInfo callbackInfo) {
+        com.maxy.section.ColumnSections.Host self = (com.maxy.section.ColumnSections.Host) this;
+        com.maxy.section.ColumnSections.Host source = (com.maxy.section.ColumnSections.Host) proto;
+        if (self.maxy$table() != null && source.maxy$table() != null) {
+            self.maxy$table().putAll(source.maxy$table());
+            self.maxy$postProcessing().putAll(source.maxy$postProcessing());
+        }
     }
 
-    private void maxy$windowColumn() {
+    /** A sparse chunk's post-processing lists are in its map, which vanilla's loop over the (empty) array never sees. */
+    @Inject(method = "postProcessGeneration", at = @At("HEAD"))
+    private void maxy$postProcessSparse(CallbackInfo callbackInfo) {
         LevelChunk chunk = (LevelChunk) (Object) this;
-        // A vanilla baseline (maxy.forceVanilla) keeps the runtime but not its sections: its chunks stay whole.
-        if (chunk.getLevel() instanceof ServerLevel level && Config.p3Enabled() && SectionRuntime.get(level) != null) {
-            com.maxy.section.ColumnWindow.enable(chunk);
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortList> map =
+                ((com.maxy.section.ColumnSections.Host) this).maxy$postProcessing();
+        if (map == null || map.isEmpty()) {
+            return;
         }
+
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortList> pending;
+        synchronized (map) {
+            pending = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(map);
+            map.clear();
+        }
+        pending.int2ObjectEntrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).forEach(entry -> {
+            for (Short packed : entry.getValue()) {
+                BlockPos pos = net.minecraft.world.level.chunk.ProtoChunk.unpackOffsetCoordinates(packed, entry.getIntKey(), chunk.getPos());
+                net.minecraft.world.level.block.state.BlockState state = chunk.getBlockState(pos);
+                net.minecraft.world.level.material.FluidState fluid = state.getFluidState();
+                if (!fluid.isEmpty()) {
+                    fluid.tick(chunk.getLevel(), pos);
+                }
+
+                if (!(state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock)) {
+                    chunk.getLevel().setBlock(pos,
+                            net.minecraft.world.level.block.Block.updateFromNeighbourShapes(state, chunk.getLevel(), pos), 20);
+                }
+            }
+        });
     }
 
     @Inject(method = "replaceWithPacketData", at = @At("HEAD"), cancellable = true)
@@ -102,10 +120,8 @@ public abstract class LevelChunkMixin {
         LevelChunk chunk = (LevelChunk) (Object) this;
         Level level = chunk.getLevel();
         Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
-        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
-
         chunk.clearAllBlockEntities();
-        this.maxy$readSparseSections(chunk, buffer, tag, sections, biomes);
+        this.maxy$readSparseSections(chunk, buffer, tag, biomes);
         com.maxy.network.ReceivedSections.chunkPacket(chunk.getPos(), tag.getBoolean(SectionNetwork.FULL_SNAPSHOT_KEY),
                 tag.getIntArray(SectionNetwork.SECTION_INDICES_KEY), tag.getByteArray(SectionNetwork.SECTION_FLAGS_KEY),
                 SectionNetwork.SECTION_MASK_LOADED);
@@ -131,7 +147,6 @@ public abstract class LevelChunkMixin {
             LevelChunk chunk,
             FriendlyByteBuf buffer,
             CompoundTag tag,
-            LevelChunkSection[] sections,
             Registry<Biome> biomes) {
         int[] indices = tag.getIntArray(SectionNetwork.SECTION_INDICES_KEY);
         byte[] flags = tag.getByteArray(SectionNetwork.SECTION_FLAGS_KEY);
@@ -148,7 +163,7 @@ public abstract class LevelChunkMixin {
 
         for (int entry = 0; entry < indices.length; entry++) {
             int index = indices[entry];
-            if (index < 0 || index >= sections.length) {
+            if (index < 0 || index >= chunk.getSectionsCount()) {
                 MaxYMod.LOGGER.warn(
                         "MaxY chunk section entry at {} references invalid index {}",
                         chunk.getPos(),
@@ -157,7 +172,7 @@ public abstract class LevelChunkMixin {
             }
 
             if ((flags[entry] & SectionNetwork.SECTION_MASK_LOADED) == 0) {
-                sections[index] = new LevelChunkSection(biomes);
+                com.maxy.section.ColumnSections.install(chunk, chunk.getSectionYFromSectionIndex(index), new LevelChunkSection(biomes));
                 continue;
             }
 
@@ -169,7 +184,7 @@ public abstract class LevelChunkMixin {
                         chunk.getPos(),
                         length,
                         buffer.readableBytes());
-                sections[index] = new LevelChunkSection(biomes);
+                com.maxy.section.ColumnSections.install(chunk, chunk.getSectionYFromSectionIndex(index), new LevelChunkSection(biomes));
                 continue;
             }
 
@@ -177,7 +192,7 @@ public abstract class LevelChunkMixin {
             if (length > 0) {
                 section.read(new FriendlyByteBuf(buffer.readSlice(length)));
             }
-            sections[index] = section;
+            com.maxy.section.ColumnSections.install(chunk, chunk.getSectionYFromSectionIndex(index), section);
         }
     }
 

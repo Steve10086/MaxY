@@ -72,7 +72,7 @@ public final class TierLight {
         Level level = getter instanceof Level direct ? direct
                 : isRenderRegion(getter) && clientLevel != null ? clientLevel.get() : null;
         if (level == null || !(level.dimensionTypeRegistration().is(MaxYWorldTypes.LAYERED_TYPE)
-                || level.dimensionTypeRegistration().is(MaxYWorldTypes.ABYSS_TYPE))) {
+                || level.dimensionTypeRegistration().unwrapKey().map(key -> MaxYWorldTypes.isAbyssTypeId(key.location())).orElse(false))) {
             return NONE;
         }
         Holder<Biome> biome = level.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ()));

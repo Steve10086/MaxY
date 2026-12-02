@@ -1110,16 +1110,14 @@ public final class SectionRuntimeGenerationRunnerGameTests {
         int columnPinBaseline = runtime.generationColumnPinCount();
         int windowBaseline = runtime.generatedSectionMetrics().count();
         int lifecycleBaseline = runtime.generatedSectionLifecycleMetrics().trackedSections();
-        if (com.maxy.section.ColumnWindow.isWindowed(chunk)) {
-            // Lazy slots (ColumnWindow): a null slot is an unallocated section, which counts as usable,
-            // so "missing" cannot be simulated by nulling it. The pending-write checks are off-mode only.
+        if (com.maxy.section.ColumnSections.isSparse(chunk)) {
+            // A sparse chunk allocates the section it holds none of on access, which counts as usable,
+            // so "missing" cannot be simulated by removing it. The pending-write checks are dense-mode only.
             helper.succeed();
             return;
         }
-        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
-        int sectionIndex = chunk.getSectionIndex(SectionPos.sectionToBlockCoord(sectionY));
-        LevelChunkSection originalSection = sections[sectionIndex];
-        sections[sectionIndex] = null;
+        LevelChunkSection originalSection = com.maxy.section.ColumnSections.peek(chunk, sectionY);
+        com.maxy.section.ColumnSections.release(chunk, sectionY);
 
         try {
             bus.publish(pendingSection, pendingWritePos, Blocks.STONE.defaultBlockState());
@@ -1193,7 +1191,7 @@ public final class SectionRuntimeGenerationRunnerGameTests {
                             .noneMatch(pos -> SectionPosKey.chunkKey(pos) == chunkPos.toLong()),
                     "Column unload must not leave late-write ledger entries for the column");
         } finally {
-            sections[sectionIndex] = originalSection;
+            com.maxy.section.ColumnSections.install(chunk, sectionY, originalSection);
             bus.discardColumn(chunkPos, level.getMinSection(), level.getMaxSection());
             runtime.onChunkLoad(chunk);
             runtime.discardGeneratedSections(chunkPos);

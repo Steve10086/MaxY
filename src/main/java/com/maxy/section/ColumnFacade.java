@@ -2,8 +2,6 @@ package com.maxy.section;
 
 import java.util.Objects;
 
-import com.maxy.mixin.ChunkAccessAccessor;
-
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -40,12 +38,7 @@ public final class ColumnFacade {
             return null;
         }
 
-        int index = this.chunk.getSectionIndexFromSectionY(sectionY);
-        if (index < 0 || index >= this.chunk.getSectionsCount()) {
-            return null;
-        }
-
-        return ((ChunkAccessAccessor) this.chunk).maxy$getSectionsArray()[index];
+        return ColumnSections.peek(this.chunk, sectionY);
     }
 
     public VanillaSectionAccess access(int sectionY) {

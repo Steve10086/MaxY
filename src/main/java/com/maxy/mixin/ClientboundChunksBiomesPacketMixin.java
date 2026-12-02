@@ -47,6 +47,6 @@ public abstract class ClientboundChunksBiomesPacketMixin {
             }
         }
 
-        return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+        return com.maxy.section.ColumnSections.denseSnapshot(chunk);
     }
 }

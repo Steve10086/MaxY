@@ -50,6 +50,8 @@ public final class VanillaSectionDeferredWriteBus {
     private final Long2ObjectLinkedOpenHashMap<SectionWrites> parkedBySection =
             new Long2ObjectLinkedOpenHashMap<>();
     private final LongSet completedSections = new LongOpenHashSet();
+    /** Every section key any of the maps above holds or held, by column: a column's cleanup reads it, not every Y. */
+    private final com.maxy.section.ColumnKeyIndex keysByColumn = new com.maxy.section.ColumnKeyIndex();
     private final Long2ObjectLinkedOpenHashMap<LongOpenHashSet> rebuildTargetsByColumn =
             new Long2ObjectLinkedOpenHashMap<>();
     private int pendingWrites;
@@ -117,6 +119,7 @@ public final class VanillaSectionDeferredWriteBus {
         this.version++;
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
         boolean completed = this.completedSections.contains(sectionKey);
+        this.keysByColumn.add(sectionKey);
         this.deferredWrites++;
         if (completed) {
             this.lateWrites++;
@@ -184,6 +187,7 @@ public final class VanillaSectionDeferredWriteBus {
             return;
         }
 
+        this.keysByColumn.add(sectionPos.asLong());
         SectionWrites target = this.lateBySection.computeIfAbsent(
                 sectionPos.asLong(),
                 ignored -> new SectionWrites());
@@ -203,6 +207,7 @@ public final class VanillaSectionDeferredWriteBus {
     public synchronized void markCompleted(SectionPos sectionPos) {
         this.version++;
         this.completedSections.add(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
+        this.keysByColumn.add(sectionPos.asLong());
     }
 
     /**
@@ -302,8 +307,7 @@ public final class VanillaSectionDeferredWriteBus {
      */
     public synchronized void discardColumn(ChunkPos chunkPos, int minSection, int maxSection) {
         this.version++;
-        for (int y = minSection - 1; y <= maxSection; y++) {
-            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+        for (long sectionKey : this.keysByColumn.drain(chunkPos.toLong())) {
             SectionWrites pending = this.pendingBySection.remove(sectionKey);
             if (pending != null) {
                 this.pendingWrites -= pending.size();
@@ -324,8 +328,7 @@ public final class VanillaSectionDeferredWriteBus {
     public synchronized void parkColumn(ChunkPos chunkPos, int minSection, int maxSection) {
         long columnKey = chunkPos.toLong();
         this.parkedColumns.add(columnKey);
-        for (int y = minSection - 1; y <= maxSection; y++) {
-            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+        for (long sectionKey : this.keysByColumn.peek(columnKey).toLongArray()) {
             SectionWrites late = this.lateBySection.remove(sectionKey);
             if (late != null) {
                 SectionWrites parked = this.parkedBySection.get(sectionKey);
@@ -347,13 +350,13 @@ public final class VanillaSectionDeferredWriteBus {
         this.version++;
         this.parkedColumns.remove(chunkPos.toLong());
         for (Map.Entry<Long, List<DeferredWrite>> entry : stored.entrySet()) {
+            this.keysByColumn.add(entry.getKey());
             SectionWrites target = this.lateBySection.computeIfAbsent(entry.getKey(), ignored -> new SectionWrites());
             for (DeferredWrite write : entry.getValue()) {
                 target.put(write.pos().asLong(), write);
             }
         }
-        for (int y = minSection - 1; y <= maxSection; y++) {
-            long sectionKey = SectionPos.asLong(chunkPos.x, y, chunkPos.z);
+        for (long sectionKey : this.keysByColumn.peek(chunkPos.toLong()).toLongArray()) {
             SectionWrites parked = this.parkedBySection.remove(sectionKey);
             if (parked != null) {
                 SectionWrites target = this.lateBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
@@ -400,6 +403,7 @@ public final class VanillaSectionDeferredWriteBus {
     /** Puts back late writes {@link #drainParked} took but the store did not take. */
     public synchronized void requeueParked(Map<Long, List<DeferredWrite>> sections) {
         for (Map.Entry<Long, List<DeferredWrite>> entry : sections.entrySet()) {
+            this.keysByColumn.add(entry.getKey());
             SectionWrites parked = this.parkedBySection.computeIfAbsent(entry.getKey(), ignored -> new SectionWrites());
             for (DeferredWrite write : entry.getValue()) {
                 if (parked.get(write.pos().asLong()) == null) {
@@ -448,6 +452,7 @@ public final class VanillaSectionDeferredWriteBus {
         this.parkedBySection.clear();
         this.parkedColumns.clear();
         this.completedSections.clear();
+        this.keysByColumn.clear();
         this.rebuildTargetsByColumn.clear();
         this.pendingWrites = 0;
         this.deferredWrites = 0;
@@ -525,14 +530,17 @@ public final class VanillaSectionDeferredWriteBus {
         this.parkedBySection.clear();
         this.parkedColumns.clear();
         this.completedSections.clear();
+        this.keysByColumn.clear();
         this.pendingWrites = 0;
         for (Map.Entry<Long, List<DeferredWrite>> entry : saved.pending().entrySet()) {
+            this.keysByColumn.add(entry.getKey());
             SectionWrites writes = restored(entry.getValue());
             this.pendingBySection.put(entry.getKey().longValue(), writes);
             this.pendingWrites += writes.size();
         }
         for (Map.Entry<Long, List<DeferredWrite>> entry : saved.late().entrySet()) {
             long sectionKey = entry.getKey().longValue();
+            this.keysByColumn.add(sectionKey);
             if (parkLate) {
                 this.parkedBySection.put(sectionKey, restored(entry.getValue()));
                 this.parkedColumns.add(ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)));
@@ -541,6 +549,7 @@ public final class VanillaSectionDeferredWriteBus {
             }
         }
         this.completedSections.addAll(saved.completed());
+        saved.completed().forEach(key -> this.keysByColumn.add(key));
         this.nextSequence = Math.max(this.nextSequence, saved.nextSequence());
         this.version++;
     }
@@ -564,6 +573,7 @@ public final class VanillaSectionDeferredWriteBus {
         this.version++;
         SectionWrites late = this.lateBySection.remove(sectionKey);
         if (late != null) {
+            this.keysByColumn.add(sectionKey);
             SectionWrites pending = this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
             for (DeferredWrite write : late.snapshot()) {
                 long posKey = write.pos().asLong();

@@ -133,7 +133,16 @@ public final class MaxYWorldTypes {
     /** Whether {@code level} is World 2, by its dimension type id (both sides, any LevelReader). */
     public static boolean isAbyssWorld(net.minecraft.world.level.LevelReader level) {
         ResourceLocation id = level.registryAccess().registryOrThrow(Registries.DIMENSION_TYPE).getKey(level.dimensionType());
-        return ABYSS_TYPE.location().equals(id);
+        return isAbyssTypeId(id);
+    }
+
+    /**
+     * Whether a dimension type id is World 2's: {@code maxy:abyss}, or a variant of it that differs only in height
+     * ({@code maxy:abyss_*}, the height-curve test worlds' datapack types: same generator, taller dimension).
+     */
+    public static boolean isAbyssTypeId(@Nullable ResourceLocation id) {
+        return id != null && MaxYMod.MODID.equals(id.getNamespace())
+                && (id.getPath().equals("abyss") || id.getPath().startsWith("abyss_"));
     }
 
     /** Whether {@code level} is one of MaxY's world types (both sides). */

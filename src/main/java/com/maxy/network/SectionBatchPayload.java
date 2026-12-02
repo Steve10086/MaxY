@@ -133,22 +133,21 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
         }
 
         BitSet loaded = runtime.snapshotLoadedSections(chunk);
-        // The sections array itself: ChunkAccess.getSections is full-column access, forbidden in MaxY.
-        LevelChunkSection[] sections = ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray();
         LayerLightEventListener sky = level.getLightEngine().getLayerListener(LightLayer.SKY);
         LayerLightEventListener block = level.getLightEngine().getLayerListener(LightLayer.BLOCK);
         List<Long> positions = changed.stream()
                 .filter(pos -> SectionPos.x(pos) == chunk.getPos().x && SectionPos.z(pos) == chunk.getPos().z)
                 .filter(pos -> {
                     int index = chunk.getSectionIndexFromSectionY(SectionPos.y(pos));
-                    return index >= 0 && index < sections.length;
+                    return index >= 0 && index < chunk.getSectionsCount();
                 })
                 .toList();
         buffer.writeVarInt(positions.size());
         for (long pos : positions) {
             int sectionY = SectionPos.y(pos);
             int index = chunk.getSectionIndexFromSectionY(sectionY);
-            boolean isLoaded = loaded.get(index) && sections[index] != null;
+            LevelChunkSection held = com.maxy.section.ColumnSections.peek(chunk, sectionY);
+            boolean isLoaded = loaded.get(index) && held != null;
             SectionPos sectionPos = SectionPos.of(pos);
             DataLayer skyLayer = isLoaded && sky != null ? sky.getDataLayerData(sectionPos) : null;
             DataLayer blockLayer = isLoaded && block != null ? block.getDataLayerData(sectionPos) : null;
@@ -159,7 +158,7 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
             buffer.writeByte(flags);
             if (isLoaded) {
                 FriendlyByteBuf sectionBytes = new FriendlyByteBuf(Unpooled.buffer());
-                sections[index].write(sectionBytes);
+                held.write(sectionBytes);
                 buffer.writeVarInt(sectionBytes.readableBytes());
                 buffer.writeBytes(sectionBytes);
             }

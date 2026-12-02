@@ -64,7 +64,6 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
         BitSet loadedSections = runtime.snapshotLoadedSections(chunk);
         Set<Integer> changedSections = SectionNetwork.changedSectionIndices();
         boolean fullSnapshot = SectionNetwork.isFullSnapshot() || changedSections == null;
-        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
 
         IntArrayList indices = new IntArrayList();
         ByteArrayList flags = new ByteArrayList();
@@ -78,7 +77,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
                 continue;
             }
 
-            LevelChunkSection section = index < sections.length ? sections[index] : null;
+            LevelChunkSection section = com.maxy.section.ColumnSections.peek(chunk, chunk.getSectionYFromSectionIndex(index));
             int start = partialBuffer.writerIndex();
             if (section != null) {
                 section.write(partialBuffer);
@@ -135,7 +134,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private static LevelChunkSection[] maxy$calculateChunkSize(LevelChunk chunk) {
         if (!maxy$sparsePacketsEnabled()) {
-            return chunk.getSections();
+            return com.maxy.section.ColumnSections.denseSnapshot(chunk);
         }
         return EMPTY_SECTIONS;
     }
@@ -147,7 +146,7 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private static LevelChunkSection[] maxy$extractChunkData(LevelChunk chunk) {
         if (!maxy$sparsePacketsEnabled()) {
-            return chunk.getSections();
+            return com.maxy.section.ColumnSections.denseSnapshot(chunk);
         }
         return EMPTY_SECTIONS;
     }

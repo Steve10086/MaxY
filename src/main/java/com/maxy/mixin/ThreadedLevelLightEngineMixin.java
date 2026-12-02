@@ -147,11 +147,7 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
         }
 
         MAXY_LIGHT_SECTION_YS.remove();
-        if (chunk instanceof ImposterProtoChunk imposter) {
-            return ((ChunkAccessAccessor) imposter.getWrapped()).maxy$getSectionsArray();
-        }
-
-        return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
+        return com.maxy.section.ColumnSections.denseSnapshot(chunk);
     }
 
     @Redirect(

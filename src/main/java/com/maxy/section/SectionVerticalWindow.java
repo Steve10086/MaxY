@@ -8,6 +8,14 @@ package com.maxy.section;
  * set that a view may create.</p>
  */
 public final class SectionVerticalWindow {
+    /**
+     * The vertical view-distance cap: the most sections one view keeps active in a column, whatever the dimension's
+     * height. It bounds a view's work, not storage: a chunk holds a section table by Y (ColumnSections) of any
+     * span, so views at different heights of one column do not need to fit one window. Pure so it can be tested
+     * without a level.
+     */
+    public static final int CAP = Math.max(4, Integer.getInteger("maxy.windowCap", 64));
+
     private SectionVerticalWindow() {
     }
 
@@ -16,7 +24,7 @@ public final class SectionVerticalWindow {
      * single view can never claim the whole configured column.
      */
     public static int maxVerticalRadius(int sectionsCount) {
-        return Math.max(0, (sectionsCount - 2) / 2);
+        return Math.max(0, (Math.min(sectionsCount, CAP) - 2) / 2);
     }
 
     public static int radiusY(int sectionsCount, int requestedRadius) {

@@ -206,13 +206,10 @@ public final class VanillaSectionColumnReader {
         }
 
         if (!this.chunk.isOutsideBuildHeight(y)) {
-            int index = this.chunk.getSectionIndex(y);
-            if (index >= 0) {
-                LevelChunkSection section = this.chunk.getSection(index);
-                if (section != null && !section.hasOnlyAir()) {
-                    this.neighbourSectionReads++;
-                    return this.chunk.getBlockState(pos);
-                }
+            LevelChunkSection section = com.maxy.section.ColumnSections.read(this.chunk, net.minecraft.core.SectionPos.blockToSectionCoord(y));
+            if (section != null && !section.hasOnlyAir()) {
+                this.neighbourSectionReads++;
+                return this.chunk.getBlockState(pos);
             }
         }
 

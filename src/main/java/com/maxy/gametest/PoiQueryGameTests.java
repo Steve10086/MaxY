@@ -49,9 +49,13 @@ public final class PoiQueryGameTests {
                     .toList();
             helper.assertTrue(bounded.equals(full), "Bounded query " + bounded + " differs from full walk " + full);
             helper.assertTrue(bounded.size() == 4, "Expected 4 records within 40 blocks, got " + bounded);
+            // Outside a generate-on-read band the query's horizontal range bounds the height too (PoiManagerMixin).
             helper.assertTrue(poi.getInSquare(type -> type.is(PoiTypes.HOME), center, 10, PoiManager.Occupancy.ANY)
+                    .noneMatch(record -> record.getPos().getY() == 200),
+                    "getInSquare(10) must not reach a POI 200 blocks up");
+            helper.assertTrue(poi.getInSquare(type -> type.is(PoiTypes.HOME), center, 250, PoiManager.Occupancy.ANY)
                     .anyMatch(record -> record.getPos().getY() == 200),
-                    "getInSquare outside a generate-on-read band keeps the whole height");
+                    "getInSquare(250) reaches a POI 200 blocks up");
         } finally {
             placed.forEach(poi::remove);
         }

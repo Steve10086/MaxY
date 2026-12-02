@@ -392,23 +392,18 @@ public final class MaxYCommands {
         int x = IntegerArgumentType.getInteger(context, "x") >> 4;
         int z = IntegerArgumentType.getInteger(context, "z") >> 4;
         int n = IntegerArgumentType.getInteger(context, "n");
-        long allocated = 0;
+        long[] held = {0};
         long total = 0;
         for (int dx = 0; dx < n; dx++) {
             for (int dz = 0; dz < n; dz++) {
                 if (level.getChunk(x + dx, z + dz) instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
-                    for (net.minecraft.world.level.chunk.LevelChunkSection section
-                            : ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()) {
-                        total++;
-                        if (section != null) {
-                            allocated++;
-                        }
-                    }
+                    total += chunk.getSectionsCount();
+                    com.maxy.section.ColumnSections.forEach(chunk, (sectionY, section) -> held[0]++);
                 }
             }
         }
-        String text = "Slots " + n + "x" + n + " at " + x + " " + z + ": " + allocated + "/" + total
-                + (com.maxy.section.ColumnWindow.ENABLED ? " (lazy)" : " (full)");
+        String text = "Sections held " + n + "x" + n + " at " + x + " " + z + ": " + held[0] + "/" + total
+                + (com.maxy.section.ColumnSections.ENABLED ? " (sparse)" : " (full)");
         context.getSource().sendSuccess(() -> Component.literal(text), false);
         return 1;
     }
@@ -424,9 +419,7 @@ public final class MaxYCommands {
         SectionPos section = SectionPos.of(pos);
         SectionRuntime.generatingReads(pos.getY(), pos.getY(), () -> level.getBlockState(pos));
         net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunk(section.x(), section.z());
-        int index = chunk.getSectionIndexFromSectionY(section.y());
-        net.minecraft.world.level.chunk.LevelChunkSection stored =
-                ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()[index];
+        net.minecraft.world.level.chunk.LevelChunkSection stored = com.maxy.section.ColumnSections.peek(chunk, section.y());
         net.minecraft.world.level.levelgen.RandomState random = level.getChunkSource().randomState();
         net.minecraft.world.level.biome.BiomeSource source = level.getChunkSource().getGenerator().getBiomeSource();
         List<String> lines = new ArrayList<>();
@@ -571,15 +564,10 @@ public final class MaxYCommands {
             return null;
         });
         if (level.getChunk(x >> 4, z >> 4) instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
-            int allocated = 0;
-            for (net.minecraft.world.level.chunk.LevelChunkSection section
-                    : ((com.maxy.mixin.ChunkAccessAccessor) chunk).maxy$getSectionsArray()) {
-                if (section != null) {
-                    allocated++;
-                }
-            }
-            out.append(" | slots ").append(allocated).append('/').append(chunk.getSectionsCount())
-                    .append(com.maxy.section.ColumnWindow.isWindowed(chunk) ? " lazy" : " full");
+            int[] held = {0};
+            com.maxy.section.ColumnSections.forEach(chunk, (sectionY, section) -> held[0]++);
+            out.append(" | sections ").append(held[0]).append('/').append(chunk.getSectionsCount())
+                    .append(com.maxy.section.ColumnSections.isSparse(chunk) ? " sparse" : " full");
         }
         String text = out.toString();
         context.getSource().sendSuccess(() -> Component.literal(text), false);

@@ -732,7 +732,7 @@ public final class SectionEnsureSectionGameTests {
         } finally {
             runtime.removeView(viewId);
             runtime.tick();
-            chunk.getPostProcessing()[index] = null;
+            com.maxy.section.ColumnSections.clearPostProcessing(chunk, targetSectionY);
             level.setBlock(stonePos, Blocks.AIR.defaultBlockState(), 3);
             runtime.getStore().delete(targetPos);
             releaseTestChunk(level, chunkPos);

@@ -1104,3 +1104,11 @@ F3 调试屏幕新增一行 `MaxY generation:`，用于卡顿时看区段的生�
 - 先提交现状（`b3b84be`，含探针），再删除 12.42–12.60 这一轮的全部探针：`TicketLog`、`TicketTrace`、`ChunkLifecycleTrace`、`PlayerTicketTrace` 和 7 个 mixin（`DistanceManagerTicketLogMixin`、`DistanceManagerPurgeLogMixin`、`ChunkHolderLevelLogMixin`、`DynamicGraphTraceMixin`、`TicketTrackerSetLevelTraceMixin`、`ChunkMapLifecycleMixin`、`DistanceManagerPlayerTicketMixin`），`maxy.mixins.json` 中对应的条目，`MaxYViewTest.holderCensus`（每秒遍历所有 holder 与票据表）及其调用，`SectionRuntime` 中只供普查用的三个方法，总线的 `parkedWriteCount`。
 - 验证：单元测试通过，GameTest 180/180（mixin 配置加载正常）。
 - 没有清理的是更早几轮的 TEMP 计时（`MaxYMeasure`、`SorterTraceMixin`、`SorterMeasureMixin`、`ChunkPollMeasureMixin`、`MainThreadTaskMeasureMixin`、`GenerationTaskMeasureMixin`（未注册）、`ChunkMapMixin` 与 `SectionRuntime` 中的 TEMP 计数），它们不是这一轮加的，提交前还需要单独清理。`MaxYViewTest` 的 walk 环境变量（`MAXY_WALK_*`）和 idle/release 阶段保留，作为测试工具。
+
+### 12.63 稀疏区段表取代环形窗口（2026-11-29）
+
+- **缺陷。** 环形窗口一列只有一个窗口：两名玩家在同一列的区段范围合起来超过窗口时，`ColumnWindow.slide` 把先卸载对方的区段再滑过去，窗口外的读取得到空气、写入丢失，另一名玩家下一次激活又滑回来。这在文档里被列为“未覆盖的边缘情况”，实际是设计缺陷。
+- **做法。** 服务端区块不再有按高度的数组，区段放在按 Y 的 `SectionTable`（不可变快照，整体替换）；后处理列表、`ChunkHolder` 的待广播变化放在按 Y 的映射；下标恢复为 `Y - 最低区段`。删除窗口、滑动、驱逐、`outsideSection`、`ColumnWindow`。细节见 roadmap 的 A2 一节。
+- **验证。** 单元测试通过；GameTest 第一次 181/182：`reextractionkeepsdatalevelsectionsmaterialized` 失败，原因是基类 `ChunkAccess.addPackedPostProcess` 和 `SectionRuntime.needsPostLoadProcessing` 还按长度为 0 的数组读后处理，测试自己也直接读数组（`Index 12 out of bounds for length 0`）；改成按 Y 的映射后 182/182，加入按列键索引后再跑一次 182/182。
+- **abyss walk（`run/heap/abyss8-*`，设置与 abyss4 完全一致）。** 先后跑了 abyss5（命令超时 120 秒，walk 走完后空闲阶段被客户端判 TIMEOUT，不是游戏故障）、abyss6（快照计划只到 60 秒）、abyss7（多传了服务端视距参数，设置不同），abyss8 才可比。结果：PASS，日志里没有越界或空指针；`missingInner` 在 t120 是 9（环形版本 2048）；LevelChunk 3350、ProtoChunk 3509 的平台期存活堆 1.47 GB，释放后 1.11 GB（LevelChunk 1898）。区块和区段数比环形版本多是因为环形窗口把内圈的区段挤掉了，不是泄漏：每个区段内容容器 1.36 KB（环形 1.96 KB），释放阶段回落。
+- **未验证。** 查表开销没有基准测试；客户端仍是整列数组。

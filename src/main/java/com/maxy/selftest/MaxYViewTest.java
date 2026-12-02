@@ -354,6 +354,11 @@ public final class MaxYViewTest {
         say(summary);
     }
 
+    /** Whether a view test or walk is running (a walk stays active through its idle and release phases). */
+    public static boolean active() {
+        return running || walking;
+    }
+
     private static void finish() {
         String result = FAILURES.isEmpty() ? "PASS"
                 : "FAIL " + FAILURES.get(0) + (FAILURES.size() > 1 ? " (+" + (FAILURES.size() - 1) + " more)" : "");

@@ -806,8 +806,7 @@ public final class SectionSkyLightGameTests {
     }
 
     private static void replaceSection(LevelChunk chunk, int sectionY, LevelChunkSection section) {
-        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
-        sections[chunk.getSectionIndexFromSectionY(sectionY)] = section;
+        com.maxy.section.ColumnSections.install(chunk, sectionY, section);
     }
 
     private static ChunkPos reserveTestChunk(ServerLevel level, GameTestHelper helper, int chunkOffset) {

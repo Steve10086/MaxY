@@ -112,10 +112,9 @@ public final class SectionBatchClient {
             return;
         }
 
-        LevelChunkSection[] sections = ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
         for (SectionUpdate update : updates) {
             int index = chunk.getSectionIndexFromSectionY(update.sectionY());
-            if (index < 0 || index >= sections.length) {
+            if (index < 0 || index >= chunk.getSectionsCount()) {
                 continue;
             }
             int minY = SectionPos.sectionToBlockCoord(update.sectionY());
@@ -124,7 +123,7 @@ public final class SectionBatchClient {
                     chunk.removeBlockEntity(pos);
                 }
             }
-            sections[index] = update.section();
+            com.maxy.section.ColumnSections.install(chunk, update.sectionY(), update.section());
             com.maxy.network.ReceivedSections.section(chunkX, chunkZ, index, (update.flags() & SectionBatchPayload.LOADED) != 0);
         }
         for (int index = 0; index < heightmapCount; index++) {

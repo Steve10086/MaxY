@@ -1288,12 +1288,10 @@ public final class VanillaSectionGenerationSession {
     }
 
     public void installIntoTargetChunk() {
-        com.maxy.section.ColumnWindow.cover(this.chunk, this.sectionY);
-        int index = this.chunk.getSectionIndexFromSectionY(this.sectionY);
-        if (index < 0) {
+        if (this.sectionY < this.chunk.getMinSection() || this.sectionY >= this.chunk.getMaxSection()) {
             throw new IllegalStateException("Target section " + this.sectionY + " is outside the column");
         }
-        ((ChunkAccessAccessor) this.chunk).maxy$getSectionsArray()[index] = this.targetSection;
+        com.maxy.section.ColumnSections.install(this.chunk, this.sectionY, this.targetSection);
     }
 
     private static Aquifer.FluidPicker globalFluidPicker(NoiseGeneratorSettings settings) {

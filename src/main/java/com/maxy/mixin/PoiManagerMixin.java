@@ -37,8 +37,9 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
  *   only keeps records within {@code distance} of {@code pos}, so sections farther than that in Y
  *   are skipped; results and their order are vanilla's.</li>
  *   <li>{@code getInSquare} and {@code ensureLoadedAndValid} have no vertical bound in vanilla; inside
- *   a generate-on-read band (the portal exit search) they cover the band, otherwise the build
- *   height as before.</li>
+ *   a generate-on-read band (the portal exit search) they cover the band, otherwise the query's horizontal
+ *   range (distance / offset) bounds the height too, as it does for getInRange. {@code getInChunk} has no
+ *   position or range and is only reached from those (a debug accessor otherwise).</li>
  * </ul>
  */
 @Mixin(PoiManager.class)
@@ -58,20 +59,21 @@ public abstract class PoiManagerMixin {
     @Inject(method = "getInSquare", at = @At("HEAD"), cancellable = true)
     private void maxy$inSquareBand(Predicate<Holder<PoiType>> type, BlockPos pos, int distance,
             PoiManager.Occupancy status, CallbackInfoReturnable<Stream<PoiRecord>> cir) {
+        // Inside a generate-on-read band the band; otherwise the query's own horizontal range stands for the vertical
+        // one too (a cube of half-width distance, as getInRange's sphere), so the work follows the query, not the height.
         int[] band = SectionRuntime.generateOnReadBand();
-        if (band != null) {
-            cir.setReturnValue(this.maxy$inSquare(type, pos, distance, status, band[0], band[1]));
-        }
+        cir.setReturnValue(band != null
+                ? this.maxy$inSquare(type, pos, distance, status, band[0], band[1])
+                : this.maxy$inSquare(type, pos, distance, status, pos.getY() - distance, pos.getY() + distance));
     }
 
     @Inject(method = "ensureLoadedAndValid", at = @At("HEAD"), cancellable = true)
     private void maxy$ensureBand(LevelReader level, BlockPos pos, int offset, CallbackInfo ci) {
         int[] band = SectionRuntime.generateOnReadBand();
-        if (band == null) {
-            return;
-        }
         ci.cancel();
-        int[] sections = this.maxy$sections(band[0], band[1]);
+        int[] sections = band != null
+                ? this.maxy$sections(band[0], band[1])
+                : this.maxy$sections(pos.getY() - offset, pos.getY() + offset);
         ChunkPos.rangeClosed(new ChunkPos(pos), Math.floorDiv(offset, 16)).forEach(chunk -> {
             boolean valid = IntStream.rangeClosed(sections[0], sections[1]).allMatch(y -> this.maxy$section(chunk, y)
                     .map(PoiSection.class::cast).map(this::maxy$isValid).orElse(false));

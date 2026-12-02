@@ -201,6 +201,8 @@ public final class SectionRuntime {
     // ponytail: kept in memory until the column unloads; a routed write arriving after a reload
     // is applied without the priority check (rare: the source neighbour generated much later).
     private final Long2ObjectOpenHashMap<WriteProvenance> writeProvenance = new Long2ObjectOpenHashMap<>();
+    /** The section keys the three per-section maps above (and generatedBlockEntities) hold or held, by column. */
+    private final ColumnKeyIndex generatedKeysByColumn = new ColumnKeyIndex();
     // FEATURES results pinned in the window from request completion until the section is FULL in
     // its chunk. The request's reservation ends when its future completes, but materialization
     // runs later; without this pin a full window evicted finished sections before they were
@@ -1924,8 +1926,8 @@ public final class SectionRuntime {
                 this.deferredWriteBus.endRebuild(SectionPos.of(sectionPos));
                 return false;
             }
-            sectionsOf(chunk)[index] = new LevelChunkSection(
-                    this.level.registryAccess().registryOrThrow(Registries.BIOME));
+            ColumnSections.install(chunk, SectionPosKey.y(sectionPos), new LevelChunkSection(
+                    this.level.registryAccess().registryOrThrow(Registries.BIOME)));
             ColumnSectionIndex indexAtColumn = this.columnSections.get(chunkKey);
             if (indexAtColumn != null) {
                 indexAtColumn.remove(sectionPos);
@@ -2261,7 +2263,7 @@ public final class SectionRuntime {
         }
         LevelChunk chunk = column.getChunk();
         int index = sectionIndex(chunk, SectionPosKey.y(pos));
-        return index >= 0 && sectionsOf(chunk)[index] == access.section();
+        return index >= 0 && ColumnSections.peek(chunk, SectionPosKey.y(pos)) == access.section();
     }
 
 
@@ -2367,8 +2369,8 @@ public final class SectionRuntime {
 
         LevelChunk chunk = column.getChunk();
         int index = sectionIndex(chunk, SectionPosKey.y(pos));
-        // A lazy (unallocated) slot of a windowed chunk is allocated on access, so it counts as usable.
-        return index >= 0 && (ColumnWindow.isWindowed(chunk) || sectionsOf(chunk)[index] != null);
+        // A sparse chunk holds a section only once something needs it, and allocates it on access: it counts as usable.
+        return index >= 0 && (ColumnSections.isSparse(chunk) || ColumnSections.peek(chunk, SectionPosKey.y(pos)) != null);
     }
 
     /**
@@ -2600,10 +2602,8 @@ public final class SectionRuntime {
     public LevelChunkSection[] getLoadedSectionsForLight(LevelChunk chunk) {
         int[] sectionYs = this.getLoadedSectionYsForLight(chunk);
         LevelChunkSection[] sections = new LevelChunkSection[sectionYs.length];
-        LevelChunkSection[] source = sectionsOf(chunk);
         for (int i = 0; i < sectionYs.length; i++) {
-            int index = sectionIndex(chunk, sectionYs[i]);
-            sections[i] = index < 0 ? null : source[index];
+            sections[i] = ColumnSections.peek(chunk, sectionYs[i]);
         }
         return sections;
     }
@@ -2645,7 +2645,7 @@ public final class SectionRuntime {
             return false;
         }
 
-        LevelChunkSection section = sectionsOf(chunk)[index];
+        LevelChunkSection section = ColumnSections.peek(chunk, SectionPosKey.y(pos));
         SectionData data = this.store.get(pos);
         return data != null
                 && data.getAccess() instanceof VanillaSectionAccess access
@@ -3361,6 +3361,7 @@ public final class SectionRuntime {
                 target.chunk().addAndRegisterBlockEntity(blockEntity);
             }
         } else if (this.generatedSections.getSection(SectionPos.of(pos), SectionStatus.FEATURES) == target.section()) {
+            this.generatedKeysByColumn.add(pos);
             this.generatedBlockEntities.computeIfAbsent(pos, ignored -> new HashMap<>()).put(blockPos, tag);
         } else if (target.data() != null) {
             target.data().putBlockEntity(blockPos, tag);
@@ -4134,7 +4135,7 @@ public final class SectionRuntime {
         if (column != null) {
             LevelChunk chunk = column.getChunk();
             int index = sectionIndex(chunk, SectionPos.y(pos));
-            LevelChunkSection section = index < 0 ? null : sectionsOf(chunk)[index];
+            LevelChunkSection section = index < 0 ? null : ColumnSections.peek(chunk, SectionPos.y(pos));
             if (section != null && !section.hasOnlyAir()) {
                 faces = SectionFaces.of(section);
             }
@@ -4676,7 +4677,7 @@ public final class SectionRuntime {
                 continue;
             }
 
-            LevelChunkSection section = sectionsOf(chunk)[index];
+            LevelChunkSection section = ColumnSections.peek(chunk, sectionY);
             if (section == null || section.hasOnlyAir()) {
                 continue;
             }
@@ -4841,6 +4842,7 @@ public final class SectionRuntime {
 
     /** Server thread: a vanilla write into a section that is not generated yet (see the mixin). */
     public void recordPendingWorldWrite(BlockPos pos, BlockState state) {
+        this.generatedKeysByColumn.add(SectionPos.asLong(pos));
         java.util.LinkedHashMap<BlockPos, BlockState> writes = this.pendingWorldWrites
                 .computeIfAbsent(SectionPos.asLong(pos), ignored -> new java.util.LinkedHashMap<>());
         // Replay follows the order of the latest writes: a rewritten position moves to the end.
@@ -5049,8 +5051,7 @@ public final class SectionRuntime {
         this.persistCarverSnapshots(chunk.getPos());
         this.discardGeneratedSections(chunk.getPos());
         // By Y, not by walking every generated section of the level.
-        for (int y = this.level.getMinSection() - 1; y <= this.level.getMaxSection(); y++) {
-            long sectionKey = SectionPos.asLong(chunk.getPos().x, y, chunk.getPos().z);
+        for (long sectionKey : this.generatedKeysByColumn.drain(chunkKey)) {
             this.generatedBlockEntities.remove(sectionKey);
             this.writeProvenance.remove(sectionKey);
             this.pendingWorldWrites.remove(sectionKey);
@@ -5190,7 +5191,7 @@ public final class SectionRuntime {
 
         LevelChunk chunk = column.getChunk();
         int sectionY = SectionPosKey.y(pos);
-        ColumnWindow.cover(chunk, sectionY);
+        ColumnSections.require(chunk, sectionY);
         int index = sectionIndex(chunk, sectionY);
         if (index < 0) {
             return;
@@ -5200,8 +5201,7 @@ public final class SectionRuntime {
         if (columnIndex != null) {
             columnIndex.add(pos);
         }
-        LevelChunkSection[] sections = sectionsOf(chunk);
-        LevelChunkSection current = sections[index];
+        LevelChunkSection current = ColumnSections.peek(chunk, sectionY);
         LevelChunkSection generated = materializeBlocks
                 ? this.generatedSectionAtFeatures(pos)
                 : null;
@@ -5235,7 +5235,7 @@ public final class SectionRuntime {
 
         if (materializeBlocks) {
             if (generated != null) {
-                data = this.materializeGeneratedSection(pos, chunk, sections, index, generated, data);
+                data = this.materializeGeneratedSection(pos, chunk, generated, data);
             } else {
                 LevelChunkSection section = storedSection(data);
                 if (section != null) {
@@ -5255,7 +5255,7 @@ public final class SectionRuntime {
                 }
 
                 if (current != section) {
-                    sections[index] = section;
+                    ColumnSections.install(chunk, sectionY, section);
                 }
 
                 if (data == null) {
@@ -5299,16 +5299,12 @@ public final class SectionRuntime {
     private SectionData materializeGeneratedSection(
             long pos,
             LevelChunk chunk,
-            LevelChunkSection[] sections,
-            int index,
             LevelChunkSection generated,
             @Nullable SectionData data) {
         GeneratedSectionLifecycle.Stage stage = this.generatedSectionLifecycle.begin(pos);
         this.updateGeneratedSectionStage(pos, stage);
 
-        if (sections[index] != generated) {
-            sections[index] = generated;
-        }
+        ColumnSections.install(chunk, SectionPosKey.y(pos), generated);
 
         if (data == null) {
             data = this.store.load(pos);
@@ -5471,7 +5467,7 @@ public final class SectionRuntime {
             return true;
         }
 
-        LevelChunkSection section = sectionsOf(chunk)[index];
+        LevelChunkSection section = ColumnSections.peek(chunk, sectionY);
         if (section == null || section.hasOnlyAir()) {
             return true;
         }
@@ -5547,8 +5543,7 @@ public final class SectionRuntime {
         }
 
         ColumnSectionIndex columnIndex = this.columnSections.get(SectionPosKey.chunkKey(pos));
-        LevelChunkSection[] sections = sectionsOf(chunk);
-        LevelChunkSection current = sections[index];
+        LevelChunkSection current = ColumnSections.peek(chunk, sectionY);
         SectionData data = this.store.get(pos);
         boolean currentHasBlocks = current != null && !current.hasOnlyAir();
         boolean wasMaterialized = data != null && data.getAccess() != null;
@@ -5595,7 +5590,7 @@ public final class SectionRuntime {
             if (current != null) {
                 this.lightLifecycle.onSectionUnloading(pos, chunk, current);
             }
-            sections[index] = createEmptySection();
+            ColumnSections.release(chunk, sectionY);
             this.onSkySectionUnloaded(chunk, pos);
             this.queueSkyLightFlush(chunk);
             this.lightLifecycle.onSectionUnloaded(pos, chunk);
@@ -5982,7 +5977,6 @@ public final class SectionRuntime {
 
         List<Long> positions = new ArrayList<>(blockTicking);
         positions.sort((first, second) -> Integer.compare(SectionPosKey.y(first), SectionPosKey.y(second)));
-        LevelChunkSection[] chunkSections = sectionsOf(chunk);
         LevelChunkSection[] result = new LevelChunkSection[positions.size()];
         int[] sectionYs = new int[positions.size()];
         int count = 0;
@@ -5993,7 +5987,7 @@ public final class SectionRuntime {
                 continue;
             }
 
-            LevelChunkSection section = chunkSections[index];
+            LevelChunkSection section = ColumnSections.peek(chunk, sectionY);
             if (section == null) {
                 continue;
             }
@@ -6265,6 +6259,7 @@ public final class SectionRuntime {
         this.generationDeferrals.clear();
         this.generatedBlockEntities.clear();
         this.writeProvenance.clear();
+        this.generatedKeysByColumn.clear();
         this.generatedSectionLifecycle.clear();
         this.clearGeneratedFeatureSections();
         this.pendingRebuildsByChunk.clear();
@@ -6768,6 +6763,7 @@ public final class SectionRuntime {
             this.recordGeneratedBlockEntities(sectionPos, session);
             WriteProvenance provenance = session.featureProvenance();
             if (provenance != null) {
+                this.generatedKeysByColumn.add(sectionPos);
                 this.writeProvenance.put(sectionPos, provenance);
             }
         }
@@ -6796,6 +6792,7 @@ public final class SectionRuntime {
         if (tags.isEmpty()) {
             this.generatedBlockEntities.remove(sectionPos);
         } else {
+            this.generatedKeysByColumn.add(sectionPos);
             this.generatedBlockEntities.put(sectionPos, tags);
         }
     }
@@ -6965,13 +6962,7 @@ public final class SectionRuntime {
             return true;
         }
 
-        for (ShortList positions : chunk.getPostProcessing()) {
-            if (positions != null && !positions.isEmpty()) {
-                return true;
-            }
-        }
-
-        return false;
+        return ColumnSections.hasPostProcessing(chunk);
     }
 
     public void indexBlockEntity(BlockPos pos) {
@@ -7447,17 +7438,12 @@ public final class SectionRuntime {
         return false;
     }
 
-    private static LevelChunkSection[] sectionsOf(ChunkAccess chunk) {
-        return ((ChunkAccessAccessor) chunk).maxy$getSectionsArray();
-    }
-
     private static int sectionIndex(ChunkAccess chunk, int sectionY) {
         if (sectionY < chunk.getMinSection() || sectionY >= chunk.getMaxSection()) {
             return -1;
         }
 
-        int index = chunk.getSectionIndexFromSectionY(sectionY);
-        return index >= 0 && index < chunk.getSectionsCount() ? index : -1;
+        return chunk.getSectionIndexFromSectionY(sectionY);
     }
 
     private static String formatPos(long pos) {

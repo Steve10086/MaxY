@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.IntConsumer;
 
+import com.maxy.api.SkyLayers;
 import com.maxy.section.contract.LoadedSectionSet;
 import com.maxy.section.contract.SectionContractViolationException;
 
@@ -37,12 +38,28 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
 
     private final ServerLevel level;
+    private final SkyLayers layers;
     private final LevelChunk chunk;
     private final int minY;
     private final int minSection;
     private final int maxSection;
     private final int[] sourceYs = new int[COLUMN_COUNT];
-    private final BitSet loadedSections = new BitSet();
+    /**
+     * The loaded sections' Y values, sorted: a chunk's section slots are a ring and not in Y order, so a bit set
+     * indexed by slot cannot give the highest or the next section down. At most the window's length of entries.
+     */
+    private final it.unimi.dsi.fastutil.ints.IntAVLTreeSet loadedSections = new it.unimi.dsi.fastutil.ints.IntAVLTreeSet();
+
+    /** The loaded Ys from the highest down; a snapshot, so the set can change while it is walked. */
+    private int[] loadedDescending() {
+        int[] ys = this.loadedSections.toIntArray();
+        for (int i = 0, j = ys.length - 1; i < j; i++, j--) {
+            int swap = ys[i];
+            ys[i] = ys[j];
+            ys[j] = swap;
+        }
+        return ys;
+    }
     private final BitSet dirtyColumns = new BitSet(COLUMN_COUNT);
     /**
      * Columns exempt from the dark default (biome tag {@code maxy:open_sky} at the top of the
@@ -62,6 +79,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     public SectionSkyLightSources(ServerLevel level, LevelChunk chunk) {
         super(level);
         this.level = level;
+        this.layers = SkyLayers.forLevel(level);
         this.chunk = chunk;
         this.minY = level.getMinBuildHeight() - 1;
         this.minSection = level.getMinSection();
@@ -71,18 +89,26 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     }
 
     /**
-     * Sky light of an unloaded section, the allocator for every world type: 0 below y 64, full
-     * from y 64 up (per section, by its bottom).
+     * Sky light of an unloaded section of {@code level}: 0 in one of the world's cave layers
+     * ({@link SkyLayers}), full elsewhere (per section, by its bottom).
      */
-    public static int defaultSkyLight(int sectionY) {
-        return SectionPos.sectionToBlockCoord(sectionY) >= 64 ? 15 : 0;
+    public static int defaultSkyLight(net.minecraft.world.level.Level level, int sectionY) {
+        return SkyLayers.forLevel(level).defaultLight(sectionY);
     }
 
     private int computeDarkTop() {
-        for (int sectionY = this.maxSection - 1; sectionY >= this.minSection; sectionY--) {
-            int index = this.chunk.getSectionIndexFromSectionY(sectionY);
-            if (!this.loadedSections.get(index) && defaultSkyLight(sectionY) == 0) {
-                return SectionPos.sectionToBlockCoord(sectionY + 1);
+        // Only the cave layers can hold an unloaded dark section, from the highest layer down: the scan
+        // never walks the bright gaps between them or the top of the world.
+        for (int layer = 0; layer < this.layers.count(); layer++) {
+            int top = this.layers.topSection(layer, this.minSection, this.maxSection);
+            if (top == Integer.MIN_VALUE) {
+                continue;
+            }
+            int bottom = this.layers.bottomSection(layer, this.minSection, this.maxSection);
+            for (int sectionY = top; sectionY >= bottom; sectionY--) {
+                if (!this.loadedSections.contains(sectionY)) {
+                    return SectionPos.sectionToBlockCoord(sectionY + 1);
+                }
             }
         }
         return this.minY;
@@ -174,20 +200,12 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
                 return;
             }
 
-            int index = chunk.getSectionIndexFromSectionY(sectionY);
-            if (index < 0) {
-                return;
-            }
-
-            this.loadedSections.set(index);
+            this.loadedSections.add(sectionY);
             this.highestLoadedSectionY = Math.max(this.highestLoadedSectionY, sectionY);
             this.lowestLoadedSectionY = Math.min(this.lowestLoadedSectionY, sectionY);
         });
 
-        for (int bitIndex = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
-                bitIndex >= 0;
-                bitIndex = this.loadedSections.previousSetBit(bitIndex - 1)) {
-            int sectionY = this.chunk.getSectionYFromSectionIndex(bitIndex);
+        for (int sectionY : this.loadedDescending()) {
             LevelChunkSection section = this.sectionAt(sectionY);
             if (section != null && !section.hasOnlyAir()) {
                 this.applyLoadedSection(sectionY, section, false);
@@ -293,12 +311,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
             return;
         }
 
-        int bitIndex = this.chunk.getSectionIndexFromSectionY(sectionY);
-        if (bitIndex < 0 || bitIndex >= this.chunk.getSectionsCount()) {
-            return;
-        }
-
-        this.loadedSections.set(bitIndex);
+        this.loadedSections.add(sectionY);
         this.highestLoadedSectionY = Math.max(this.highestLoadedSectionY, sectionY);
         this.lowestLoadedSectionY = Math.min(this.lowestLoadedSectionY, sectionY);
 
@@ -315,12 +328,10 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
             return;
         }
 
-        int bitIndex = this.chunk.getSectionIndexFromSectionY(sectionY);
-        if (bitIndex < 0 || bitIndex >= this.chunk.getSectionsCount() || !this.loadedSections.get(bitIndex)) {
+        if (!this.loadedSections.remove(sectionY)) {
             return;
         }
 
-        this.loadedSections.clear(bitIndex);
         if (sectionY == this.highestLoadedSectionY) {
             this.highestLoadedSectionY = this.findHighestLoadedSection();
         }
@@ -451,10 +462,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         BlockState aboveState = AIR;
         int previousSectionY = Integer.MIN_VALUE;
 
-        for (int bitIndex = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
-                bitIndex >= 0;
-                bitIndex = this.loadedSections.previousSetBit(bitIndex - 1)) {
-            int sectionY = this.chunk.getSectionYFromSectionIndex(bitIndex);
+        for (int sectionY : this.loadedDescending()) {
             if (previousSectionY != Integer.MIN_VALUE && previousSectionY != sectionY + 1) {
                 aboveState = AIR;
             }
@@ -493,13 +501,11 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     }
 
     private int findHighestLoadedSection() {
-        int index = this.loadedSections.previousSetBit(this.loadedSections.length() - 1);
-        return index < 0 ? Integer.MIN_VALUE : this.chunk.getSectionYFromSectionIndex(index);
+        return this.loadedSections.isEmpty() ? Integer.MIN_VALUE : this.loadedSections.lastInt();
     }
 
     private int findLowestLoadedSection() {
-        int index = this.loadedSections.nextSetBit(0);
-        return index < 0 ? Integer.MAX_VALUE : this.chunk.getSectionYFromSectionIndex(index);
+        return this.loadedSections.isEmpty() ? Integer.MAX_VALUE : this.loadedSections.firstInt();
     }
 
     public boolean consumeFullPropagationRequest() {
@@ -516,12 +522,7 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
     }
 
     private LevelChunkSection sectionAt(int sectionY) {
-        int index = this.chunk.getSectionIndexFromSectionY(sectionY);
-        if (index < 0 || index >= this.chunk.getSectionsCount()) {
-            return null;
-        }
-
-        return this.chunk.getSection(index);
+        return ColumnSections.peek(this.chunk, sectionY);
     }
 
     private boolean setSource(int index, int sourceY) {

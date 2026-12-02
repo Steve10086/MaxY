@@ -8,10 +8,13 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.sugar.Local;
+import com.maxy.api.SkyLayers;
 import com.maxy.section.SectionSkyLightSources;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LightChunk;
 import net.minecraft.world.level.lighting.SkyLightSectionStorage;
@@ -21,13 +24,19 @@ import net.minecraft.world.level.lighting.SkyLightSectionStorage;
  * position above a column's highest section with data, and starts a newly enabled top section at
  * full light. MaxY loads sections, not columns, so "no data above" means "not loaded", not "open
  * sky": both answers become the section's default sky light
- * ({@link SectionSkyLightSources#defaultSkyLight}, 0 below y 64), matching the column sources.
+ * ({@link SectionSkyLightSources#defaultSkyLight}, 0 in the world's cave layers), matching the column sources.
  */
 @Mixin(SkyLightSectionStorage.class)
 public abstract class SkyLightDefaultMixin {
+    /** The cave layers of the level this storage lights (the default ones if it is not a level). */
+    private SkyLayers maxy$layers() {
+        BlockGetter level = ((SkyLightColumnMixin.Stored) this).maxy$getChunkSource().getLevel();
+        return SkyLayers.forLevel(level instanceof Level reader ? reader : null);
+    }
+
     @ModifyConstant(method = "getLightValue(JZ)I", constant = @Constant(intValue = 15))
     private int maxy$defaultAbove(int full, @Local(argsOnly = true) long packedPos) {
-        return SectionSkyLightSources.defaultSkyLight(SectionPos.blockToSectionCoord(BlockPos.getY(packedPos)));
+        return this.maxy$layers().defaultLight(SectionPos.blockToSectionCoord(BlockPos.getY(packedPos)));
     }
 
     /**
@@ -61,6 +70,6 @@ public abstract class SkyLightDefaultMixin {
 
     @ModifyConstant(method = "createDataLayer", constant = @Constant(intValue = 15))
     private int maxy$defaultLayer(int full, @Local(argsOnly = true) long sectionPos) {
-        return SectionSkyLightSources.defaultSkyLight(SectionPos.y(sectionPos));
+        return this.maxy$layers().defaultLight(SectionPos.y(sectionPos));
     }
 }

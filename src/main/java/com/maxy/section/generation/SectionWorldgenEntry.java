@@ -74,7 +74,15 @@ public final class SectionWorldgenEntry {
                         net.minecraft.world.level.levelgen.RandomState.class,
                         net.minecraft.world.level.levelgen.blending.Blender.class,
                         net.minecraft.world.level.StructureManager.class,
-                        net.minecraft.world.level.chunk.ChunkAccess.class).getDeclaringClass() != ChunkGenerator.class;
+                        net.minecraft.world.level.chunk.ChunkAccess.class).getDeclaringClass() != ChunkGenerator.class
+                        // The noise generator's own createBiomes is vanilla's too (it only fills the sections from the
+                        // biome source); a subclass overriding it again keeps the vanilla step.
+                        && type.getMethod("createBiomes",
+                        net.minecraft.world.level.levelgen.RandomState.class,
+                        net.minecraft.world.level.levelgen.blending.Blender.class,
+                        net.minecraft.world.level.StructureManager.class,
+                        net.minecraft.world.level.chunk.ChunkAccess.class).getDeclaringClass()
+                                != net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class;
             } catch (NoSuchMethodException exception) {
                 return true;
             }

@@ -90,12 +90,7 @@ public final class ColumnStore {
             return null;
         }
 
-        int index = this.chunk.getSectionIndexFromSectionY(sectionY);
-        if (index < 0 || index >= this.chunk.getSectionsCount()) {
-            return null;
-        }
-
-        return this.chunk.getSection(index);
+        return com.maxy.section.ColumnSections.peek(this.chunk, sectionY);
     }
 
     @Nullable

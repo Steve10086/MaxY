@@ -26,7 +26,7 @@ mkdir -p "$OUT"
 START_EPOCH=$(date +%s)
 DEADLINE=$((START_EPOCH + SECONDS_TOTAL + OVERALL_SLACK + 120))
 
-COMMAND="$CMD" WORLD="$WORLD" SOURCE="saves/New World" SUCCESS="VIEWTEST done" \
+COMMAND="$CMD" WORLD="$WORLD" SOURCE="${SOURCE:-saves/New World}" SUCCESS="VIEWTEST done" \
     bash scripts/client-save-quit.sh "$OUT/$LABEL-summary.txt" &
 RUNNER=$!
 

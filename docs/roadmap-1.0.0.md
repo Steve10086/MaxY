@@ -93,6 +93,35 @@
 - 存档规则（见 D0-升级路径）：`level.dat` 写 MaxY 格式版本 + 打包布局 id；新代码落盘不新增 `asLong`。
 - 验收：GameTest 在 x/y/z = ±1,000,000 往返 `asLong`/`of`；光照、流体、POI、方块 tick、网络方块更新在极限坐标正确。
 
+**A1 实现（2026-11-29）**：
+- `BlockPosPackMixin` 把 `BlockPos` 静态初始化里的 30000000 改成 `CoordinateLimits.LIMIT`（1,000,000）：X/Z 21 位、Y 22 位，`DimensionType.MAX_Y`/`MIN_Y` 随之约为 ±2,097,000。
+- 其余 30M、20M 的边界统一成同一个数：`Level`（`isInWorldBoundsHorizontal`、`getHeight`、`isOutsideSpawnableHeight`）、`LevelReader.getMaxLocalRawBrightness`、`/forceload`、`WorldBorder` 的绝对最大半径、`MinecraftServer.getAbsoluteMaxWorldSize` 与 `max-world-size`、`ServerGamePacketListenerImpl` 的位置钳制、`Entity.absMoveTo`、`Player.tick`。
+- 副作用与处理：原版 `y` 密度函数用 `MIN_Y*2`、`MAX_Y*2` 构造，会和数据文件（-4064、4062）不一致，使 `matchesVanilla` 失败并关掉原版 overworld 的列窗口，`NoiseRouterDataYMixin` 把它固定为原版范围；GameTest 服务器把测试起点随机放在 ±15M，`GameTestSpawnRangeMixin` 缩到 ±500,000。
+- 验证：新增 3 个 GameTest（21/22/21 位往返在 ±1,000,000 的三个轴、维度高度上限、边界与世界边界）；全量 GameTest 185 项，只有 `viewStepsAcrossBoundaryWithoutReloadingSections` 间歇失败（关掉重打包对照也会失败，不是 A1 引入）；abyss walk PASS、无异常；`scan-packed-longs.py` 对 MaxY 自身的 6 个标记类逐个看过（`BlockPos` 都经 `asLong`/`of`，其余是 SectionPos、ChunkPos、区段内局部的 short），对 Sodium 3 个类（只涉及 SectionPos，布局不变）、Iris 0 个，没有自己拆 `BlockPos` 的代码。
+- 极限坐标专项测试（`CoordinateExtremeGameTests`，水平方向 ±(1,000,000 - 56) 附近各一个角、正负混合一个、原点附近一个对照；Y 取维度内的 100）：块光（荧石旁亮度 14）、方块 tick（沙子落到平台）、POI（`getInRange` 找得到）、流体读取与流体 tick 的调度（`LevelTicks` 保留）、`ClientboundBlockUpdatePacket` 与 `writeBlockPos` 的往返，全部通过。水平扩散（水从水源流向旁边）没有断言：它在原点附近的对照里也不扩散，所以无法说明位置的影响，原因没有查。竖直方向的极限需要一个那么高的维度，等 Y 放开后补。
+- 编写这些测试时的发现：MaxY 的区段只在某个视图使其活动时才会点亮、计算 tick，测试必须先 `updateView` 并 `tick()`；原版的 `ThreadedLevelLightEngine.runLightUpdates()` 不能在服务器线程直接调用（"Ran automatically on a different thread!"）。
+- 未做：竖直方向的极限测试；`SectionPos` 的 Y 是 20 位（±524,288 个区段，方块 ±8.4M），够 1.0；`level.dat` 写 MaxY 格式版本和打包布局 id（存档规则）；Lithium、C2ME 的扫描；Y 的实际放开（`DimensionType` 高度、噪声窗口之外生成）。
+
+**高度曲线（2026-12-02，服务端，无客户端）**：
+- 方法：`scripts/make-height-world.py` 用 Abyss World 模板生成 `Abyss H<高度>`（数据包里的维度类型 `maxy:abyss_h<N>`，`min_y` 为 -N/2，地形都在 -1664 到 384，只有维度高度在变）；`scripts/server-walk.sh` 在专用服务器上跑同一个 walk（环 6/8/14，walk 60 秒，空闲 120 秒，释放 120 秒），`ServerAutoCommand` 让服务器自己执行命令并在结束后停服，每 60 秒一次完整 GC 的类直方图，12 分钟硬性超时；`scripts/height-curve-summary.py` 汇总。不带客户端是因为客户端区块仍是整列数组（A5），会遮住服务端曲线。
+- 结果（最终代码，一档一档串行）：
+
+| 高度 | 区段数 | walk tick | 空闲 tick | 存活堆 | LevelChunk | ProtoChunk | 数组字节 |
+|---|---|---|---|---|---|---|---|
+| 4096 | 256 | 5.8 ms | 3.7 ms | 288 MB | 49 | 792 | 27,760 |
+| 65536 | 4,096 | 6.0 ms | 3.7 ms | 288 MB | 49 | 792 | 27,760 |
+| 262144 | 16,384 | 5.9 ms | 3.4 ms | 291 MB | 49 | 792 | 27,760 |
+| 1048576 | 65,536 | 6.6 ms | 3.3 ms | 291 MB | 49 | 792 | 27,760 |
+| 2000000 | 125,000 | 7.3 ms | 3.0 ms | 292 MB | 49 | 792 | 27,760 |
+
+  高度跨 490 倍：堆、区块数、数组字节不变；空闲 tick 3.7 到 3.0；walk 中 tick 5.8 到 7.3（高度 200 万档比 4096 高 1.5 ms，趋势很小，下一步用同档重复运行确认是不是噪声）。
+- 曲线上发现并修掉的随高度增长的项（按发现顺序）：
+  1. 原版的 BIOMES 步骤对每个区块的每个区段采样生物群系并分配区段（`init_biomes` 线程把 CPU 占满，105 万高度时一个区块的升级就在做 O(n²) 的区段表复制）。`SectionWorldgenEntry.ownsBiomes` 把 `NoiseBasedChunkGenerator` 自己的 `createBiomes` 当成「被别人重写」，所以对所有噪声生成器都没生效；判定改为只在子类再次重写时保留原版步骤。
+  2. 原版自然刷怪每个区块每个 tick 在 `[世界最低点, 地表]` 随机选 Y，世界越高越几乎全落在没加载的区段，每次都要去生物群系源做多噪声采样。`NaturalSpawnerLoadedMixin` 把落在没加载区段里的尝试直接放弃（那里读到空气，刷不出怪）。
+  3. 保存没到 FULL 就卸载的 ProtoChunk 时，原版序列化器对维度里每个区段编码方块和生物群系容器（审计里的 D1、D4，我当时误判为「很少发生」，实际是 walk 中最大的耗时：25 个栈采样里 23 个在这里）。稀疏区块现在只写它持有的区段，光照循环收窄到持有区段上下各一格，没有后处理标记时不写后处理列表。
+- 仍未测：玩家在垂直方向上移动（walk 只水平移动，地形都在 -1664 到 384）；列在不同高度的两名玩家；保存后重启再加载（walk 的释放阶段会卸载保存，但没有重新加载）；客户端（A5）。
+- 全量 GameTest 189 项，只有已知会间歇失败的 `viewStepsAcrossBoundaryWithoutReloadingSections` 失败（本轮 3 次运行里有 3 次失败，次数 1、17、20，关掉重打包的对照里也失败，原因没有查）。
+
 ### A2 列 facade 窗口化（核心工作量）
 
 现在 `LevelChunk.sections` 长度 = `getSectionsCount()`。无限高时必须改为**每列一个动态窗口**：
@@ -227,6 +256,29 @@
 - 一个 GameTest（`chunkUnloadDuringPendingRealGenerationCancelsAndClearsPartialState`）通过手动置空槽位模拟“缺失区段”，惰性槽位下这种模拟不再成立，只在关闭模式下检查。
 - 固化（2026-11-23）：惰性槽位默认开启（`-PmaxyColumnWindow=false` 关闭）。验证：GameTest 163/163（开启、关闭各一次，开启另跑两次），单元测试 207/207，compat 探针 litho/tb/ru/yung 各 0 方块、0 群系不一致。
 - 下一步：游戏内实测（传送、玩家移动、结构、光照、远距离视距）；处理 `ChunkHolder.broadcastChanges` 的读取分配。
+
+**A2 窗口实现已被取代（2026-11-29）**：下面一节的环形窗口（每列一个固定长度的密集窗口）已删除，改为稀疏区段表。原因：一列只有一个窗口，两名玩家在同一列的区段范围合起来超过窗口时会互相挤掉（读到空气、写入丢失、来回卸载装载），这是设计缺陷，不是边界情况。
+
+**稀疏区段表（2026-11-29，当前实现）**：
+- 服务端区块（有 MaxY 运行时的 ServerLevel）不再有按高度的数组：`sections` 和 `postProcessing` 长度为 0，区段放在 `SectionTable`（按区段 Y 排序的不可变快照，增删时整体替换，读取方只取一次引用），后处理列表放在按 Y 的映射，`ChunkHolder` 的待广播方块变化放在按 Y 的映射。大小只跟已加载的区段数成正比，任意多名玩家在任意高度的同一列都只是表里多几项。
+- 区段下标恢复为原版的 `Y - 最低区段`，下标只是 Y 的名字。入口是 `ColumnSections`（`peek` 只读不分配，`require` 分配，`install`、`release`、`forEach`、`denseSnapshot`）；读一个没有的区段得到空气（方块）或生物群系源（生物群系），不分配。卸载区段会从表里移除。
+- 原版直接读 `sections` 字段的位置全部处理：`ChunkAccess`（`getSection`、`getNoiseBiome`、`getHighestFilledSectionIndex`、`findBlocks`、`isYSpaceEmpty`、`isSectionEmpty`、`addPackedPostProcess`）、`LevelChunk`（`getBlockState`、`getFluidState`、`postProcessGeneration`、从 ProtoChunk 升级时搬运）、`ProtoChunk`（读、写空气、后处理）、`ChunkHolder`、`ChunkSerializer`、区块包、`ServerLevel.tickChunk`（已有）、光照初始化（已有）。原版需要整列数组的消费者（PROTOCHUNK 保存、关掉区段网络同步的区块包路径）拿到按需构造的临时数组。
+- 窗口、滑动、驱逐、`outsideSection`（写入丢失）全部删除，`ColumnWindow` 和 `ProtoChunkWindowMixin` 已移除。`SectionVerticalWindow.CAP`（默认 64）只剩作为垂直视距上限，不再是存储限制。
+- 卸载一列时清理几张按区段的表（`generatedBlockEntities`、`writeProvenance`、`pendingWorldWrites`，延迟写总线的四张表）不再从最低到最高逐个 Y 探测，改查按列的键索引 `ColumnKeyIndex`，工作量跟这一列持有的项数成正比。
+- 天空光洞穴层不写死：`SkyLayers`（`com.maxy.api`）按维度类型注册 `[from, to)` 的 Y 范围，范围内未加载区段默认天光 0，其余为 15，默认仍是 64 以下；服务端列天光、`SkyLightDefaultMixin` 和客户端 `SkyEnvironment` 都读它。`computeDarkTop` 从最高的洞穴层往下扫。
+- 验证：单元测试通过，GameTest 182/182（新增：区块没有区段数组、只持有用到的区段、同一列相距很远的区段互不影响）。abyss 世界（128 个区段）的真实 walk（视距 14，环 6/8/14，`run/heap/abyss8-*`，PASS，无异常）：`ShortSet[]` 全是长度 0（16 字节），`SectionTable` 数量等于区块列数，`getSections` 的数组长度与世界高度无关。`missingInner` 在 t120 是 9，环形窗口版本是 2048（窗口装不下内圈的区段）。存活堆平台期约 1.47 GB（108 万个区段内容容器，LevelChunk 3350），释放后回落到 1.11 GB（LevelChunk 1898）；环形窗口版本平台期约 1.0–1.2 GB，但那是因为窗口把每列限制在 64 个区段，内圈有 2048 个区段加载不进来，两者不是同一个工作量。每个区段内容容器平均约 1.36 KB，环形版本约 1.96 KB。
+- 没做：客户端区块（A5）仍是整列数组；高度图的位宽（A3）随高度取对数，没动；读取方块从数组下标变成二分查找，热路径开销没有基准测试；`SectionRuntime` 里其它随高度的遍历（视图范围内的循环等）未逐个审计。
+
+**（已取代）A2 更正与窗口实现（2026-11-29）**：
+- 上面的“固化”不满足 A2 的验收标准（内存随已加载区段数增长，不随高度增长）：惰性槽位的数组长度仍是 `getSectionsCount()`，真实 walk 的堆快照里每个区块约 64 个区段（`ProtoChunk` 与 `ImposterProtoChunk` 全部分配）。`/maxy slots` 的 0/1536 只测了刚加载、没被访问的区块。
+- 现在的实现：区块的 `sections`、`postProcessing` 和 `ChunkHolder.changedBlocksPerSection` 的长度是 `min(世界区段数, ColumnWindow.CAP)`（`CAP` 默认 64，`-Dmaxy.windowCap` / `-PmaxyWindowCap`），与世界高度无关。区段的槽位是 Y 对长度取模，窗口滑动时保留的区段槽位不变；窗口外的 Y 的下标是 -1（读到空气，写入丢失）。窗口在区段被激活或写入时滑到该区段，离开窗口的区段先 `dematerialize`。垂直视距半径同步封顶为 `(CAP-2)/2`。`ImposterProtoChunk` 自己的数组长度为 0。
+- 依赖“下标顺序 = Y 顺序”的位置已改：`getHighestFilledSectionIndex`、`SectionSkyLightSources`（按 Y 排序的集合）、区块包的线上下标（用维度下标）。
+- 验证：CAP=32（64 区段世界上真正使用环）GameTest 182/182，默认 182/182，单元测试通过；CAP=16 有 14 个失败（测试在同一列里同时用相距超过 16 个区段的区段）。真实 walk（视距 14，CAP=32）：区段对象数 442,298 → 179,219，存活堆 1214 → 1056 MB，区块数相同（LevelChunk 3547、ProtoChunk 2884）。
+- abyss 世界（高度 2048，128 个区段）的真实 walk（视距 14，窗口 64，PASS，`run/heap/abyss4-*`）：`ChunkHolder` 的变更方块数组平均长度正好 64.0；`ProtoChunk` 的区段数组 64 个（不是 128），`ImposterProtoChunk` 的数组为空；区块数 LevelChunk 628、ProtoChunk 3242 时区段对象 259,013（约 64 个/ProtoChunk）。窗口 64 与 `maxy_tall`（64 个区段）的数组长度一致，和世界高度无关。
+- abyss 的 walk 发现并修了三处并发问题（`maxy_tall` 的 64 区段不会滑动窗口，GameTest 碰不到）：离开窗口的槽位置 null，光照线程读到 null；`cover` 里先判断窗口内、再重新算槽位，中间窗口被服务器线程滑走，下标成了 -1；窗口起点不是 volatile。现在离开窗口的槽位换成新的空区段，`cover` 只读一次槽位。
+- `computeDarkTop` 改为从 Y=63 的区段往下扫，不再从世界顶部扫。
+- 未做：同一列上两个玩家的垂直跨度超过窗口时没有稀疏路径兜底；原版非稀疏的整列区块包路径（关掉区段网络同步时）按槽位顺序写，对环形窗口不正确；`ChunkSerializer` 的后处理按槽位保存，窗口滑动后重新加载可能错位；`SectionSkyLightSources.computeDarkTop` 仍按世界高度循环（CPU，不是数组）。
+
 
 M1 与 M2/M3 可以并行（文件基本不重叠：M1 在 `SectionRuntime` 的 view/生成调度和网络，M3 在 mixin facade 层）。如果要提前发版，M1 完成后可以先出 `0.2.0`（三圈视距，高度仍 ≤2048）。
 

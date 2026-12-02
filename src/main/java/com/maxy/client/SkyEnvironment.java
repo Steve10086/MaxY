@@ -87,11 +87,11 @@ public final class SkyEnvironment {
                 SectionPos.blockToSectionCoord(cameraPos.getZ()), level.getSectionIndex(cameraPos.getY()))) {
             openSkyCamera = level.getBiome(cameraPos).is(com.maxy.world.TierLight.OPEN_SKY);
         }
-        // Below y 64 the sky is a cave's. Biomes tagged maxy:open_sky (World 2's abysses) are a cave
+        // In the world's cave layers (SkyLayers, below y 64 by default) the sky is a cave's. Biomes tagged maxy:open_sky (World 2's abysses) are a cave
         // environment too, but keep the surface's fog color, unless the abyssBackground setting
         // asks for the cave's black there as well.
         boolean cave = type == level.dimensionType() && level.dimensionType().hasSkyLight()
-                && SectionSkyLightSources.defaultSkyLight(SectionPos.blockToSectionCoord(y)) == 0;
+                && SectionSkyLightSources.defaultSkyLight(level, SectionPos.blockToSectionCoord(y)) == 0;
         boolean blackFog = cave && !(openSkyCamera
                 && com.maxy.ClientConfig.ABYSS_BACKGROUND.get() == com.maxy.ClientConfig.AbyssBackground.SURFACE);
         if (current == null || current.level() != level) {

@@ -76,6 +76,12 @@ neoForge {
                 }
             }
 
+            // Fast-thrown exceptions (array index, null) keep their stack trace.
+            jvmArgument '-XX:-OmitStackTraceInFastThrow'
+            // The window (section array length) of a chunk; -PmaxyWindowCap=32 gives a 64-section world a ring.
+            if (project.hasProperty('maxyWindowCap')) {
+                systemProperty 'maxy.windowCap', project.property('maxyWindowCap').toString()
+            }
             if (project.hasProperty('maxyCommandWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyCommandWorld').toString()
                 systemProperty 'maxy.commandRunner', 'true'
@@ -149,12 +155,20 @@ neoForge {
             if (project.hasProperty('maxyServerDir')) {
                 gameDirectory = file(project.property('maxyServerDir').toString())
             }
+            // Dev: the server runs this command by itself and stops when its walk is over (ServerAutoCommand).
+            if (project.hasProperty('maxyServerCommand')) {
+                systemProperty 'maxy.serverCommand', project.property('maxyServerCommand').toString()
+            }
             if (project.hasProperty('maxyForceVanilla')) {
                 systemProperty 'maxy.forceVanilla', 'true'
             }
             // A/B runs of the column window (-PmaxyColumnWindow=false: full-height chunk arrays).
             if (project.hasProperty('maxyColumnWindow')) {
                 systemProperty 'maxy.columnWindow', project.property('maxyColumnWindow').toString()
+            }
+            // The window (section array length) of a chunk: -PmaxyWindowCap=32 runs a 64-section world with a ring.
+            if (project.hasProperty('maxyWindowCap')) {
+                systemProperty 'maxy.windowCap', project.property('maxyWindowCap').toString()
             }
             // A/B runs of CARVERS persistence (-PmaxyCarverPersistence=false: regenerate instead of restore).
             if (project.hasProperty('maxyCarverPersistence')) {
@@ -177,6 +191,9 @@ neoForge {
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
             if (project.hasProperty('maxyColumnWindow')) {
                 systemProperty 'maxy.columnWindow', project.property('maxyColumnWindow').toString()
+            }
+            if (project.hasProperty('maxyWindowCap')) {
+                systemProperty 'maxy.windowCap', project.property('maxyWindowCap').toString()
             }
             if (project.hasProperty('maxySectionBench')) {
                 systemProperty 'maxy.sectionBench', 'true'

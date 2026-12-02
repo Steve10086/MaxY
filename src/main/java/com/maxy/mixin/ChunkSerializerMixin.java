@@ -46,6 +46,14 @@ public abstract class ChunkSerializerMixin {
     @Unique
     private static final LevelChunkSection[] MAXY_EMPTY_SECTIONS = new LevelChunkSection[0];
 
+    /**
+     * The section Ys of the sparse chunk being written, ascending (null: not a sparse write). A sparse chunk is written
+     * from the sections it holds only: vanilla's writer takes every section of the dimension and encodes each one's
+     * block and biome containers, so a save would cost the dimension's height.
+     */
+    @Unique
+    private static final ThreadLocal<int[]> MAXY_HELD = new ThreadLocal<>();
+
     @Unique
     private static final Set<BlockPos> MAXY_EMPTY_BLOCK_ENTITIES = Set.of();
 
@@ -73,6 +81,16 @@ public abstract class ChunkSerializerMixin {
             ServerLevel level,
             ChunkAccess chunk,
             Operation<CompoundTag> original) {
+        MAXY_HELD.remove();
+        try {
+            return maxy$writeInner(level, chunk, original);
+        } finally {
+            MAXY_HELD.remove();
+        }
+    }
+
+    @Unique
+    private static CompoundTag maxy$writeInner(ServerLevel level, ChunkAccess chunk, Operation<CompoundTag> original) {
         if (!maxy$isLevelChunk(chunk) || !maxy$sectionStorageEnabled()) {
             return original.call(level, chunk);
         }
@@ -104,6 +122,25 @@ public abstract class ChunkSerializerMixin {
         return original.call(level, poiManager, regionStorageInfo, pos, tag);
     }
 
+    /**
+     * The array the stored sections are read into has the dimension's length in vanilla. A column read without stored
+     * sections (every LEVELCHUNK, whose payload MaxY strips) needs none: a sparse chunk takes the sections it is given
+     * into its table, and there are none. Only a read that does carry sections (a PROTOCHUNK) keeps the full-length
+     * transient array.
+     */
+    @WrapOperation(
+            method = "read",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/server/level/ServerLevel;getSectionsCount()I"))
+    private static int maxy$readArrayLength(
+            ServerLevel level, Operation<Integer> original, @com.llamalad7.mixinextras.sugar.Local(argsOnly = true) CompoundTag tag) {
+        if (tag.getList("sections", 10).isEmpty() && com.maxy.section.ColumnSections.sparseFor(level)) {
+            return 0;
+        }
+        return original.call(level);
+    }
+
     @Unique
     private static void maxy$stripSectionPayload(CompoundTag tag) {
         tag.remove("sections");
@@ -122,7 +159,36 @@ public abstract class ChunkSerializerMixin {
     private static LevelChunkSection[] maxy$skipSectionArray(
             ChunkAccess chunk,
             Operation<LevelChunkSection[]> original) {
-        return maxy$suppressing() ? MAXY_EMPTY_SECTIONS : original.call(chunk);
+        if (maxy$suppressing()) {
+            return MAXY_EMPTY_SECTIONS;
+        }
+        // A sparse chunk has no per-height array: the writer gets one built for it (empty sections where it holds none).
+        com.maxy.section.SectionTable table = com.maxy.section.ColumnSections.table(chunk);
+        if (table == null) {
+            return original.call(chunk);
+        }
+        int[] ys = table.ys();
+        LevelChunkSection[] held = new LevelChunkSection[ys.length];
+        for (int index = 0; index < ys.length; index++) {
+            held[index] = table.get(ys[index]);
+        }
+        MAXY_HELD.set(ys);
+        return held;
+    }
+
+    /** In a sparse write the array holds only the held sections, so a section Y maps to its place among them. */
+    @WrapOperation(
+            method = "write",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSectionIndexFromSectionY(I)I"))
+    private static int maxy$heldIndex(ChunkAccess chunk, int sectionY, Operation<Integer> original) {
+        int[] held = MAXY_HELD.get();
+        if (held == null) {
+            return original.call(chunk, sectionY);
+        }
+        int slot = java.util.Arrays.binarySearch(held, sectionY);
+        return slot >= 0 ? slot : -1;
     }
 
     @WrapOperation(
@@ -144,7 +210,16 @@ public abstract class ChunkSerializerMixin {
     private static ShortList[] maxy$skipPostProcessing(
             ChunkAccess chunk,
             Operation<ShortList[]> original) {
-        return maxy$suppressing() ? MAXY_EMPTY_POST_PROCESSING : original.call(chunk);
+        if (maxy$suppressing()) {
+            return MAXY_EMPTY_POST_PROCESSING;
+        }
+        if (!com.maxy.section.ColumnSections.isSparse(chunk)) {
+            return original.call(chunk);
+        }
+        // No marks (nearly always): none are written, instead of one empty list for every section of the dimension.
+        return com.maxy.section.ColumnSections.hasPostProcessing(chunk)
+                ? com.maxy.section.ColumnSections.denseSnapshotPostProcessing(chunk)
+                : MAXY_EMPTY_POST_PROCESSING;
     }
 
     @WrapOperation(
@@ -168,7 +243,11 @@ public abstract class ChunkSerializerMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/lighting/LevelLightEngine;getMinLightSection()I"))
     private static int maxy$skipLightStart(LevelLightEngine lightEngine, Operation<Integer> original) {
-        return maxy$suppressing() ? 0 : original.call(lightEngine);
+        if (maxy$suppressing()) {
+            return 0;
+        }
+        int[] held = MAXY_HELD.get();
+        return held == null ? original.call(lightEngine) : held.length == 0 ? 0 : held[0] - 1;
     }
 
     @WrapOperation(
@@ -177,6 +256,10 @@ public abstract class ChunkSerializerMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/lighting/LevelLightEngine;getMaxLightSection()I"))
     private static int maxy$skipLightEnd(LevelLightEngine lightEngine, Operation<Integer> original) {
-        return maxy$suppressing() ? 0 : original.call(lightEngine);
+        if (maxy$suppressing()) {
+            return 0;
+        }
+        int[] held = MAXY_HELD.get();
+        return held == null ? original.call(lightEngine) : held.length == 0 ? 0 : held[held.length - 1] + 2;
     }
 }
