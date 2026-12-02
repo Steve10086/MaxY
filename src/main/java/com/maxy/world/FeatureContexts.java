@@ -37,9 +37,9 @@ public final class FeatureContexts {
         if (active() || !(generator instanceof NoiseBasedChunkGenerator noise)) {
             return action.apply(origin);
         }
-        if (MaxYWorldTypes.isAbyss(noise.generatorSettings().value())) {
+        if (MaxYWorldTypes.isDeep(noise.generatorSettings().value())) {
             BlockPos start = moveOrigin && origin.getY() == levelMinY ? origin.atY(DeepBands.VANILLA_BOTTOM) : origin;
-            TierContext.set(DeepBands.CONTEXT);
+            TierContext.set(DeepBands.contextFor(noise.generatorSettings().value()));
             try {
                 return action.apply(start);
             } finally {

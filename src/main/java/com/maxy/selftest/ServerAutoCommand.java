@@ -9,7 +9,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
  * Dev: a dedicated server that runs one command by itself and stops when its walk is over, for measurements that must not
- * include a client (-Dmaxy.serverCommand="maxy viewwalk ..."). The command starts once the server has ticked for a while.
+ * include a client (-Dmaxy.serverCommand="maxy viewwalk ..."; several commands separated by "||"). The command starts once the server has ticked for a while.
  */
 @EventBusSubscriber(modid = MaxYMod.MODID)
 public final class ServerAutoCommand {
@@ -36,7 +36,10 @@ public final class ServerAutoCommand {
         if (!ran && ticks >= START_DELAY_TICKS) {
             ran = true;
             MaxYMod.LOGGER.info("SERVERCMD run: {}", COMMAND);
-            event.getServer().getCommands().performPrefixedCommand(event.getServer().createCommandSourceStack(), COMMAND);
+            // Several commands: separated by "||", run in order in the same tick.
+            for (String command : COMMAND.split("\\|\\|")) {
+                event.getServer().getCommands().performPrefixedCommand(event.getServer().createCommandSourceStack(), command.trim());
+            }
         } else if (ran && !MaxYViewTest.active()) {
             MaxYMod.LOGGER.info("SERVERCMD done, stopping");
             started = false;

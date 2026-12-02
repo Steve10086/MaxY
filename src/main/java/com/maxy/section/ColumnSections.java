@@ -44,11 +44,29 @@ public final class ColumnSections {
     private ColumnSections() {
     }
 
-    /** Whether a chunk built for {@code accessor} is sparse: a server level with a MaxY runtime (or a chunk of one). */
+    /**
+     * Whether a chunk built for {@code accessor} is sparse: a server level with a MaxY runtime, or a client level of
+     * one of MaxY's dimension types (or a chunk of either).
+     */
     public static boolean sparseFor(LevelHeightAccessor accessor) {
-        ServerLevel level = accessor instanceof ServerLevel server ? server
-                : accessor instanceof LevelChunk chunk && chunk.getLevel() instanceof ServerLevel server ? server : null;
-        return ENABLED && level != null && com.maxy.Config.p3Enabled() && SectionRuntime.get(level) != null;
+        net.minecraft.world.level.Level level = accessor instanceof net.minecraft.world.level.Level own ? own
+                : accessor instanceof LevelChunk chunk ? chunk.getLevel() : null;
+        if (!ENABLED || level == null || !com.maxy.Config.p3Enabled()) {
+            return false;
+        }
+        if (level instanceof ServerLevel server) {
+            return SectionRuntime.get(server) != null;
+        }
+        return level.isClientSide && isMaxYDimensionType(level);
+    }
+
+    /**
+     * Whether a client level is of a MaxY dimension type (the namespace of the type's id; the client has no runtime).
+     * A vanilla server's levels stay dense: their chunk packets carry every section.
+     */
+    private static boolean isMaxYDimensionType(net.minecraft.world.level.Level level) {
+        return level.dimensionTypeRegistration().unwrapKey()
+                .map(key -> com.maxy.MaxYMod.MODID.equals(key.location().getNamespace())).orElse(false);
     }
 
     /** The chunk that owns the sections: an ImposterProtoChunk answers from the chunk it wraps. */

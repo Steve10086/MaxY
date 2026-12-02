@@ -74,7 +74,7 @@ public final class SectionDebugRenderer {
                         continue;
                     }
 
-                    LevelChunkSection section = chunk.getSection(sectionIndex);
+                    LevelChunkSection section = com.maxy.section.ColumnSections.readOnlySection(chunk, sectionIndex);
                     if (section.hasOnlyAir()) {
                         continue;
                     }

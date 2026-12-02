@@ -94,7 +94,10 @@ public final class MaxYWorldTypes {
     private static final DeferredRegister<MapCodec<? extends DensityFunction>> DENSITY_FUNCTION_TYPES =
             DeferredRegister.create(Registries.DENSITY_FUNCTION_TYPE, MaxYMod.MODID);
     private static final Map<NoiseGeneratorSettings, Tiers> BY_SETTINGS = new ConcurrentHashMap<>();
+    /** World 2's settings: abysses (pits, mountain rings, their aquifer and carver rules). */
     private static final java.util.Set<NoiseGeneratorSettings> ABYSS_SETTINGS = ConcurrentHashMap.newKeySet();
+    /** Settings generated with the deep bands: World 2's and every deep world's ({@code maxy:deep_*}). */
+    private static final java.util.Set<NoiseGeneratorSettings> DEEP_SETTINGS = ConcurrentHashMap.newKeySet();
 
     static {
         BIOME_SOURCES.register("tiered", () -> TieredBiomeSource.CODEC);
@@ -117,17 +120,37 @@ public final class MaxYWorldTypes {
     public static void bind(RegistryAccess registries, long seed) {
         BY_SETTINGS.clear();
         ABYSS_SETTINGS.clear();
+        DEEP_SETTINGS.clear();
         var noiseSettings = registries.registryOrThrow(Registries.NOISE_SETTINGS);
         noiseSettings.getOptional(LAYERED).ifPresent(settings -> BY_SETTINGS.put(settings, LAYERED_TIERS));
         noiseSettings.getOptional(ABYSS).ifPresent(settings -> {
             ABYSS_SETTINGS.add(settings);
+            DEEP_SETTINGS.add(settings);
             com.maxy.api.MaxYApi.registerColumnNoiseWindow(ABYSS, abyssWindow(settings));
         });
+        // The deep worlds: vanilla's overworld router moved down to their depth, no abysses. Their column window is vanilla's.
+        for (var entry : noiseSettings.entrySet()) {
+            ResourceLocation id = entry.getKey().location();
+            if (MaxYMod.MODID.equals(id.getNamespace()) && id.getPath().startsWith(DEEP_PREFIX)) {
+                DEEP_SETTINGS.add(entry.getValue());
+                com.maxy.api.MaxYApi.registerColumnNoiseWindow(entry.getKey(),
+                        com.maxy.section.generation.VanillaColumnWindows.overworldLike(entry.getValue()));
+            }
+        }
         Abyss.bind(seed);
     }
 
+    /** Id prefix of the deep worlds' dimension types and noise settings ({@code maxy:deep_<depth>}). */
+    public static final String DEEP_PREFIX = "deep_";
+
+    /** Whether {@code settings} are World 2's (its abysses apply). */
     public static boolean isAbyss(NoiseGeneratorSettings settings) {
         return ABYSS_SETTINGS.contains(settings);
+    }
+
+    /** Whether {@code settings} generate the deep bands below vanilla's minimum (World 2, or a deep world). */
+    public static boolean isDeep(NoiseGeneratorSettings settings) {
+        return DEEP_SETTINGS.contains(settings);
     }
 
     /** Whether {@code level} is World 2, by its dimension type id (both sides, any LevelReader). */
@@ -274,8 +297,9 @@ public final class MaxYWorldTypes {
      */
     @Nullable
     public static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
-        if (isAbyss(settings)) {
-            return DeepBands.fluid(settings.seaLevel(), new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid()));
+        if (isDeep(settings)) {
+            return DeepBands.fluid(settings.seaLevel(), new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid()),
+                    settings.noiseSettings().minY());
         }
         Tiers tiers = tiers(settings);
         if (tiers == null) {

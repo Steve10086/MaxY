@@ -29,7 +29,7 @@ final class FogVisibility implements FogMeasure.View {
         int index = y - this.level.getMinSection();
         if (ReceivedSections.received(x, z, index)) {
             boolean air = this.level.getChunkSource().getChunk(x, z, false) instanceof LevelChunk chunk
-                    && chunk.getSection(index).hasOnlyAir();
+                    && com.maxy.section.ColumnSections.readOnlySection(chunk, index).hasOnlyAir();
             return air ? FogGrowth.Sight.AIR : FogGrowth.Sight.ARRIVED;
         }
         int top = this.surfaceTop(x, z);
@@ -45,7 +45,7 @@ final class FogVisibility implements FogMeasure.View {
             return com.maxy.section.VisibilityOrder.ALL_FACES;
         }
         return this.level.getChunkSource().getChunk(x, z, false) instanceof LevelChunk chunk
-                ? SectionFaceCache.openFaces(chunk.getSection(index))
+                ? SectionFaceCache.openFaces(com.maxy.section.ColumnSections.readOnlySection(chunk, index))
                 : 0;
     }
 
@@ -56,7 +56,7 @@ final class FogVisibility implements FogMeasure.View {
             return 0;
         }
         return this.level.getChunkSource().getChunk(x, z, false) instanceof LevelChunk chunk
-                ? SectionFaceCache.blockFaces(chunk.getSection(index))
+                ? SectionFaceCache.blockFaces(com.maxy.section.ColumnSections.readOnlySection(chunk, index))
                 : 0;
     }
 

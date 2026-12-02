@@ -1,7 +1,6 @@
 package com.maxy.network;
 
-import java.util.BitSet;
-
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
 
@@ -9,26 +8,36 @@ import net.minecraft.world.level.ChunkPos;
  * Client: which sections of each column the server has sent (MaxY sends a section once it is
  * loaded, i.e. generated). A section of the view that has not arrived is a gap the client's fog
  * covers (FrontierFog). A column without an entry was not received at all; a column received
- * through a plain vanilla chunk packet has every section. Client thread only.
+ * through a plain vanilla chunk packet has every section. Sections are named by their vanilla index
+ * (Y - minSection) and kept as a set of the indexes that arrived, so a column costs what it received, not the
+ * dimension's height. Client thread only.
  */
 public final class ReceivedSections {
     /** Marks a column whose every section arrived (a vanilla chunk packet). */
-    private static final BitSet ALL = new BitSet(0);
-    private static final Long2ObjectOpenHashMap<BitSet> COLUMNS = new Long2ObjectOpenHashMap<>();
+    private static final IntOpenHashSet ALL = new IntOpenHashSet(0);
+    private static final Long2ObjectOpenHashMap<IntOpenHashSet> COLUMNS = new Long2ObjectOpenHashMap<>();
 
     private ReceivedSections() {
+    }
+
+    private static void set(IntOpenHashSet column, int index, boolean loaded) {
+        if (loaded) {
+            column.add(index);
+        } else {
+            column.remove(index);
+        }
     }
 
     /** A MaxY chunk packet: section indices with their loaded flag; a full snapshot replaces the column. */
     public static void chunkPacket(ChunkPos pos, boolean full, int[] indices, byte[] flags, byte loadedFlag) {
         long key = pos.toLong();
-        BitSet column = full ? null : COLUMNS.get(key);
+        IntOpenHashSet column = full ? null : COLUMNS.get(key);
         if (column == null || column == ALL) {
-            column = new BitSet();
+            column = new IntOpenHashSet();
             COLUMNS.put(key, column);
         }
         for (int entry = 0; entry < indices.length && entry < flags.length; entry++) {
-            column.set(indices[entry], (flags[entry] & loadedFlag) != 0);
+            set(column, indices[entry], (flags[entry] & loadedFlag) != 0);
         }
     }
 
@@ -40,7 +49,7 @@ public final class ReceivedSections {
     /** One section of a column the client has (SectionBatchPayload). */
     public static void section(int chunkX, int chunkZ, int sectionIndex, boolean loaded) {
         long key = ChunkPos.asLong(chunkX, chunkZ);
-        BitSet column = COLUMNS.get(key);
+        IntOpenHashSet column = COLUMNS.get(key);
         if (column == ALL) {
             if (loaded) {
                 return;
@@ -48,10 +57,10 @@ public final class ReceivedSections {
             column = null;
         }
         if (column == null) {
-            column = new BitSet();
+            column = new IntOpenHashSet();
             COLUMNS.put(key, column);
         }
-        column.set(sectionIndex, loaded);
+        set(column, sectionIndex, loaded);
     }
 
     public static void dropColumn(ChunkPos pos) {
@@ -68,8 +77,8 @@ public final class ReceivedSections {
      */
     public static int[] counts(int centerX, int centerZ, int beyond) {
         int[] counts = new int[4];
-        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<BitSet> entry : COLUMNS.long2ObjectEntrySet()) {
-            int sections = entry.getValue() == ALL ? 0 : entry.getValue().cardinality();
+        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<IntOpenHashSet> entry : COLUMNS.long2ObjectEntrySet()) {
+            int sections = entry.getValue() == ALL ? 0 : entry.getValue().size();
             counts[0]++;
             counts[1] += sections;
             int x = ChunkPos.getX(entry.getLongKey());
@@ -93,7 +102,7 @@ public final class ReceivedSections {
             // The camera can be below the level (falling into the void, a teleport's first frames).
             return false;
         }
-        BitSet column = COLUMNS.get(ChunkPos.asLong(chunkX, chunkZ));
-        return column != null && (column == ALL || column.get(sectionIndex));
+        IntOpenHashSet column = COLUMNS.get(ChunkPos.asLong(chunkX, chunkZ));
+        return column != null && (column == ALL || column.contains(sectionIndex));
     }
 }

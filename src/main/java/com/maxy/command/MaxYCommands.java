@@ -582,6 +582,7 @@ public final class MaxYCommands {
         net.minecraft.world.level.levelgen.structure.BoundingBox box = net.minecraft.world.level.levelgen.structure.BoundingBox.fromCorners(
                 net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "from"),
                 net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(context, "to"));
+        long started = System.nanoTime();
         int count = SectionRuntime.generatingReads(box.minY(), box.maxY(), () -> {
             int found = 0;
             for (net.minecraft.core.BlockPos pos : net.minecraft.core.BlockPos.betweenClosed(
@@ -592,7 +593,8 @@ public final class MaxYCommands {
             }
             return found;
         });
-        context.getSource().sendSuccess(() -> Component.literal("MaxY count " + block + ": " + count), false);
+        long millis = (System.nanoTime() - started) / 1_000_000L;
+        context.getSource().sendSuccess(() -> Component.literal("MaxY count " + block + ": " + count + " (" + millis + " ms)"), false);
         return count;
     }
 

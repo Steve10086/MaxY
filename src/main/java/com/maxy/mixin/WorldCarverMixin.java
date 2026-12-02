@@ -36,7 +36,7 @@ public abstract class WorldCarverMixin {
             net.minecraft.world.level.levelgen.carver.CarverConfiguration config, net.minecraft.core.BlockPos pos,
             net.minecraft.world.level.levelgen.Aquifer aquifer,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.world.level.block.state.BlockState> cir) {
-        if (!com.maxy.world.DeepBands.active()) {
+        if (!com.maxy.world.DeepBands.pits()) {
             return;
         }
         net.minecraft.world.level.block.state.BlockState state = cir.getReturnValue();

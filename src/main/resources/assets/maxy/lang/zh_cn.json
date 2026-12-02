@@ -7,5 +7,8 @@
   "maxy.fog.on": "MaxY 雾气：开",
   "maxy.fog.off": "MaxY 雾气：关",
   "maxy.configuration.outerFog": "外围雾气",
-  "maxy.configuration.gapFog": "方块雾气"
+  "maxy.configuration.gapFog": "方块雾气",
+  "maxy.createWorld.depth": "世界深度：%s",
+  "maxy.createWorld.depth.vanilla": "原版 (-64)",
+  "maxy.createWorld.depth.info": "主世界向 y 0 以下延伸多深。低于原版最低点的部分按世界 2 在 -64 以下的方式生成（不含深渊），地面以上不变。仅适用于基于原版主世界的世界类型。"
 }

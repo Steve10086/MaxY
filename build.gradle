@@ -82,6 +82,10 @@ neoForge {
             if (project.hasProperty('maxyWindowCap')) {
                 systemProperty 'maxy.windowCap', project.property('maxyWindowCap').toString()
             }
+            // Dev: opens the create-world screen by itself, drives the depth slider and checks the overworld it makes.
+            if (project.hasProperty('maxyCreateWorldProbe')) {
+                systemProperty 'maxy.createWorldProbe', 'true'
+            }
             if (project.hasProperty('maxyCommandWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyCommandWorld').toString()
                 systemProperty 'maxy.commandRunner', 'true'

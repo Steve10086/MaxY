@@ -394,7 +394,7 @@ public final class MaxYClientLightCommand {
             return null;
         }
 
-        return chunk.getSection(index);
+        return com.maxy.section.ColumnSections.readOnlySection(chunk, index);
     }
 
     @Nullable

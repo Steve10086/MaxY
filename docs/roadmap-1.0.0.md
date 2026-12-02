@@ -122,6 +122,21 @@
 - 仍未测：玩家在垂直方向上移动（walk 只水平移动，地形都在 -1664 到 384）；列在不同高度的两名玩家；保存后重启再加载（walk 的释放阶段会卸载保存，但没有重新加载）；客户端（A5）。
 - 全量 GameTest 189 项，只有已知会间歇失败的 `viewStepsAcrossBoundaryWithoutReloadingSections` 失败（本轮 3 次运行里有 3 次失败，次数 1、17、20，关掉重打包的对照里也失败，原因没有查）。
 
+**深度可变的默认世界（2026-12-02）**：
+- 创建世界的 World 标签页（种子下面）有深度滑条，7 档：原版（-64）和 -2,048、-8,192、-32,768、-131,072、-524,288、-1,000,000（即高度曲线测过的高度的一半）。选一档后，基于原版主世界设置的世界类型的主世界换成 `maxy:deep_<深度>`（维度类型加噪声设置）；世界类型改变会重置维度，已选深度会被套回去；平坦、巨型生物群系、放大化、调试、自定义的世界类型滑条不可用。深度写在存档的维度类型和噪声设置引用里，不需要额外保存。
+- 数据：`scripts/make-deep-data.py` 从 abyss 的数据生成六档的 `dimension_type/deep_*.json` 和 `worldgen/noise_settings/deep_*.json`。abyss 与原版 overworld 设置只差三处（噪声的 `min_y`/`height`，`final_density` 和 `initial_density_without_jaggedness` 里底部斜坡的 `y_clamped_gradient` 锚点，`final_density` 外面的 `maxy:abyss` 包装），深度世界就是原版设置加上：范围 [-深度, 320)、底部斜坡锚在新底部、不带深渊包装。
+- 生成：低于原版最低点的部分沿用世界 2 在 -64 以下的流程（`DeepBands`：按 64 格带重复的特征、矿脉、岩浆、雕刻），地面以上不变。`MaxYWorldTypes.isAbyss`（深渊的坑、山环、aquifer 和雕刻规则）与新的 `isDeep`（深层带）拆开，深渊的特殊处理独立；`DeepBands.WORLD_BOTTOM` 不再写死 -1664，取噪声范围的最小值；`DeepBands.pits()` 区分两种上下文。
+- 实测（`Deep 8192`、`Deep 1000000`，同一水平位置，`maxy count`）：-64 以下一直是深板岩加洞穴加矿石，到 -999,900 仍有钻石和铁矿，不是空气；每个深度带第一次生成约 230 到 460 毫秒（第一次预热 1861），从 -64 到 -999,900 持平。
+- 已知：两个深度的世界在 y=0 到 15 带里同一水平位置的方块数有极小差别（石头 2291 对 2292，深板岩 834 对 832），其余带完全一致，没有查原因，可能是某个生成步骤仍读了世界底部或高度。
+- 开发探针：`-PmaxyCreateWorldProbe` 让客户端自己打开创建世界界面并拖动滑条，记录每档生成的维度；`scripts/make-deep-world.py`、`CMD`/`SAVE`/`NOSNAP` 环境变量让 `server-walk.sh` 在深度世界上跑命令。
+
+**A5 客户端稀疏区块（2026-12-02，进行中）**：
+- 做法：`ColumnSections.sparseFor` 扩到客户端——维度类型在 `maxy` 命名空间下的 `ClientLevel`，区块用服务端同一套 `SectionTable`（按 Y 的稀疏表）。原版服务器和普通世界仍是整列数组（原版包带全部区段）。
+- 客户端里原来按整列循环的位置：`ClientPacketListener.enableChunkLight`、`queueLightRemoval`（两个循环，遗忘一个区块时）改成只处理持有的区段（`ClientSparse`，`ClientSkyDataMixin`）；原版区块包（没有 MaxY 区段条目）进稀疏区块时按顺序读出，空气不保留；服务端标为未加载的区段，稀疏区块不持有（读起来是空气），渲染器会重新网格化它；`ReceivedSections` 从按下标的 `BitSet` 改为稀疏整数集合；`FogVisibility`、`SectionDebugRenderer`、`MaxYClientLightCommand` 的区段读取改为只读（不分配）；稀疏区块里缺失区段的生物群系读取不分配。
+- Sodium 0.6.13（`SodiumSparseMixin`，`@Pseudo`）：`RenderSectionManager.onChunkAdded`/`onChunkRemoved` 原来对 `minSection..maxSection` 每个 Y 建/删一个渲染区段（深度 -1,000,000 的世界每个区块 62,500 个），改成只为持有的区段建，并记录已建的以便删除；`scheduleRebuild` 让渲染区段跟随持有的区段（晚到的区段补建，已不持有的删掉）；`onSectionAdded`、`LevelSlice.prepare`、`ClonedChunkSectionCache.clone` 里的 `getSections()[下标]` 通过 `SodiumSections` 取区段。Iris 的区段读取走 Sodium 这一路，没有单独的读取。
+- 实测（`scripts/client-probe.sh`，开发客户端，`/maxyclientsparse`）：abyss 世界（高度 2048）：559 个区块全部稀疏，持有 8,950 个区段（整列数组长度总和 0），Sodium 渲染区段 8,950。`Deep 1000000`（高度 1,000,320）：709 个区块，持有 9,182，渲染区段 9,182，整列数组 0（整列分配需要约 4,400 万个区段）。传送到 -500,000 后：2,172 个区块，持有 382，渲染区段 382，无异常（第一次实测渲染区段 12,783 远多于持有 491，原因是被服务端卸载的区段没有删渲染区段，已修）。
+- 还没测或已知不处理：画面是否与整列版本一致（Sodium 的可见性遍历只经过已存在的渲染区段，原来未加载区段是空占位，遍历会穿过，现在不存在——要看空洞后面的地形是否还被渲染）；稀疏客户端区块不再预先把未加载区段的光照状态标成空；原版渲染器的 `ViewArea` 在深度世界里仍按整列高度分配（只有 Sodium 能用）；`handleChunksBiomes` 的 Y 循环（只在服务端推送群系变更时触发）；客户端退出世界时集成服务器的卸载循环在 `ChunkMap.processUnloads` 里长时间占用 CPU（两次探针里 40 秒后仍未退出，探针脚本会强制结束；与本次客户端改动无关的服务端路径，没有用改动前的代码对照，未确认是否早已存在）。
+
 ### A2 列 facade 窗口化（核心工作量）
 
 现在 `LevelChunk.sections` 长度 = `getSectionsCount()`。无限高时必须改为**每列一个动态窗口**：

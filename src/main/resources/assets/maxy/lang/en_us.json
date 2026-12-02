@@ -25,5 +25,8 @@
   "maxy.view_ring.far.tooltip": "Past the outer ring, only the surface is loaded out to this distance.",
   "key.maxy.fog": "Toggle MaxY Fog",
   "maxy.fog.on": "MaxY fog: ON",
-  "maxy.fog.off": "MaxY fog: OFF"
+  "maxy.fog.off": "MaxY fog: OFF",
+  "maxy.createWorld.depth": "World depth: %s",
+  "maxy.createWorld.depth.vanilla": "Vanilla (-64)",
+  "maxy.createWorld.depth.info": "How far below y 0 the overworld goes. Below vanilla's bottom the world is generated like World 2 below -64 (no abysses); above ground nothing changes. Only for worlds built on vanilla's overworld."
 }

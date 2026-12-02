@@ -18,14 +18,14 @@ LOG="$REPO/run/logs/save-quit-heap-$LABEL-$(date +%H%M%S).log"
 mkdir -p "$OUT" "$REPO/run/logs"
 
 rm -rf "$DIR" && mkdir -p "$DIR/config" "$DIR/world"
-cp -r "run/saves/Abyss H$HEIGHT/." "$DIR/world/"
+cp -r "run/saves/${SAVE:-Abyss H$HEIGHT}/." "$DIR/world/"
 cp run/config/*.toml "$DIR/config/" 2>/dev/null
 printf '#MaxY view rings in chunks\nfar=14\nouter=8\n' > "$DIR/config/maxy-view-rings.properties"
 echo "eula=true" > "$DIR/eula.txt"
 { grep -v "^level-name\|^view-distance\|^online-mode\|^spawn-protection" run/server.properties; echo "level-name=world"; echo "view-distance=14"; echo "online-mode=false"; echo "spawn-protection=0"; } > "$DIR/server.properties"
 
 MAXY_WALK_RINGS=6,8,14 ./gradlew.bat runServer --console=plain "-PmaxyServerDir=$DIR" \
-    "-PmaxyServerCommand=maxy viewwalk 760000 200000 6 16 60" > "$LOG" 2>&1 &
+    "-PmaxyServerCommand=${CMD:-maxy viewwalk 760000 200000 6 16 60}" > "$LOG" 2>&1 &
 RUNNER=$!
 alive() { kill -0 "$RUNNER" 2>/dev/null; }
 
@@ -48,6 +48,11 @@ snapshot() {  # name pattern
     for n in 1 2 3; do "$JDK/jstack.exe" "$GAME" > "$OUT/$LABEL-$1.stack$n" 2>&1; sleep 1; done
     { "$JDK/jcmd.exe" "$GAME" GC.heap_info; "$JDK/jcmd.exe" "$GAME" GC.class_histogram; } > "$OUT/$LABEL-$1.txt" 2>&1
 }
+if [ -n "${NOSNAP:-}" ]; then   # a one-shot command run (CMD): no walk to sample
+    for ((waited = 0; waited < ${DEADLINE:-720}; waited += 2)); do alive || break; sleep 2; done
+    alive && { taskkill //PID "$GAME" //F //T > /dev/null 2>&1; taskkill //PID "$RUNNER" //F //T > /dev/null 2>&1; }
+    echo "server run $LABEL ($HEIGHT) ended; log $LOG"; exit 0
+fi
 snapshot start "VIEWTEST walk start"
 # Server-thread samples while the walker walks (SAMPLES x 2 s): where its time goes, by frame, in run/heap/<label>-walk.stacks.
 for ((i = 0; i < ${SAMPLES:-25}; i++)); do

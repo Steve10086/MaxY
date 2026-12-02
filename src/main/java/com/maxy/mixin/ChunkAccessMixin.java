@@ -350,6 +350,9 @@ public abstract class ChunkAccessMixin implements com.maxy.section.generation.No
                 } else if (this.levelHeightAccessor instanceof LevelChunk wrapped && wrapped.getLevel() instanceof ServerLevel wrappedLevel) {
                     level = wrappedLevel;
                 } else {
+                    // A sparse client chunk holds none there: the section is not loaded (default biome, no allocation).
+                    cir.setReturnValue(ColumnSections.readOnlySection(self, sectionY - self.getMinSection())
+                            .getNoiseBiome(x & 3, clampedY & 3, z & 3));
                     return;
                 }
             }

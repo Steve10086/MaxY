@@ -123,7 +123,11 @@ public final class SectionBatchClient {
                     chunk.removeBlockEntity(pos);
                 }
             }
-            com.maxy.section.ColumnSections.install(chunk, update.sectionY(), update.section());
+            if ((update.flags() & SectionBatchPayload.LOADED) == 0 && com.maxy.section.ColumnSections.isSparse(chunk)) {
+                com.maxy.section.ColumnSections.release(chunk, update.sectionY());
+            } else {
+                com.maxy.section.ColumnSections.install(chunk, update.sectionY(), update.section());
+            }
             com.maxy.network.ReceivedSections.section(chunkX, chunkZ, index, (update.flags() & SectionBatchPayload.LOADED) != 0);
         }
         for (int index = 0; index < heightmapCount; index++) {

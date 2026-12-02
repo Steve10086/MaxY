@@ -114,6 +114,10 @@ public abstract class LevelChunkMixin {
         if (!SectionNetwork.hasSectionEntries(tag)) {
             // A vanilla chunk packet: every section of the column (client fog gaps, ReceivedSections).
             com.maxy.network.ReceivedSections.wholeColumn(((LevelChunk) (Object) this).getPos());
+            if (com.maxy.section.ColumnSections.isSparse((LevelChunk) (Object) this)) {
+                // The buffer holds every section of the column; vanilla's loop over the (empty) array would skip them.
+                com.maxy.client.ClientSparse.readVanillaSections((LevelChunk) (Object) this, buffer);
+            }
             return;
         }
 
@@ -172,7 +176,16 @@ public abstract class LevelChunkMixin {
             }
 
             if ((flags[entry] & SectionNetwork.SECTION_MASK_LOADED) == 0) {
-                com.maxy.section.ColumnSections.install(chunk, chunk.getSectionYFromSectionIndex(index), new LevelChunkSection(biomes));
+                if (com.maxy.section.ColumnSections.isSparse(chunk)) {
+                    // Not loaded: a sparse chunk holds nothing there (it reads as air, like an empty section).
+                    com.maxy.section.ColumnSections.release(chunk, chunk.getSectionYFromSectionIndex(index));
+                    if (chunk.getLevel().isClientSide) {
+                        // The renderer meshes what changed (a chunk packet re-meshes the sections it holds).
+                        com.maxy.client.ClientSparse.sectionReleased(chunk, chunk.getSectionYFromSectionIndex(index));
+                    }
+                } else {
+                    com.maxy.section.ColumnSections.install(chunk, chunk.getSectionYFromSectionIndex(index), new LevelChunkSection(biomes));
+                }
                 continue;
             }
 

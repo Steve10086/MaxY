@@ -38,9 +38,24 @@ public final class DeepBands {
     private DeepBands() {
     }
 
-    /** Whether the current generation step runs with World 2's vanilla bounds. */
+    /** The same bounds for the deep worlds (no abysses): {@link #pits} is false in it. */
+    public static final TierContext.Native CONTEXT_PLAIN =
+            new TierContext.Native(MaxYWorldTypes.Tier.OVERWORLD, 0, VANILLA_BOTTOM, VANILLA_HEIGHT);
+
+    /** Whether the current generation step runs with the deep bands' vanilla bounds (World 2 or a deep world). */
     public static boolean active() {
+        TierContext.Native current = TierContext.current();
+        return current == CONTEXT || current == CONTEXT_PLAIN;
+    }
+
+    /** Whether the current step is World 2's: the rules of its abysses (pits, their walls) apply. */
+    public static boolean pits() {
         return TierContext.current() == CONTEXT;
+    }
+
+    /** The deep bands' context for {@code settings}: World 2's, or the plain one of a deep world. */
+    public static TierContext.Native contextFor(net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings) {
+        return MaxYWorldTypes.isAbyss(settings) ? CONTEXT : CONTEXT_PLAIN;
     }
 
     private static final ThreadLocal<Boolean> LAZY = new ThreadLocal<>();
@@ -107,19 +122,19 @@ public final class DeepBands {
         };
     }
 
-    /** World 2's bottom: the bottom band's lava is the only lava of the deep layer ({@link #fluid}). */
-    public static final int WORLD_BOTTOM = -1664;
+    // The world's bottom is the noise range's minimum (World 2: -1664, a deep world: its depth): the bottom band's lava is the
+    // only lava of the deep layer ({@link #fluid}).
 
     /**
      * Vanilla's fluid picker (sea; lava below -54) with the lava repeated at the bottom of every
      * band, but only in the world's bottom band: the lava of every other band is cancelled (sea
      * instead), so the deepened layers above the bottom carry no lava lakes.
      */
-    public static Aquifer.FluidPicker fluid(int seaLevel, Aquifer.FluidStatus sea) {
+    public static Aquifer.FluidPicker fluid(int seaLevel, Aquifer.FluidStatus sea, int worldBottom) {
         return (x, y, z) -> {
             if (y < 0 && y < seaLevel) {
                 int bandBottom = Math.floorDiv(y, BAND) * BAND;
-                if (bandBottom == WORLD_BOTTOM && y < bandBottom + LAVA) {
+                if (bandBottom == worldBottom && y < bandBottom + LAVA) {
                     return new Aquifer.FluidStatus(bandBottom + LAVA, Blocks.LAVA.defaultBlockState());
                 }
             }

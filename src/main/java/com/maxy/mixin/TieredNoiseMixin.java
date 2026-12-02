@@ -57,7 +57,7 @@ public final class TieredNoiseMixin {
                 PositionalRandomFactory random, Operation<NoiseChunk.BlockStateFiller> original,
                 @Local(argsOnly = true) NoiseGeneratorSettings settings) {
             NoiseChunk.BlockStateFiller veins = original.call(toggle, ridged, gap, random);
-            return MaxYWorldTypes.isAbyss(settings) ? DeepBands.foldVeins(veins) : veins;
+            return MaxYWorldTypes.isDeep(settings) ? DeepBands.foldVeins(veins) : veins;
         }
     }
 
@@ -70,11 +70,11 @@ public final class TieredNoiseMixin {
                 net.minecraft.world.level.chunk.ChunkAccess chunk, net.minecraft.world.level.levelgen.GenerationStep.Carving step,
                 Operation<Void> original) {
             if (TierContext.current() != null
-                    || !MaxYWorldTypes.isAbyss(((NoiseBasedChunkGenerator) (Object) this).generatorSettings().value())) {
+                    || !MaxYWorldTypes.isDeep(((NoiseBasedChunkGenerator) (Object) this).generatorSettings().value())) {
                 original.call(region, seed, random, biomes, structures, chunk, step);
                 return;
             }
-            TierContext.set(DeepBands.CONTEXT);
+            TierContext.set(DeepBands.contextFor(((NoiseBasedChunkGenerator) (Object) this).generatorSettings().value()));
             try {
                 original.call(region, seed, random, biomes, structures, chunk, step);
             } finally {
