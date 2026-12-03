@@ -15,10 +15,11 @@ import net.minecraft.world.level.levelgen.NoiseChunk;
  * World 2's deep layer: below y 0 down to the world's bottom it repeats vanilla's deepslate band
  * [-64, 0) every {@link #BAND} blocks. Generation steps written for vanilla heights see vanilla's
  * height bounds ({@link #CONTEXT}: anchors such as "above bottom" resolve against -64, not the
- * world's bottom), and what they place in the band is repeated into every band below:
+ * world's bottom), and the deep layer is filled like this:
  * <ul>
- *   <li>features placed by height range (ores, geodes, dungeons, cave decoration), each copy at
- *   its own random spot in the chunk ({@link #repeat});</li>
+ *   <li>features placed by height range (ores, geodes, dungeons, cave decoration): vanilla's own
+ *   heights down to -64, and below that every level has the density vanilla has at -64
+ *   ({@link #bottomDensity}), each copy at its own random spot ({@link #copy});</li>
  *   <li>ore veins ({@link #foldVeins}), each band at its own horizontal offset;</li>
  *   <li>lava: the bottom {@link #LAVA} blocks of every band are lava level ({@link #fluid}).</li>
  * </ul>
@@ -83,27 +84,73 @@ public final class DeepBands {
         return LAZY.get() != null;
     }
 
-    /** Whether a height-range position of vanilla's band is repeated into the bands below. */
-    public static boolean repeats(int y) {
-        return y >= VANILLA_BOTTOM && y < 0;
-    }
+    private static final java.util.Map<net.minecraft.world.level.levelgen.placement.HeightRangePlacement, Double> DENSITY =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final int DENSITY_SAMPLES = 1 << 18;
 
-    /** Band {@code k} (1 = the band right below vanilla's) copy of {@code pos}, at a random spot of its chunk. */
-    public static BlockPos copy(BlockPos pos, int k, RandomSource random) {
-        return new BlockPos((pos.getX() & ~15) + random.nextInt(16), pos.getY() - k * BAND, (pos.getZ() & ~15) + random.nextInt(16));
-    }
-
-    /** {@code pos} and, if it lies in vanilla's band, a copy in every band below down to {@code minY}. */
-    public static Stream<BlockPos> repeat(BlockPos pos, RandomSource random, int minY) {
-        if (pos.getY() < VANILLA_BOTTOM || pos.getY() >= 0) {
-            return Stream.of(pos);
+    /**
+     * The share of a height range's attempts that vanilla puts at one level of its bottom, y {@link #VANILLA_BOTTOM}
+     * (how often its provider answers that height). Below vanilla's depth every level has this density, whatever the
+     * world's depth: a feature that thins out at vanilla's bottom is not placed deeper, one that is densest there stays
+     * as dense. Measured from the provider (the range's anchors are resolved against vanilla's bounds by the
+     * generation context in force), once per placement.
+     */
+    public static double bottomDensity(net.minecraft.world.level.levelgen.placement.HeightRangePlacement placement,
+            net.minecraft.world.level.levelgen.placement.PlacementContext context) {
+        synchronized (DENSITY) {
+            Double known = DENSITY.get(placement);
+            if (known != null) {
+                return known;
+            }
         }
+        net.minecraft.world.level.levelgen.heightproviders.HeightProvider provider =
+                ((com.maxy.mixin.HeightRangeAccessor) placement).maxy$height();
+        RandomSource random = new net.minecraft.world.level.levelgen.XoroshiroRandomSource(0x4D617859L);
+        int hits = 0;
+        for (int i = 0; i < DENSITY_SAMPLES; i++) {
+            if (provider.sample(random, context) == VANILLA_BOTTOM) {
+                hits++;
+            }
+        }
+        double density = (double) hits / DENSITY_SAMPLES;
+        DENSITY.put(placement, density);
+        return density;
+    }
+
+    /** Band {@code k} (0 = vanilla's [-64, 0), 1 = the one right below) starts at this height. */
+    public static int bandBottom(int k) {
+        return VANILLA_BOTTOM - k * BAND;
+    }
+
+    /**
+     * How many copies of one attempt fall in a deep band: the band's {@link #BAND} levels at {@code density} each,
+     * the fraction decided by {@code hash} (a hash of the attempt and the band, so every section that asks agrees).
+     */
+    public static int bandCopies(double density, long hash) {
+        double expected = BAND * density;
+        int whole = (int) expected;
+        double unit = (hash >>> 11) * 0x1.0p-53;
+        return whole + (unit < expected - whole ? 1 : 0);
+    }
+
+    /** A copy of an attempt in band {@code k}: a random level of the band, a random spot of the attempt's chunk. */
+    public static BlockPos copy(BlockPos attempt, int k, RandomSource random) {
+        return new BlockPos((attempt.getX() & ~15) + random.nextInt(16), bandBottom(k) + random.nextInt(BAND),
+                (attempt.getZ() & ~15) + random.nextInt(16));
+    }
+
+    /** {@code pos} and its copies in every band down to {@code minY}, all bands drawn from {@code random} in order. */
+    public static Stream<BlockPos> withCopies(BlockPos pos, double density, RandomSource random, int minY) {
         List<BlockPos> copies = new ArrayList<>();
         copies.add(pos);
-        int chunkX = pos.getX() & ~15;
-        int chunkZ = pos.getZ() & ~15;
-        for (int y = pos.getY() - BAND; y >= minY; y -= BAND) {
-            copies.add(new BlockPos(chunkX + random.nextInt(16), y, chunkZ + random.nextInt(16)));
+        for (int k = 1; bandBottom(k) + BAND > minY; k++) {
+            int count = bandCopies(density, random.nextLong());
+            for (int i = 0; i < count; i++) {
+                BlockPos copy = copy(pos, k, random);
+                if (copy.getY() >= minY) {
+                    copies.add(copy);
+                }
+            }
         }
         return copies.stream();
     }

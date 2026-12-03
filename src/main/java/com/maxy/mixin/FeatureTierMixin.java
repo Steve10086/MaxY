@@ -71,7 +71,10 @@ public final class FeatureTierMixin {
             Stream<BlockPos> positions = original.call(context, random, pos);
             if (DeepBands.active() && !DeepBands.lazy()) {
                 int minY = context.getLevel().getMinBuildHeight();
-                return positions.toList().stream().flatMap(position -> DeepBands.repeat(position, random, minY));
+                double density = DeepBands.bottomDensity((HeightRangePlacement) (Object) this, context);
+                return density <= 0D
+                        ? positions
+                        : positions.toList().stream().flatMap(position -> DeepBands.withCopies(position, density, random, minY));
             }
             TierContext.Native tier = TierContext.current();
             return tier == null || tier.shift() == 0 ? positions : positions.map(position -> position.above(tier.shift()));

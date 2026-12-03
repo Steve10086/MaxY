@@ -179,11 +179,16 @@ public final class SectionRuntimeInvariantGameTests {
                 stepView(runtime, player, there, 5);
                 stepView(runtime, player, here, 5);
             }
-            long churn = (runtime.installCount() - installs) + (runtime.dematerializationCount() - dematerializations);
+            // Only dematerializations count. A section the view holds on both sides of the boundary is never dematerialized
+            // by stepping, so a reload (a dematerialization, then an install) shows here. Installs alone are generation
+            // that lands while the test steps: the ticks run back to back on this thread, columns generate on worker
+            // threads in real time, so settling by ticks cannot wait for them (1 to 20 installs, run to run).
+            long churn = runtime.dematerializationCount() - dematerializations;
             helper.assertTrue(
                     churn == 0,
-                    "A view stepping back and forth over one boundary must not install or dematerialize sections, "
-                            + "but did " + churn + " times in ten cycles (views in the runtime: " + runtime.viewCountForTest() + ", players: " + level.players().size() + ") " + runtime.metadataStatus()); // TEMP diagnostics
+                    "A view stepping back and forth over one boundary must not dematerialize sections (a reload), "
+                            + "but did " + churn + " times in ten cycles (installs meanwhile: " + (runtime.installCount() - installs)
+                            + ", views in the runtime: " + runtime.viewCountForTest() + ", players: " + level.players().size() + ")");
         } finally {
             runtime.removeView(player.getUUID());
             level.getServer().getPlayerList().remove(player);
@@ -191,6 +196,109 @@ public final class SectionRuntimeInvariantGameTests {
             level.getServer().getPlayerList().setViewDistance(serverViewDistance);
         }
         helper.succeed();
+    }
+
+    /**
+     * The light data of a chunk packet asks the light engine only for the light sections around the sections a sparse
+     * chunk holds (ColumnSections.lightCandidates, ClientboundLevelChunkWithLightPacketMixin). It must answer what
+     * vanilla's loop over every light section answers: compared on every chunk of a settled view.
+     */
+    @GameTest(template = "empty", batch = "maxyViewBoundary", timeoutTicks = 2000)
+    @SuppressWarnings("removal")
+    public static void lightPacketOfHeldSectionsEqualsFullLoop(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerLevel tall = level.getServer().getLevel(SectionWorldgenEntry.TALL_DIMENSION);
+        SectionRuntime runtime = tall == null ? null : SectionRuntime.get(tall);
+        if (runtime == null) {
+            helper.fail("dimension maxy:maxy_tall has no section runtime");
+            return;
+        }
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(tall, origin, 4900, VIEW_CHUNK_RADIUS);
+        runtime.forgetAllViewsForTest();
+        for (ServerPlayer other : java.util.List.copyOf(level.players())) {
+            level.removePlayerImmediately(other, Entity.RemovalReason.DISCARDED);
+        }
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
+        setRequestedViewDistance(player, VIEW_CHUNK_RADIUS + 2);
+        runtime.setClientViewRings(player.getUUID(), VIEW_CHUNK_RADIUS, VIEW_CHUNK_RADIUS + 2, VIEW_CHUNK_RADIUS + 2);
+        try {
+            long center = SectionPos.asLong(chunkPos.x, SectionPos.blockToSectionCoord(origin.getY()), chunkPos.z);
+            settle(runtime, player, center);
+            net.minecraft.world.level.lighting.LevelLightEngine engine = tall.getLightEngine();
+            // Generation and lighting run in real time on other threads (and partly on this one's executor): wait, at
+            // most 30 s, until the view's chunks exist and some of them carry light data.
+            for (int round = 0; round < 6000 && !hasLightData(tall, chunkPos, engine); round++) {
+                for (int polled = 0; polled < 1000 && level.getServer().pollTask(); polled++) {
+                    // the server's queued tasks (chunk steps that run on this thread)
+                }
+                tickView(runtime, player, center);
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            int compared = 0;
+            int withData = 0;
+            for (int dx = -VIEW_CHUNK_RADIUS; dx <= VIEW_CHUNK_RADIUS; dx++) {
+                for (int dz = -VIEW_CHUNK_RADIUS; dz <= VIEW_CHUNK_RADIUS; dz++) {
+                    net.minecraft.world.level.chunk.LevelChunk chunk = tall.getChunkSource().getChunkNow(chunkPos.x + dx, chunkPos.z + dz);
+                    if (chunk == null) {
+                        continue;
+                    }
+                    java.util.BitSet candidates = com.maxy.section.ColumnSections.lightCandidates(chunk, engine);
+                    helper.assertTrue(candidates != null, "The chunk at " + chunk.getPos() + " is not sparse");
+                    var full = new net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData(chunk.getPos(), engine, null, null);
+                    var held = new net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData(chunk.getPos(), engine, candidates, candidates);
+                    compared++;
+                    withData += full.getSkyUpdates().size() + full.getBlockUpdates().size() > 0 ? 1 : 0;
+                    helper.assertTrue(full.getSkyYMask().equals(held.getSkyYMask()) && full.getBlockYMask().equals(held.getBlockYMask())
+                                    && full.getEmptySkyYMask().equals(held.getEmptySkyYMask())
+                                    && full.getEmptyBlockYMask().equals(held.getEmptyBlockYMask()),
+                            "Light masks of " + chunk.getPos() + " differ: full sky " + full.getSkyYMask() + " empty " + full.getEmptySkyYMask()
+                                    + ", held sky " + held.getSkyYMask() + " empty " + held.getEmptySkyYMask());
+                    helper.assertTrue(sameLayers(full.getSkyUpdates(), held.getSkyUpdates()) && sameLayers(full.getBlockUpdates(), held.getBlockUpdates()),
+                            "Light layers of " + chunk.getPos() + " differ");
+                }
+            }
+            helper.assertTrue(compared > 0 && withData > 0, "Compared " + compared + " chunks, " + withData + " with light data: nothing was checked");
+        } finally {
+            runtime.removeView(player.getUUID());
+            level.getServer().getPlayerList().remove(player);
+            releaseTestChunk(tall, chunkPos, VIEW_CHUNK_RADIUS);
+        }
+        helper.succeed();
+    }
+
+    /** Whether a chunk of the view has any light data in its light sections (the full loop's answer). */
+    private static boolean hasLightData(ServerLevel level, ChunkPos center, net.minecraft.world.level.lighting.LevelLightEngine engine) {
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkSource().getChunkNow(center.x + dx, center.z + dz);
+                if (chunk != null) {
+                    var data = new net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData(chunk.getPos(), engine, null, null);
+                    if (!data.getSkyUpdates().isEmpty() || !data.getBlockUpdates().isEmpty()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameLayers(java.util.List<byte[]> first, java.util.List<byte[]> second) {
+        if (first.size() != second.size()) {
+            return false;
+        }
+        for (int index = 0; index < first.size(); index++) {
+            if (!java.util.Arrays.equals(first.get(index), second.get(index))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The player's requested view distance (the server reads it for the rings; a fake player's default is 2). */

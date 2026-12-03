@@ -417,6 +417,11 @@ public final class MaxYViewTest {
     private static boolean walking;
     private static ServerPlayer walkPlayer;
     private static double walkX;
+    /** MAXY_WALK_AXIS=y: the walker flies in Y instead of X (MAXY_WALK_DIR=-1 flies down), from the surface. */
+    private static boolean walkVertical;
+    private static double walkY;
+    private static double walkStartY;
+    private static double walkDirection = 1.0D;
     private static double walkStartX;
     private static double walkBlocksPerTick;
     private static long walkStartTick;
@@ -498,6 +503,10 @@ public final class MaxYViewTest {
         }
         walkX = blockX + 0.5D;
         walkStartX = walkX;
+        walkVertical = "y".equalsIgnoreCase(System.getenv("MAXY_WALK_AXIS"));
+        walkDirection = System.getenv("MAXY_WALK_DIR") != null && Integer.parseInt(System.getenv("MAXY_WALK_DIR").trim()) < 0 ? -1.0D : 1.0D;
+        walkY = y;
+        walkStartY = y;
         walkBlocksPerTick = blocksPerSecond / 20.0D;
         walkStartTick = server.getTickCount();
         walkEndTick = walkStartTick + 20L * seconds;
@@ -544,8 +553,13 @@ public final class MaxYViewTest {
     private static void walkStep() {
         long now = server.getTickCount();
         if (now < walkEndTick) {
-            walkX += walkBlocksPerTick;
-            walkPlayer.setPos(walkX, walkPlayer.getY(), walkPlayer.getZ());
+            if (walkVertical) {
+                walkY += walkDirection * walkBlocksPerTick;
+                walkPlayer.setPos(walkX, walkY, walkPlayer.getZ());
+            } else {
+                walkX += walkBlocksPerTick;
+                walkPlayer.setPos(walkX, walkPlayer.getY(), walkPlayer.getZ());
+            }
             // FakePlayer.tick is empty, so vanilla's chunk tracking (ServerPlayer.tick -> ServerChunkCache.move) never
             // follows it: the chunk tickets stayed at the start and the chunks ahead never loaded. A real player's tick does this.
             walkPlayer.serverLevel().getChunkSource().move(walkPlayer);
@@ -556,8 +570,8 @@ public final class MaxYViewTest {
             SectionRuntime.FrontStats front = runtime == null
                     ? new SectionRuntime.FrontStats(0, 0, 0, 0) : runtime.frontStats();
             long searches = runtime == null ? 0 : runtime.visibilitySearchCount();
-            MaxYMod.LOGGER.info("VIEWWALK t={}s x+{} finishedInView/s={} inFlightView={} inFlightTotal={} waiting={} missingInner={} visSearches/20ticks={}",
-                    elapsed / 20, Math.round(walkX - walkStartX), finished - walkFinishedAtLast,
+            MaxYMod.LOGGER.info("VIEWWALK t={}s x+{} y{} finishedInView/s={} inFlightView={} inFlightTotal={} waiting={} missingInner={} visSearches/20ticks={}",
+                    elapsed / 20, Math.round(walkX - walkStartX), Math.round(walkY - walkStartY), finished - walkFinishedAtLast,
                     front.inFlightView(), front.inFlightTotal(), front.waitingView(), front.missingInner(),
                     searches - walkSearchesAtLast);
             walkFinishedAtLast = finished;

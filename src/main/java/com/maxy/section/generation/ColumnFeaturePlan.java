@@ -40,8 +40,7 @@ import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
  * followed by the placement itself (see VanillaSectionFeatureDecoration).
  *
  * <p>Nothing here grows with the column's height: candidates come from vanilla's per-chunk counts,
- * World 2's deep-band copies are one record per vanilla-band position (each section derives its own
- * band's copy), and the modifiers read heightmaps at single positions. Heightmaps are
+ * the deep bands' copies are one record per attempt (each section derives its own band's copies), and the modifiers read heightmaps at single positions. Heightmaps are
  * the column metadata's, so the plan does not depend on which section builds it.</p>
  *
  * <p>Each feature is expanded on its own, the first time a section needs it (a feature its band's
@@ -54,8 +53,9 @@ import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
  *   <li>Unanchored ones (the chain reads blocks before choosing a height, such as
  *   {@code count_on_every_layer}, or never chooses one, such as snow) run in every section,
  *   which keeps only its own band's results.</li>
- *   <li>Deep seeds: a World 2 height-range position in vanilla's deep band; band {@code k} below
- *   has one copy of it, which runs the chain after the height range in that band's section.</li>
+ *   <li>Deep seeds: every attempt of a height range in a deep world with a density at vanilla's bottom; each
+ *   band {@code k} below vanilla's depth gets that many copies of it (DeepBands.bandCopies), which run the chain
+ *   after the height range in the section that holds them.</li>
  * </ul>
  */
 public final class ColumnFeaturePlan {
@@ -78,9 +78,10 @@ public final class ColumnFeaturePlan {
 
     /**
      * {@code index}: the candidate's number within its feature, the key of its own random. {@code
-     * rest}: the first modifier the owning section still runs.
+     * rest}: the first modifier the owning section still runs. {@code density}: only for a deep seed, the
+     * share of the height range's attempts vanilla puts at one level of its bottom (DeepBands.bottomDensity).
      */
-    public record Candidate(int step, int feature, int index, PlacedFeature placed, BlockPos pos, int rest) {
+    public record Candidate(int step, int feature, int index, PlacedFeature placed, BlockPos pos, int rest, double density) {
     }
 
     /** One feature's candidates. */
@@ -99,7 +100,7 @@ public final class ColumnFeaturePlan {
             return this.unanchored;
         }
 
-        /** Deep seeds: {@code pos} is the vanilla-band position, {@code rest} the modifier after the height range. */
+        /** Deep seeds: {@code pos} is the attempt's position, {@code rest} the modifier after the height range. */
         public List<Candidate> deep() {
             return this.deep;
         }
@@ -249,6 +250,7 @@ public final class ColumnFeaturePlan {
         private final PlacedFeature placed;
         private final List<PlacementModifier> modifiers;
         private int next;
+        private int deepNext;
 
         Builder(Features plan, int step, int feature, PlacedFeature placed) {
             this.plan = plan;
@@ -261,7 +263,7 @@ public final class ColumnFeaturePlan {
         /** Depth first, as vanilla's lazily flat-mapped stream consumes the feature random. */
         void expand(PlacementContext context, WorldgenRandom random, BlockPos pos, int at, boolean anchored) {
             if (at == this.modifiers.size() || !COLUMN_MODIFIERS.contains(this.modifiers.get(at).getClass())) {
-                Candidate candidate = new Candidate(this.step, this.feature, this.next++, this.placed, pos, at);
+                Candidate candidate = new Candidate(this.step, this.feature, this.next++, this.placed, pos, at, 0D);
                 if (anchored) {
                     this.plan.anchored.computeIfAbsent(SectionPos.blockToSectionCoord(pos.getY()), ignored -> new ArrayList<>())
                             .add(candidate);
@@ -276,8 +278,14 @@ public final class ColumnFeaturePlan {
             Iterator<BlockPos> positions = modifier.getPositions(context, random, pos).iterator();
             while (positions.hasNext()) {
                 BlockPos position = positions.next();
-                if (modifier.getClass() == HeightRangePlacement.class && DeepBands.active() && DeepBands.repeats(position.getY())) {
-                    this.plan.deep.add(new Candidate(this.step, this.feature, this.next++, this.placed, position, at + 1));
+                if (modifier.getClass() == HeightRangePlacement.class && DeepBands.active()) {
+                    // Every attempt, wherever its height fell: the deep bands' copies are drawn from the density at
+                    // vanilla's bottom, not from where this attempt landed. Numbered apart from the vanilla candidates,
+                    // so those keep vanilla's numbers.
+                    double density = DeepBands.bottomDensity((HeightRangePlacement) modifier, context);
+                    if (density > 0D) {
+                        this.plan.deep.add(new Candidate(this.step, this.feature, this.deepNext++, this.placed, position, at + 1, density));
+                    }
                 }
                 this.expand(context, random, position, at + 1, height);
             }

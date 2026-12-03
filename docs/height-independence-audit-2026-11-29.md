@@ -53,7 +53,7 @@
 |---|---|---|---|---|
 | D1 | `ColumnSections.denseSnapshot` / `denseSnapshotPostProcessing` | 分配整列长度的引用数组（约 4 字节/项），不再分配区段对象 | PROTOCHUNK 保存（未到 FULL 就卸载的区块）、关掉区段网络同步的区块包、光照初始化兜底分支 | 保留。原版序列化器按整列数组写，去掉要改写 `ChunkSerializer.write` 的整个区段循环 |
 | D2 | `ChunkSerializer.read` 的临时数组 | **已处理**：没有存储区段的读取（所有 LEVELCHUNK，MaxY 剥掉了区段负载）数组长度为 0 | 每个区块读取一次 | 仍有整列长度临时数组的只剩带区段数据的 PROTOCHUNK 读取（需要它装区段） |
-| D3 | 原版 `ClientboundLightUpdatePacketData` 构造函数 | 循环 `getLightSectionCount()`，每个光照区段查两次数据层（哈希查找） | 每个发出的区块光照包 | 保留。试过只看已加载区段，GameTest 逐项对比发现漏数据（世界底部的天光层不在“已有区段”里），已回退。要做对需要光照存储按列的数据层索引，而存储每次交换会复制整张表，索引也得跟着复制，代价比这个循环大 |
+| D3 | 原版 `ClientboundLightUpdatePacketData` 构造函数 | 循环 `getLightSectionCount()`，每个光照区段查两次数据层（哈希查找） | 每个发出的区块光照包、每个 `flushLightChanges` 光照包 | 已改（2026-12-03）：稀疏区块的光照包只询问持有区段周围（Y−1..Y+1）和两端的光照区段，`ClientboundLightUpdatePacketDataMixin` 在两个掩码都给出时让整段循环变空、按 `nextSetBit` 直接访问点名区段。早先“只看已加载区段”的版本漏掉底部天光层；这次候选集包含两端，并有 GameTest（`lightPacketOfHeldSectionsEqualsFullLoop`）与完整循环逐项对比 |
 | D4 | 原版 `ChunkSerializer.write` 的光照区段循环 | 每个光照区段取一次数据 | 只有 PROTOCHUNK 保存（LEVELCHUNK 已被 `maxy$skipLightStart/End` 跳过） | 保留，原因同 D3，且缩小范围会让 `isLightOn` 标记与保存的光照不一致 |
 | D6 | `UpgradeData` | `new int[getSectionsCount()][]` | 只在升级旧存档区块时 | 保留，不在常规路径 |
 | D7 | 高度图位宽 | `ceillog2(高度 + 1)`，对数增长 | 每个区块 | 保留（A3）：数组长度固定 256，位宽随高度多一两位 |

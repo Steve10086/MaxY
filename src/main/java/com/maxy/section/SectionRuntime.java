@@ -3558,15 +3558,19 @@ public final class SectionRuntime {
         mark = this.phaseMark(7, mark);
 
         this.lightLifecycle.tick(budgetMs);
+        mark = this.phaseMark(8, mark);
         this.flushPendingSkyLight();
+        mark = this.phaseMark(9, mark);
         this.advanceGeneratedSectionLifecycles();
         this.accessTouchedThisTick.clear();
         this.tickCount++;
         this.flushPendingVisibilityChanges();
         this.flushPendingEntityActivations();
+        mark = this.phaseMark(10, mark);
         this.flushSectionNetwork(true);
+        mark = this.phaseMark(11, mark);
         this.flushLightChanges();
-        this.phaseMark(8, mark);
+        this.phaseMark(12, mark);
         this.lastTickNanos = System.nanoTime() - startNanos;
         if (DIAG && this.tickCount % 10 == 0) {
             this.logDiagnostics();
@@ -3618,7 +3622,7 @@ public final class SectionRuntime {
 
     /** The tick() phases, in the order tick() runs them (see phaseMark). */
     private static final String[] TICK_PHASES = {
-        "views", "purgeAndRunUpdates", "generation", "materialize", "changedApply", "visibility", "admit", "unloads", "flush"};
+        "views", "purgeAndRunUpdates", "generation", "materialize", "changedApply", "visibility", "admit", "unloads", "lightLifecycle", "pendingSky", "lifecycles", "network", "lightChanges"};
     private final long[] tickPhaseNanos = new long[TICK_PHASES.length];
 
     /** Adds the time since {@code mark} to a phase; returns now, the mark of the next phase. */

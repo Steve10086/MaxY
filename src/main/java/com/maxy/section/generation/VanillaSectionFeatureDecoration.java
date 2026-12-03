@@ -211,6 +211,8 @@ public final class VanillaSectionFeatureDecoration {
         int bandMin = SectionPos.sectionToBlockCoord(sectionY);
         int bandMax = bandMin + 15;
         int levelMinY = this.session.level().getMinBuildHeight();
+        // The deep band this section lies in (1 = right below vanilla's [-64, 0)); 0 = not in one.
+        int deepBand = Math.max(0, -Math.floorDiv(bandMin, DeepBands.BAND) - 1);
 
         // Vanilla iterates only the features of the biomes around the chunk; a candidate of a
         // feature no biome around this band lists cannot pass its biome filter here (or, without a
@@ -232,16 +234,20 @@ public final class VanillaSectionFeatureDecoration {
                 for (ColumnFeaturePlan.Candidate candidate : features.unanchored()) {
                     jobs.add(new Job(candidate, candidate.pos(), 1L + sectionY, true));
                 }
-                for (ColumnFeaturePlan.Candidate candidate : features.deep()) {
-                    // The one band k >= 1 whose copy of this vanilla-band height lies in this section.
-                    int y = candidate.pos().getY();
-                    int k = Math.max(1, Math.floorDiv(y - bandMax + DeepBands.BAND - 1, DeepBands.BAND));
-                    int copyY = y - k * DeepBands.BAND;
-                    if (copyY < bandMin || copyY > bandMax || copyY < levelMinY) {
-                        continue;
+                if (deepBand >= 1) {
+                    for (ColumnFeaturePlan.Candidate candidate : features.deep()) {
+                        int copies = DeepBands.bandCopies(candidate.density(), copyHash(decorationSeed, candidate, deepBand));
+                        if (copies == 0) {
+                            continue;
+                        }
+                        RandomSource copyRandom = candidateRandom(decorationSeed, candidate, Long.MIN_VALUE + deepBand);
+                        for (int copyIndex = 0; copyIndex < copies; copyIndex++) {
+                            BlockPos copy = DeepBands.copy(candidate.pos(), deepBand, copyRandom);
+                            if (copy.getY() >= bandMin && copy.getY() <= bandMax && copy.getY() >= levelMinY) {
+                                jobs.add(new Job(candidate, copy, -1L - deepBand * 1024L - copyIndex, false));
+                            }
+                        }
                     }
-                    BlockPos copy = DeepBands.copy(candidate.pos(), k, candidateRandom(decorationSeed, candidate, Long.MIN_VALUE + k));
-                    jobs.add(new Job(candidate, copy, -1L - k, false));
                 }
             }
         }
@@ -322,6 +328,14 @@ public final class VanillaSectionFeatureDecoration {
             .thenComparingInt(job -> job.candidate().feature())
             .thenComparingInt(job -> job.candidate().index())
             .thenComparingLong(Job::salt);
+
+    /** How many copies a deep seed has in a band: decided by a hash of the seed and the band, the same in every section. */
+    private static long copyHash(long decorationSeed, ColumnFeaturePlan.Candidate candidate, int band) {
+        long seed = RandomSupport.mixStafford13(decorationSeed + candidate.step());
+        seed = RandomSupport.mixStafford13(seed + candidate.feature());
+        seed = RandomSupport.mixStafford13(seed + candidate.index());
+        return RandomSupport.mixStafford13(seed + 0x5DEECE66DL * band);
+    }
 
     private static RandomSource candidateRandom(long decorationSeed, ColumnFeaturePlan.Candidate candidate, long salt) {
         long seed = RandomSupport.mixStafford13(decorationSeed + candidate.step());

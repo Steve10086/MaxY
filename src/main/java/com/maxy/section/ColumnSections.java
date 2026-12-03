@@ -189,6 +189,31 @@ public final class ColumnSections {
         return dense;
     }
 
+    /**
+     * The light sections that can hold data for a sparse chunk (the light packet asks only for these), or null for a
+     * dense chunk: the ones around each held section, and the two ends of the column (the bottom sky layer, the open
+     * sky above the top).
+     */
+    @Nullable
+    public static java.util.BitSet lightCandidates(ChunkAccess chunk, net.minecraft.world.level.lighting.LevelLightEngine engine) {
+        SectionTable table = table(chunk);
+        if (table == null) {
+            return null;
+        }
+        int count = engine.getLightSectionCount();
+        int minLight = engine.getMinLightSection();
+        java.util.BitSet candidates = new java.util.BitSet(count);
+        candidates.set(0);
+        candidates.set(count - 1);
+        for (int sectionY : table.ys()) {
+            int index = sectionY - minLight;
+            for (int near = Math.max(0, index - 1); near <= Math.min(count - 1, index + 1); near++) {
+                candidates.set(near);
+            }
+        }
+        return candidates;
+    }
+
     /** A full-height post-processing array for a vanilla consumer (a PROTOCHUNK save); the lists are the chunk's own. */
     public static ShortList[] denseSnapshotPostProcessing(ChunkAccess chunk) {
         chunk = owner(chunk);

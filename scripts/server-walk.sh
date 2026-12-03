@@ -17,8 +17,11 @@ OUT="$REPO/run/heap"
 LOG="$REPO/run/logs/save-quit-heap-$LABEL-$(date +%H%M%S).log"
 mkdir -p "$OUT" "$REPO/run/logs"
 
-rm -rf "$DIR" && mkdir -p "$DIR/config" "$DIR/world"
-cp -r "run/saves/${SAVE:-Abyss H$HEIGHT}/." "$DIR/world/"
+if [ -z "${REUSE:-}" ]; then   # REUSE=1: start again on the world the last run of this label left (restart tests)
+    rm -rf "$DIR" && mkdir -p "$DIR/config" "$DIR/world"
+    cp -r "run/saves/${SAVE:-Abyss H$HEIGHT}/." "$DIR/world/"
+fi
+mkdir -p "$DIR/config" "$DIR/world"
 cp run/config/*.toml "$DIR/config/" 2>/dev/null
 printf '#MaxY view rings in chunks\nfar=14\nouter=8\n' > "$DIR/config/maxy-view-rings.properties"
 echo "eula=true" > "$DIR/eula.txt"
