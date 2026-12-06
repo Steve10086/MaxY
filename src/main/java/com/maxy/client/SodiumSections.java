@@ -69,8 +69,8 @@ public final class SodiumSections {
         return column == null ? null : column.toIntArray();
     }
 
-    /** After Sodium's walk (OcclusionCuller.findVisible): continue it past the full rings over the held sections. */
-    public static void visitUnreached(it.unimi.dsi.fastutil.longs.Long2ReferenceMap<?> sections, Object visitor, Object viewport,
+    /** After Sodium's walk (OcclusionCuller.findVisible): SparseVisibility continues it past the full rings. */
+    public static void continueVisibility(it.unimi.dsi.fastutil.longs.Long2ReferenceMap<?> sections, Object visitor, Object viewport,
             float searchDistance, int frame) {
         if (!RENDERED.isEmpty()) {
             SparseVisibility.continueWalk(sections, RENDERED, visitor, viewport, searchDistance, frame);

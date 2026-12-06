@@ -17,6 +17,15 @@ license="${mod_license}"
 # A URL to refer people to when problems occur with this mod
 #issueTrackerURL="https://change.me.to.your.issue.tracker.example.invalid/" #optional
 
+# Lithium's own override mechanism: these options read ChunkAccess.getSections(), which is empty in the sparse chunks of
+# MaxY's dimensions. They stay off whatever lithium.properties says.
+["lithium:options"]
+"mixin.world.inline_block_access" = false
+"mixin.entity.collisions" = false
+"mixin.ai.non_poi_block_search" = false
+"mixin.world.explosions.block_raycast" = false
+"mixin.world.raycast" = false
+
 # A list of mods - how many allowed here is determined by the individual mod loader
 [[mods]] #mandatory
 
@@ -83,6 +92,16 @@ config="${mod_id}.mixins.json"
     type="required"
     # This version range declares a minimum of the current minecraft version up to but not including the next major version
     versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="BOTH"
+
+# C2ME replaces the chunk generator MaxY builds on (its density function compiler needs caches MaxY's column windows do not
+# provide, its aquifer optimisation changes the surface), so the game does not start with both.
+[[dependencies.${mod_id}]]
+    modId="c2me"
+    type="incompatible"
+    reason="C2ME rewrites the world generation MaxY replaces. Remove C2ME to play with MaxY."
+    versionRange="[0,)"
     ordering="NONE"
     side="BOTH"
 

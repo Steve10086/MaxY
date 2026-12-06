@@ -31,6 +31,28 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
  */
 @Mixin(SurfaceSystem.class)
 public abstract class SurfaceSystemMixin {
+    /**
+     * The column's first {@code WORLD_SURFACE_WG} read, {@code k1}: the height the biome, the badlands pillars and the frozen
+     * ocean's icebergs are taken at. The column data holds {@code Heightmap}'s first free Y, one more than
+     * {@code ChunkAccess.getHeight} answers, so the biome of an ocean column was read one block too high (a quart border at
+     * sea level gave a snowy beach where vanilla has a frozen ocean, and the iceberg was never carved).
+     */
+    @WrapOperation(
+            method = "buildSurface",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getHeight(Lnet/minecraft/world/level/levelgen/Heightmap$Types;II)I",
+                    ordinal = 0))
+    private int maxy$topAsChunkHeight(
+            ChunkAccess chunk,
+            Heightmap.Types type,
+            int localX,
+            int localZ,
+            Operation<Integer> original) {
+        int height = original.call(chunk, type, localX, localZ);
+        return chunk instanceof VanillaSectionTargetChunkAccess ? height - 1 : height;
+    }
+
     @WrapOperation(
             method = "buildSurface",
             at = @At(

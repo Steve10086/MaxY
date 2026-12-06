@@ -67,6 +67,7 @@ public class MaxYMod {
     // FML will recognize some parameter types like IEventBus or ModContainer and pass them in automatically.
     public MaxYMod(IEventBus modEventBus, ModContainer modContainer) {
         // Register the commonSetup method for modloading
+        com.maxy.event.LithiumNotice.warnIfLithium();
         modEventBus.addListener(this::commonSetup);
         com.maxy.world.MaxYWorldTypes.register(modEventBus);
         modEventBus.addListener(com.maxy.network.VerticalViewPayload::register);

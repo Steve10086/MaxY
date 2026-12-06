@@ -150,9 +150,9 @@ public final class SodiumSparseMixin {
 
     /**
      * Sodium walks from the camera's section to the next render section, one face at a time. A sparse column has render
-     * sections only for the sections it holds, so a far-ring section that lies beyond sections that do not exist is never
-     * reached: held, built and not drawn. After the walk, the held sections beyond the full rings that it did not reach
-     * and that are in the frustum and range are visited too.
+     * sections only for the sections it holds, so a far-ring section beyond sections that do not exist is never reached.
+     * After the walk, SparseVisibility continues it through the unheld sections: below the column's surface they block,
+     * above it they are air.
      */
     @Pseudo
     @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.occlusion.OcclusionCuller", remap = false)
@@ -161,9 +161,9 @@ public final class SodiumSparseMixin {
         private Long2ReferenceMap<?> sections;
 
         @Inject(method = "findVisible", at = @At("RETURN"))
-        private void maxy$visitUnreached(@Coerce Object visitor, @Coerce Object viewport, float searchDistance,
+        private void maxy$continueVisibility(@Coerce Object visitor, @Coerce Object viewport, float searchDistance,
                 boolean useOcclusionCulling, int frame, CallbackInfo callbackInfo) {
-            SodiumSections.visitUnreached(this.sections, visitor, viewport, searchDistance, frame);
+            SodiumSections.continueVisibility(this.sections, visitor, viewport, searchDistance, frame);
         }
     }
 }
