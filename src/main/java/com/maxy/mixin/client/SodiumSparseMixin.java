@@ -72,7 +72,6 @@ public final class SodiumSparseMixin {
 
         @Inject(method = "onSectionAdded", at = @At("HEAD"))
         private void maxy$recordAdded(int x, int y, int z, CallbackInfo callbackInfo) {
-            SodiumSections.manager = this;
             LevelChunk chunk = this.level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
             if (chunk != null && ColumnSections.isSparse(chunk)) {
                 SodiumSections.rendered(x, z, y);
@@ -97,10 +96,8 @@ public final class SodiumSparseMixin {
             boolean rendered = this.sectionByPosition.containsKey(SectionPos.asLong(x, y, z));
             boolean held = ColumnSections.peek(chunk, y) != null;
             if (held && !rendered) {
-                SodiumSections.noteLate(x, y, z, true);
                 this.onSectionAdded(x, y, z);
             } else if (rendered && !held) {
-                SodiumSections.noteLate(x, y, z, false);
                 this.onSectionRemoved(x, y, z);
                 callbackInfo.cancel();
             }

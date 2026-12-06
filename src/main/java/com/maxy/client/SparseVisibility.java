@@ -43,12 +43,6 @@ public final class SparseVisibility {
     private static MethodHandle boxVisible;
     private static boolean failed;
 
-    private static long lastLog;
-    private static long cellsTotal;
-    private static long markedTotal;
-    private static long nanosTotal;
-    private static long runs;
-
     private SparseVisibility() {
     }
 
@@ -146,7 +140,6 @@ public final class SparseVisibility {
         if (mc.level == null || renderedColumns.isEmpty()) {
             return;
         }
-        long started = System.nanoTime();
         net.minecraft.world.phys.Vec3 camera = mc.gameRenderer.getMainCamera().getPosition();
         int cameraChunkX = SectionPos.blockToSectionCoord(camera.x);
         int cameraChunkZ = SectionPos.blockToSectionCoord(camera.z);
@@ -156,7 +149,6 @@ public final class SparseVisibility {
         LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
         LongOpenHashSet seen = new LongOpenHashSet();
         long cells = 0;
-        long marked = 0;
         try {
             // Seeds: the sections Sodium's walk reached at the edge of the full rings or beyond.
             for (var entry : renderedColumns.long2ObjectEntrySet()) {
@@ -209,7 +201,6 @@ public final class SparseVisibility {
                         if ((int) getFrame.invokeExact(section) != frame) {
                             setFrame.invokeExact(section, frame);
                             visit.invokeExact(visitor, section);
-                            marked++;
                         }
                         if (opaque(mc, section, nx, ny, nz)) {
                             continue;
@@ -228,20 +219,6 @@ public final class SparseVisibility {
             failed = true;
             MaxYMod.LOGGER.warn("MaxY: Sodium's visibility walk hook failed", throwable);
             return;
-        }
-        nanosTotal += System.nanoTime() - started;
-        cellsTotal += cells;
-        markedTotal += marked;
-        runs++;
-        long now = System.currentTimeMillis();
-        if (now - lastLog > 10_000 && runs > 0) {
-            lastLog = now;
-            MaxYMod.LOGGER.info("VISWALK runs={} avgMs={} avgCells={} avgMarked={} (last: cells={} marked={} seeds columns={})", runs,
-                    nanosTotal / runs / 1_000_000.0, cellsTotal / runs, markedTotal / runs, cells, marked, renderedColumns.size());
-            runs = 0;
-            nanosTotal = 0;
-            cellsTotal = 0;
-            markedTotal = 0;
         }
     }
 

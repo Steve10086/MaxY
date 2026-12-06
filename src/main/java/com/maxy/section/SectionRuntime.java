@@ -3275,58 +3275,10 @@ public final class SectionRuntime {
     }
 
     /** A ring holder (outer or far): the view holds the section while the ring claims it. */
-    private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap netLast = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap netUnloads = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-
-    public String netFlipReport() {
-        int one = 0;
-        int two = 0;
-        int three = 0;
-        int max = 0;
-        long maxPos = 0;
-        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry entry : this.netUnloads.long2IntEntrySet()) {
-            int count = entry.getIntValue();
-            one += count >= 1 ? 1 : 0;
-            two += count >= 2 ? 1 : 0;
-            three += count >= 3 ? 1 : 0;
-            if (count > max) {
-                max = count;
-                maxPos = entry.getLongKey();
-            }
-        }
-        return "NETFLIP sectionsSeen=" + this.netLast.size() + " unloadedAfterLoaded>=1: " + one + " >=2: " + two + " >=3: " + three
-                + " max=" + max + (max > 0 ? " at " + SectionPos.x(maxPos) + "," + SectionPos.y(maxPos) + "," + SectionPos.z(maxPos) : "");
-    }
-
-    // TEMP churn measurement: how often a ring holder is added again after being dropped, per section.
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap churnAdds = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap churnDropsFar = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-
-    public String churnReport() {
-        int two = 0;
-        int three = 0;
-        int five = 0;
-        int max = 0;
-        long maxPos = 0;
-        for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry entry : this.churnAdds.long2IntEntrySet()) {
-            int count = entry.getIntValue();
-            two += count >= 2 ? 1 : 0;
-            three += count >= 3 ? 1 : 0;
-            five += count >= 5 ? 1 : 0;
-            if (count > max) {
-                max = count;
-                maxPos = entry.getLongKey();
-            }
-        }
-        return "CHURN holders=" + this.churnAdds.size() + " addedTwice=" + two + " thrice=" + three + " fiveTimes=" + five
-                + " max=" + max + (max > 0 ? " at " + SectionPos.x(maxPos) + "," + SectionPos.y(maxPos) + "," + SectionPos.z(maxPos) : "");
-    }
-
     private void addRingHolder(long pos, UUID viewId) {
         if (!this.isSectionYInRange(pos)) {
             return;
         }
-        this.churnAdds.addTo(pos, 1);
         this.addPlayerView(pos, viewId);
     }
 
@@ -4876,216 +4828,6 @@ public final class SectionRuntime {
         }
     }
 
-    /** TEMP: why far-ring columns hold what they hold: pending, above the window, below it, partly clipped, inside. */
-    public String farColumnReport(UUID viewId) {
-        ViewRingState state = this.viewRingStates.get(viewId);
-        if (state == null) {
-            return "FARCOLUMNS none";
-        }
-        int reach = state.rings().far() + FarRingSections.HYSTERESIS;
-        int centerX = SectionPosKey.x(state.center());
-        int centerY = SectionPosKey.y(state.center());
-        int centerZ = SectionPosKey.z(state.center());
-        int shell = com.maxy.Config.FAR_RING_SHELL.get();
-        int pending = 0;
-        int above = 0;
-        int below = 0;
-        int clippedTop = 0;
-        int clippedBottom = 0;
-        int inside = 0;
-        long lowestSeen = Long.MAX_VALUE;
-        long highestSeen = Long.MIN_VALUE;
-        for (int dz = -reach; dz <= reach; dz++) {
-            for (int dx = -reach; dx <= reach; dx++) {
-                int[] range = this.farSurfaceRange(centerX + dx, centerZ + dz);
-                if (range == null) {
-                    pending++;
-                    continue;
-                }
-                int lowest = Math.max(this.level.getMinSection(), Math.floorDiv(range[0] - 1, 16));
-                int highest = Math.min(this.level.getMaxSection() - 1, Math.floorDiv(range[1] - 1, 16));
-                lowestSeen = Math.min(lowestSeen, lowest);
-                highestSeen = Math.max(highestSeen, highest);
-                int top = centerY + reach + shell;
-                int bottom = centerY - reach - shell;
-                if (lowest > top) {
-                    above++;
-                } else if (highest < bottom) {
-                    below++;
-                } else if (highest > top) {
-                    clippedTop++;
-                } else if (lowest < bottom) {
-                    clippedBottom++;
-                } else {
-                    inside++;
-                }
-            }
-        }
-        RingHoldings holdings = this.ringHoldings.get(viewId);
-        java.util.Set<Long> farColumns = new java.util.HashSet<>();
-        if (holdings != null) {
-            for (long pos : holdings.far()) {
-                farColumns.add(SectionPosKey.chunkKey(pos));
-            }
-        }
-        return "FARCOLUMNS center=" + centerX + "," + centerY + "," + centerZ + " window=[" + (centerY - reach - shell) + ","
-                + (centerY + reach + shell) + "] columns=" + (2 * reach + 1) * (2 * reach + 1) + " withHolders=" + farColumns.size()
-                + " pending=" + pending + " surfaceAboveWindow=" + above + " surfaceBelowWindow=" + below
-                + " clippedTop=" + clippedTop + " clippedBottom=" + clippedBottom + " inside=" + inside
-                + " surfaceSections=[" + lowestSeen + "," + highestSeen + "]";
-    }
-
-    /**
-     * TEMP: the surface range each far column is held by against the chunk it really is: its highest and lowest section with
-     * blocks, and its real WORLD_SURFACE height. A column whose real top is above the held range loses its mountain head.
-     */
-    public String farRangeAudit(UUID viewId) {
-        ViewRingState state = this.viewRingStates.get(viewId);
-        if (state == null) {
-            return "FARAUDIT none";
-        }
-        int reach = state.rings().far() + FarRingSections.HYSTERESIS;
-        int centerX = SectionPosKey.x(state.center());
-        int centerZ = SectionPosKey.z(state.center());
-        int total = 0;
-        int pending = 0;
-        int notLoaded = 0;
-        int topCut = 0;
-        int surfaceTopCut = 0;
-        int bottomCut = 0;
-        long excessSum = 0;
-        int excessMax = 0;
-        int mismatch = 0;
-        StringBuilder samples = new StringBuilder();
-        for (int dz = -reach; dz <= reach; dz++) {
-            for (int dx = -reach; dx <= reach; dx++) {
-                total++;
-                int columnX = centerX + dx;
-                int columnZ = centerZ + dz;
-                int[] range = this.farSurfaceRange(columnX, columnZ);
-                if (range == null) {
-                    pending++;
-                    continue;
-                }
-                net.minecraft.world.level.chunk.LevelChunk chunk = this.level.getChunkSource().getChunkNow(columnX, columnZ);
-                if (chunk == null) {
-                    notLoaded++;
-                    continue;
-                }
-                int rangeTop = Math.min(this.level.getMaxSection() - 1, Math.floorDiv(range[1] - 1, 16));
-                int rangeBottom = Math.max(this.level.getMinSection(), Math.floorDiv(range[0] - 1, 16));
-                int actualTop = Integer.MIN_VALUE;
-                int actualBottom = Integer.MAX_VALUE;
-                for (int y = this.level.getMinSection(); y < this.level.getMaxSection(); y++) {
-                    net.minecraft.world.level.chunk.LevelChunkSection section = ColumnSections.peek(chunk, y);
-                    if (section != null && !section.hasOnlyAir()) {
-                        actualTop = Math.max(actualTop, y);
-                        actualBottom = Math.min(actualBottom, y);
-                    }
-                }
-                int realMax = Integer.MIN_VALUE;
-                for (int lz = 0; lz < 16; lz++) {
-                    for (int lx = 0; lx < 16; lx++) {
-                        realMax = Math.max(realMax, chunk.getHeight(Heightmap.Types.WORLD_SURFACE, lx, lz));
-                    }
-                }
-                int realTopSection = Math.floorDiv(realMax - 1, 16);
-                boolean cut = false;
-                if (actualTop != Integer.MIN_VALUE && actualTop > rangeTop) {
-                    topCut++;
-                    cut = true;
-                    excessSum += actualTop - rangeTop;
-                    excessMax = Math.max(excessMax, actualTop - rangeTop);
-                }
-                if (realTopSection > rangeTop) {
-                    surfaceTopCut++;
-                    cut = true;
-                }
-                if (actualBottom != Integer.MAX_VALUE && actualBottom < rangeBottom) {
-                    bottomCut++;
-                }
-                if (cut && samples.length() < 500) {
-                    samples.append(" (").append(columnX).append(',').append(columnZ).append(")[range=").append(rangeBottom).append("..")
-                            .append(rangeTop).append(" actual=").append(actualBottom).append("..").append(actualTop)
-                            .append(" realSurfaceTop=").append(realTopSection).append(']');
-                }
-            }
-        }
-        return "FARAUDIT columns=" + total + " pending=" + pending + " serverNotLoaded=" + notLoaded + " actualTopAboveRange=" + topCut
-                + " (excess avg " + (topCut == 0 ? 0 : excessSum / topCut) + " max " + excessMax + ") realSurfaceAboveRange="
-                + surfaceTopCut + " actualBottomBelowRange=" + bottomCut + " samples" + samples;
-    }
-
-    /**
-     * TEMP: what the server holds and has loaded for a view against what the client really has ({@code clientHas}: the client
-     * chunk table holds a section there). Counts per ring, with a few positions the server loaded but the client lacks.
-     */
-    public String clientDiffReport(UUID viewId, java.util.function.LongPredicate clientHas,
-            java.util.function.LongPredicate clientHasColumn) {
-        RingHoldings holdings = this.ringHoldings.get(viewId);
-        ViewRingState state = this.viewRingStates.get(viewId);
-        if (holdings == null || state == null) {
-            return "CLIENTDIFF none";
-        }
-        StringBuilder text = new StringBuilder("CLIENTDIFF");
-        net.minecraft.server.level.ServerPlayer viewPlayer = this.level.getServer().getPlayerList().getPlayer(viewId);
-        if (viewPlayer != null) {
-            text.append(" player=chunk(").append(viewPlayer.chunkPosition().x).append(',').append(viewPlayer.chunkPosition().z)
-                    .append(") lastSection=").append(viewPlayer.getLastSectionPos()).append(" requestedView=")
-                    .append(viewPlayer.requestedViewDistance()).append(" serverView=")
-                    .append(this.level.getServer().getPlayerList().getViewDistance()).append(" rings=").append(state.rings());
-        }
-        int[][] counts = new int[2][4];
-        int[] missingInsideView = new int[2];
-        StringBuilder samples = new StringBuilder();
-        LongOpenHashSet[] rings = {holdings.far(), holdings.outer()};
-        String[] names = {"far", "outer"};
-        for (int ring = 0; ring < 2; ring++) {
-            for (long pos : rings[ring]) {
-                boolean loaded = this.isSectionLoaded(pos);
-                boolean client = clientHas.test(pos);
-                int kind = !loaded ? 0 : client ? 1 : 2;
-                counts[ring][kind]++;
-                if (kind == 2) {
-                    net.minecraft.server.level.ServerPlayer owner = this.level.getServer().getPlayerList().getPlayer(viewId);
-                    if (owner != null && owner.getChunkTrackingView().contains(SectionPosKey.x(pos), SectionPosKey.z(pos))) {
-                        missingInsideView[ring]++;
-                    }
-                    ColumnStore column = this.columns.get(SectionPosKey.chunkKey(pos));
-                    SectionData data = this.store.get(pos);
-                    boolean air = column != null && ColumnSections.peek(column.getChunk(), SectionPosKey.y(pos)) != null
-                            && ColumnSections.peek(column.getChunk(), SectionPosKey.y(pos)).hasOnlyAir();
-                    counts[ring][3] += air ? 1 : 0;
-                    if (samples.length() < 600) {
-                        samples.append(' ').append(names[ring]).append('(').append(SectionPosKey.x(pos)).append(',')
-                                .append(SectionPosKey.y(pos)).append(',').append(SectionPosKey.z(pos)).append(")[clientColumn=")
-                                .append(clientHasColumn.test(pos)).append(" serverAir=").append(air)
-                                .append(" lastSent=").append(this.netLast.getOrDefault(pos, (byte) -1))
-                                .append(" serverChunkLoaded=").append(this.level.getChunkSource().getChunkNow(SectionPosKey.x(pos), SectionPosKey.z(pos)) != null)
-                                .append(" playerView=").append(this.level.getServer().getPlayerList().getPlayer(viewId).getChunkTrackingView())
-                                .append(" viewContains=").append(this.level.getServer().getPlayerList().getPlayer(viewId).getChunkTrackingView()
-                                        .contains(SectionPosKey.x(pos), SectionPosKey.z(pos)))
-                                .append(" playerTracksChunk=").append(this.level.getChunkSource().chunkMap
-                                        .getPlayers(new ChunkPos(SectionPosKey.x(pos), SectionPosKey.z(pos)), false).stream()
-                                        .anyMatch(player -> player.getUUID().equals(viewId)))
-                                .append(']');
-                    }
-                }
-            }
-            text.append(' ').append(names[ring]).append(": holders=").append(rings[ring].size())
-                    .append(" serverNotLoaded=").append(counts[ring][0]).append(" clientHas=").append(counts[ring][1])
-                    .append(" CLIENT_MISSING=").append(counts[ring][2]).append(" (inside the player's chunk view: ").append(missingInsideView[ring]).append(')').append(" (of those server-air=").append(counts[ring][3]).append(')');
-        }
-        return text.append(" samples:").append(samples).toString();
-    }
-
-    /** TEMP: queue sizes for the walk report. */
-    public String queueReport() {
-        return "netPending=" + this.pendingSectionNetworkCount() + " awaitingDisk=" + this.awaitingDiskLoad.size()
-                + " diskReady=" + this.diskReady.size() + " skyChunks=" + this.pendingSkyLightChunks.size()
-                + " genPending=" + this.pendingGeneratedAccess.size();
-    }
-
     public boolean hasPendingSectionNetwork(long pos) {
         LongOpenHashSet pending = this.pendingNetworkSections.get(SectionPosKey.chunkKey(pos));
         return pending != null && pending.contains(pos);
@@ -5164,9 +4906,6 @@ public final class SectionRuntime {
     }
 
     private void flushSectionNetwork(boolean coalesce) {
-        if (coalesce && this.tickCount % 200 == 0 && !this.netUnloads.isEmpty()) {
-            MaxYMod.LOGGER.info(this.netFlipReport() + " | " + this.queueReport() + "\n" + this.demCauseReport());
-        }
         if (this.pendingNetworkSections.isEmpty() && this.pendingNetworkFullChunks.isEmpty()) {
             return;
         }
@@ -5224,17 +4963,6 @@ public final class SectionRuntime {
                 continue;
             }
 
-            for (long changedPos : changed) {
-                // TEMP flip measurement: what the client would be told, per section, section updates in a row.
-                byte state = (byte) (this.isSectionMaterialized(changedPos, column) && ColumnSections.peek(column.getChunk(), SectionPosKey.y(changedPos)) != null ? 1 : 0);
-                byte last = this.netLast.getOrDefault(changedPos, (byte) -1);
-                if (last != state) {
-                    if (last == 1 && state == 0) {
-                        this.netUnloads.addTo(changedPos, 1);
-                    }
-                    this.netLast.put(changedPos, state);
-                }
-            }
             SectionNetwork.sendChunk(this.level, column.getChunk(), changed);
             this.clearNetworkTiming(entry.getLongKey());
         }
@@ -6149,26 +5877,7 @@ public final class SectionRuntime {
         return this.dematerializedByDistance.clone();
     }
 
-    /** TEMP: what dematerialized sections the client was last told are loaded (top frames of the caller). */
-    private final Map<String, int[]> demCauses = new java.util.concurrent.ConcurrentHashMap<>();
-
-    public String demCauseReport() {
-        StringBuilder text = new StringBuilder("DEMCAUSE");
-        this.demCauses.entrySet().stream().sorted((a, b) -> b.getValue()[0] - a.getValue()[0]).limit(6)
-                .forEach(entry -> text.append("\n  ").append(entry.getValue()[0]).append("x ").append(entry.getKey()));
-        return text.toString();
-    }
-
     public void dematerializeSection(long pos) {
-        if (this.netLast.getOrDefault(pos, (byte) -1) == 1) {
-            StackTraceElement[] frames = new Throwable().getStackTrace();
-            StringBuilder cause = new StringBuilder();
-            for (int i = 1; i < Math.min(frames.length, 5); i++) {
-                cause.append(frames[i].getClassName().substring(frames[i].getClassName().lastIndexOf('.') + 1)).append('.')
-                        .append(frames[i].getMethodName()).append(':').append(frames[i].getLineNumber()).append(" < ");
-            }
-            this.demCauses.computeIfAbsent(cause.toString(), key -> new int[1])[0]++;
-        }
         this.markVisibilityDirty();
         this.dematerializations++;
         for (ViewRingState ringState : this.viewRingStates.values()) {

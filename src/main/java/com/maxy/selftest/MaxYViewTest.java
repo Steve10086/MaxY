@@ -557,16 +557,6 @@ public final class MaxYViewTest {
 
     private static void walkStep() {
         long now = server.getTickCount();
-        // TEMP MAXY_WALK_RINGS_LATE="i,o,f" at MAXY_WALK_RINGS_LATE_SECONDS: the client's ring settings arrive after the join
-        // (the video settings screen), as in the game.
-        String late = System.getenv("MAXY_WALK_RINGS_LATE");
-        if (late != null && runtime != null && now - walkStartTick
-                == 20L * Integer.parseInt(System.getenv().getOrDefault("MAXY_WALK_RINGS_LATE_SECONDS", "60"))) {
-            String[] parts = late.split(",");
-            runtime.setClientViewRings(walkPlayer.getUUID(), Integer.parseInt(parts[0].trim()),
-                    Integer.parseInt(parts[1].trim()), Integer.parseInt(parts[2].trim()));
-            say("walk rings now inner=" + parts[0].trim() + " outer=" + parts[1].trim() + " far=" + parts[2].trim());
-        }
         if (now < walkEndTick) {
             if (walkVertical) {
                 // MAXY_WALK_ZIGZAG=<seconds>: the direction flips every so many seconds (an elevator).
@@ -586,15 +576,6 @@ public final class MaxYViewTest {
         if (elapsed > 0 && elapsed % 20 == 0) {
             long finished = runtime == null ? 0 : runtime.finishedInViewCount();
             if (runtime != null && elapsed % 100 == 0) {
-                MaxYMod.LOGGER.info(runtime.churnReport());
-                MaxYMod.LOGGER.info(runtime.netFlipReport());
-                MaxYMod.LOGGER.info("QUEUES t={}s {}", elapsed / 20, runtime.queueReport());
-                MaxYMod.LOGGER.info(runtime.farColumnReport(walkPlayer.getUUID()));
-                SectionRuntime.ViewReport vr = runtime.viewReport(walkPlayer.getUUID());
-                if (vr != null) {
-                    MaxYMod.LOGGER.info("VIEWREPORT t={}s inner={}/{} outer={}/{} far={}/{} pendingFarColumns={}", elapsed / 20,
-                            vr.innerLoaded(), vr.innerTotal(), vr.outerLoaded(), vr.outerHolders(), vr.farLoaded(), vr.farHolders(), vr.pendingFarColumns());
-                }
             }
             SectionRuntime.FrontStats front = runtime == null
                     ? new SectionRuntime.FrontStats(0, 0, 0, 0) : runtime.frontStats();

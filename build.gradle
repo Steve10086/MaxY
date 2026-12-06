@@ -110,9 +110,6 @@ neoForge {
                 // Dev: the same client as runClient from the menu (no autotest), straight into a world.
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyPlainWorld').toString()
             }
-            if (project.hasProperty('maxyUserFlow')) {
-                systemProperty 'maxy.userflow', 'true'
-            }
 
             if (project.hasProperty('maxyAutotestLightPlace')) {
                 systemProperty 'maxy.autotest.lightPlace', project.property('maxyAutotestLightPlace').toString()
