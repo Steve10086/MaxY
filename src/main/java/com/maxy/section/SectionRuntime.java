@@ -1448,21 +1448,8 @@ public final class SectionRuntime {
      * checks are deterministic and load nothing; a true answer only means a start is possible.
      */
     private boolean mayHaveStructureStarts(ChunkPos columnPos) {
-        net.minecraft.world.level.chunk.ChunkGeneratorStructureState state =
-                ((com.maxy.mixin.ChunkMapGeneratorStateAccessor) this.level.getChunkSource().chunkMap).maxy$generatorState();
-        int radius = VanillaSectionStructureIndex.STRUCTURE_REFERENCE_RADIUS;
-        for (net.minecraft.core.Holder<net.minecraft.world.level.levelgen.structure.StructureSet> set
-                : state.possibleStructureSets()) {
-            net.minecraft.world.level.levelgen.structure.placement.StructurePlacement placement = set.value().placement();
-            for (int dx = -radius; dx <= radius; dx++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    if (placement.isStructureChunk(state, columnPos.x + dx, columnPos.z + dz)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return VanillaSectionStructureIndex.mayHaveStarts(
+                ((com.maxy.mixin.ChunkMapGeneratorStateAccessor) this.level.getChunkSource().chunkMap).maxy$generatorState(), columnPos);
     }
 
 

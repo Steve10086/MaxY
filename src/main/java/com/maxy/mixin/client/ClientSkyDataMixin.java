@@ -58,4 +58,28 @@ public abstract class ClientSkyDataMixin {
             callbackInfo.cancel();
         }
     }
+
+    /**
+     * The biome packet marks every section of the dimension around the chunk dirty (a loop of the dimension's whole
+     * height); in a sparse level only the sections within the view distance of the player are rendered.
+     */
+    @org.spongepowered.asm.mixin.injection.Redirect(method = "handleChunksBiomes", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/ClientLevel;getMinSection()I"))
+    private int maxy$biomeDirtyMin(ClientLevel clientLevel) {
+        return ColumnSections.sparseFor(clientLevel) ? Math.max(clientLevel.getMinSection(), this.maxy$playerSection() - this.maxy$viewDistance()) : clientLevel.getMinSection();
+    }
+
+    @org.spongepowered.asm.mixin.injection.Redirect(method = "handleChunksBiomes", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/ClientLevel;getMaxSection()I"))
+    private int maxy$biomeDirtyMax(ClientLevel clientLevel) {
+        return ColumnSections.sparseFor(clientLevel) ? Math.min(clientLevel.getMaxSection(), this.maxy$playerSection() + this.maxy$viewDistance() + 1) : clientLevel.getMaxSection();
+    }
+
+    private int maxy$playerSection() {
+        return net.minecraft.client.Minecraft.getInstance().player == null ? 0 : SectionPos.blockToSectionCoord(net.minecraft.client.Minecraft.getInstance().player.getBlockY());
+    }
+
+    private int maxy$viewDistance() {
+        return net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance();
+    }
 }

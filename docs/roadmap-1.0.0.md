@@ -91,6 +91,7 @@
 - 必须做的逻辑限制：三轴都在 ±1,000,000 处截断（X/Z 超过 ±1,048,575 会回绕到别处）。`Level.isInWorldBounds` / `isInSpawnableBounds` / `isOutsideBuildHeight`、`Level.MAX_LEVEL_SIZE`、`WorldBorder` 上限、`ServerGamePacketListenerImpl` 的坐标夹取、`/tp` 参数范围 / `isInSpawnableBounds` / `isOutsideBuildHeight`、`WorldBorder` 上限、`ServerGamePacketListenerImpl` 的坐标夹取、`/tp` 参数范围改到新极限。
 - 工具：`scripts/` 下加一个对 `run/mods` 所有 jar 的字节码扫描，找出不经 `BlockPos` 方法、自己对打包 long 做移位/掩码的代码（只有这类需要改），逐个处理或列入不兼容名单。已扫：Iris 0；Sodium 5 个类引用打包 BlockPos，需确认是否只调方法；compat 集只有 Lithostitched 1 个类。Lithium、C2ME 待扫。
 - 存档规则（见 D0-升级路径）：`level.dat` 写 MaxY 格式版本 + 打包布局 id；新代码落盘不新增 `asLong`。
+- 已做（2026-12-06）：`MaxYSaveFormat` + `PrimaryLevelDataFormatMixin`：`level.dat` 的 `Data` 里写 `maxy_format = {version: 1, pack_layout: "x21y22z21"}`（布局由 `BlockPos.PACKED_Y_LENGTH` 推出）；读取时版本比当前新或布局不同则拒绝加载（`IllegalStateException`，说明原因），没有该条目的存档（这个版本之前保存的）按当前格式读，写日志警告，下次保存补上。专用服务器实测：无条目的存档 → 警告并写入；再启动无警告；把布局改成 `x26y12z26` 的副本 → 拒绝。`SaveFormatGameTests` 覆盖写入、读回、较新版本和不同布局。
 - 验收：GameTest 在 x/y/z = ±1,000,000 往返 `asLong`/`of`；光照、流体、POI、方块 tick、网络方块更新在极限坐标正确。
 
 **A1 实现（2026-11-29）**：
@@ -100,7 +101,7 @@
 - 验证：新增 3 个 GameTest（21/22/21 位往返在 ±1,000,000 的三个轴、维度高度上限、边界与世界边界）；全量 GameTest 185 项，只有 `viewStepsAcrossBoundaryWithoutReloadingSections` 间歇失败（关掉重打包对照也会失败，不是 A1 引入）；abyss walk PASS、无异常；`scan-packed-longs.py` 对 MaxY 自身的 6 个标记类逐个看过（`BlockPos` 都经 `asLong`/`of`，其余是 SectionPos、ChunkPos、区段内局部的 short），对 Sodium 3 个类（只涉及 SectionPos，布局不变）、Iris 0 个，没有自己拆 `BlockPos` 的代码。
 - 极限坐标专项测试（`CoordinateExtremeGameTests`，水平方向 ±(1,000,000 - 56) 附近各一个角、正负混合一个、原点附近一个对照；Y 取维度内的 100）：块光（荧石旁亮度 14）、方块 tick（沙子落到平台）、POI（`getInRange` 找得到）、流体读取与流体 tick 的调度（`LevelTicks` 保留）、`ClientboundBlockUpdatePacket` 与 `writeBlockPos` 的往返，全部通过。水平扩散（水从水源流向旁边）没有断言：它在原点附近的对照里也不扩散，所以无法说明位置的影响，原因没有查。竖直方向的极限需要一个那么高的维度，等 Y 放开后补。
 - 编写这些测试时的发现：MaxY 的区段只在某个视图使其活动时才会点亮、计算 tick，测试必须先 `updateView` 并 `tick()`；原版的 `ThreadedLevelLightEngine.runLightUpdates()` 不能在服务器线程直接调用（"Ran automatically on a different thread!"）。
-- 未做：竖直方向的极限测试；`SectionPos` 的 Y 是 20 位（±524,288 个区段，方块 ±8.4M），够 1.0；`level.dat` 写 MaxY 格式版本和打包布局 id（存档规则）；Lithium、C2ME 的扫描；Y 的实际放开（`DimensionType` 高度、噪声窗口之外生成）。
+- 未做：竖直方向的极限测试；`SectionPos` 的 Y 是 20 位（±524,288 个区段，方块 ±8.4M），够 1.0；Lithium、C2ME 的扫描；Y 的实际放开（`DimensionType` 高度、噪声窗口之外生成）。
 
 **高度曲线（2026-12-02，服务端，无客户端）**：
 - 方法：`scripts/make-height-world.py` 用 Abyss World 模板生成 `Abyss H<高度>`（数据包里的维度类型 `maxy:abyss_h<N>`，`min_y` 为 -N/2，地形都在 -1664 到 384，只有维度高度在变）；`scripts/server-walk.sh` 在专用服务器上跑同一个 walk（环 6/8/14，walk 60 秒，空闲 120 秒，释放 120 秒），`ServerAutoCommand` 让服务器自己执行命令并在结束后停服，每 60 秒一次完整 GC 的类直方图，12 分钟硬性超时；`scripts/height-curve-summary.py` 汇总。不带客户端是因为客户端区块仍是整列数组（A5），会遮住服务端曲线。
@@ -119,7 +120,7 @@
   1. 原版的 BIOMES 步骤对每个区块的每个区段采样生物群系并分配区段（`init_biomes` 线程把 CPU 占满，105 万高度时一个区块的升级就在做 O(n²) 的区段表复制）。`SectionWorldgenEntry.ownsBiomes` 把 `NoiseBasedChunkGenerator` 自己的 `createBiomes` 当成「被别人重写」，所以对所有噪声生成器都没生效；判定改为只在子类再次重写时保留原版步骤。
   2. 原版自然刷怪每个区块每个 tick 在 `[世界最低点, 地表]` 随机选 Y，世界越高越几乎全落在没加载的区段，每次都要去生物群系源做多噪声采样。`NaturalSpawnerLoadedMixin` 把落在没加载区段里的尝试直接放弃（那里读到空气，刷不出怪）。
   3. 保存没到 FULL 就卸载的 ProtoChunk 时，原版序列化器对维度里每个区段编码方块和生物群系容器（审计里的 D1、D4，我当时误判为「很少发生」，实际是 walk 中最大的耗时：25 个栈采样里 23 个在这里）。稀疏区块现在只写它持有的区段，光照循环收窄到持有区段上下各一格，没有后处理标记时不写后处理列表。
-- 仍未测：玩家在垂直方向上移动（walk 只水平移动，地形都在 -1664 到 384）；列在不同高度的两名玩家；保存后重启再加载（walk 的释放阶段会卸载保存，但没有重新加载）；客户端（A5）。
+- 仍未测（垂直一次性跳跃已测，见下）：玩家在垂直方向上移动（walk 只水平移动，地形都在 -1664 到 384）；列在不同高度的两名玩家；保存后重启再加载（walk 的释放阶段会卸载保存，但没有重新加载）；客户端（A5）。
 - 全量 GameTest 189 项，只有已知会间歇失败的 `viewStepsAcrossBoundaryWithoutReloadingSections` 失败（本轮 3 次运行里有 3 次失败，次数 1、17、20，关掉重打包的对照里也失败，原因没有查）。
 
 **深度可变的默认世界（2026-12-02）**：
@@ -135,7 +136,9 @@
 - 客户端里原来按整列循环的位置：`ClientPacketListener.enableChunkLight`、`queueLightRemoval`（两个循环，遗忘一个区块时）改成只处理持有的区段（`ClientSparse`，`ClientSkyDataMixin`）；原版区块包（没有 MaxY 区段条目）进稀疏区块时按顺序读出，空气不保留；服务端标为未加载的区段，稀疏区块不持有（读起来是空气），渲染器会重新网格化它；`ReceivedSections` 从按下标的 `BitSet` 改为稀疏整数集合；`FogVisibility`、`SectionDebugRenderer`、`MaxYClientLightCommand` 的区段读取改为只读（不分配）；稀疏区块里缺失区段的生物群系读取不分配。
 - Sodium 0.6.13（`SodiumSparseMixin`，`@Pseudo`）：`RenderSectionManager.onChunkAdded`/`onChunkRemoved` 原来对 `minSection..maxSection` 每个 Y 建/删一个渲染区段（深度 -1,000,000 的世界每个区块 62,500 个），改成只为持有的区段建，并记录已建的以便删除；`scheduleRebuild` 让渲染区段跟随持有的区段（晚到的区段补建，已不持有的删掉）；`onSectionAdded`、`LevelSlice.prepare`、`ClonedChunkSectionCache.clone` 里的 `getSections()[下标]` 通过 `SodiumSections` 取区段。Iris 的区段读取走 Sodium 这一路，没有单独的读取。
 - 实测（`scripts/client-probe.sh`，开发客户端，`/maxyclientsparse`）：abyss 世界（高度 2048）：559 个区块全部稀疏，持有 8,950 个区段（整列数组长度总和 0），Sodium 渲染区段 8,950。`Deep 1000000`（高度 1,000,320）：709 个区块，持有 9,182，渲染区段 9,182，整列数组 0（整列分配需要约 4,400 万个区段）。传送到 -500,000 后：2,172 个区块，持有 382，渲染区段 382，无异常（第一次实测渲染区段 12,783 远多于持有 491，原因是被服务端卸载的区段没有删渲染区段，已修）。
-- 还没测或已知不处理：画面是否与整列版本一致（Sodium 的可见性遍历只经过已存在的渲染区段，原来未加载区段是空占位，遍历会穿过，现在不存在——要看空洞后面的地形是否还被渲染）；稀疏客户端区块不再预先把未加载区段的光照状态标成空；原版渲染器的 `ViewArea` 在深度世界里仍按整列高度分配（只有 Sodium 能用）；`handleChunksBiomes` 的 Y 循环（只在服务端推送群系变更时触发）；客户端退出世界时集成服务器的卸载循环在 `ChunkMap.processUnloads` 里长时间占用 CPU（两次探针里 40 秒后仍未退出，探针脚本会强制结束；与本次客户端改动无关的服务端路径，没有用改动前的代码对照，未确认是否早已存在）。
+- 还没测或已知不处理：画面是否与整列版本一致（Sodium 的可见性遍历只经过已存在的渲染区段，原来未加载区段是空占位，遍历会穿过，现在不存在——要看空洞后面的地形是否还被渲染）；稀疏客户端区块不再预先把未加载区段的光照状态标成空；`handleChunksBiomes` 的群系替换本身（`replaceBiomes` 读稀疏客户端区块）没有验证，只是把它的重绘循环限在视距内。
+- 原版渲染器（没有 Sodium，2026-12-06）：`ViewAreaWindowMixin`：MaxY 维度里 `ViewArea` 的纵向网格不再是每个 Y 一层（Deep 8192 视距 15：511,252 个渲染区段；Deep 1,000,000 是 6,000 万量级，上一次试跑撑爆内存），而是相机周围 ±视距 的窗口（31³ = 29,791 个），同横向的环绕取模，`repositionCamera`/`setDirty`/`getRenderSectionAt` 按相机区段 Y 定位，窗口外返回空。`RenderChunkSparseMixin`：原版网格化用 `getSections()` 拷贝区块方块，稀疏区块是空数组，所以原版渲染器此前什么都画不出（实测 0/511,252 个可见区段，改后 474/29,791）；改为拷贝持有的区段。`handleChunksBiomes` 的 3×3×整列高度 重绘循环限定在玩家 ±视距 的区段里。实测（Sodium 之外的开发客户端，`/maxyclientsparse`）：Deep 8192：视图区段 29,791，可见 474；Deep 1,000,000：视图区段 29,791，可见 436，客户端加集成服务器的工作集 5.5 GB（含服务端生成，没有拆开量），退出世界约 19 秒（保存后进程结束）。没有对比画面是否正确（只数了区段），也没有测纵向移动时窗口跟随。
+- 客户端退出世界时集成服务器的卸载循环：这次 Deep 1,000,000 的退出在 19 秒内完成，上一条里“40 秒后仍未退出”没有再出现，原因没有查（可能是 A3 高度图修复，也可能是当时探针的负载）。
 
 ### A2 列 facade 窗口化（核心工作量）
 
@@ -168,6 +171,8 @@
 - 浮点：±1M 下 float 相机相对渲染精度够用（与原版 X/Z 1M 处同级），不需要特殊处理，验收时目视检查。
 - 竖直行走实测（2026-12-03，dedicated server，视距 6，40 b/s 向下走 60 s，同一构建）：Deep 8192 中位 tick 13.0 ms，Deep 1,000,000 为 13.3 ms，持平。过程：先是 1M 31.4 ms 对 8192 12.0 ms；按 tick 阶段计时发现差距全部在 flush 阶段（1M 约 9 ms，8192 约 1 ms），其中光照包构造是原版对每个光照区段的循环；光照区段的有效位在 1M 高度列中间，仅限制循环上界不够，改为让循环变空、按掩码的置位直接访问（见高度无关审计 D3）后 network 3.5→0.4 ms、lightChanges 5→0.35 ms。tick 阶段计时的 flush 拆成 lightLifecycle/pendingSky/lifecycles/network/lightChanges，仍在 `-Dmaxy.benchmark.instrument=true` 下输出
 - `viewStepsAcrossBoundaryWithoutReloadingSections` 的不稳定根因：GameTest 在服务端线程同步 tick runtime，而生成跑在 worker 线程的真实时间里，按逻辑 tick 等不到生成完成；真实的重载总会伴随去物质化，所以断言改为只检查去物质化计数为 0。GameTest 现为 190/190
+- 垂直移动后远处窗口的加载延迟（2026-12-06，`MAXY_JUMP_DY=-3000,3000 maxy viewrings 0 0 6 8 14`，Deep 8192，环 6/8/14，专用服务器）：`MaxYViewTest` 新增跳跃阶段（settle 后把玩家一次性垂直移动若干格，记录内/外/远环各自重新完整所需时间）。改前：表面首次加载到完整约 30 秒（5649 个区段，约 185 个/秒）；跳到 -2800 内环 5.5 秒、外/远环 11.5 秒；跳回 200 约 3 秒（区段还在）。这 30 秒不是 CPU 瓶颈：对服务端 JVM 每秒 jstack，生成工作线程（23 个）大半时间空着，服务端线程前 10 秒左右一直在 `mayHaveStructureStarts`（每个列请求对每个结构集的 17×17 个区块各做一次带随机数播种的 `isStructureChunk`，几千次/列，在服务端线程上）。改为随机散布放置按 spacing 大小的区域各问一次潜在区块（`VanillaSectionStructureIndex.mayHaveStarts`，其余放置类型仍逐块），结果等价（`StructureStartProbeGameTests` 对 1692 个列与逐块版本比较，含有/无起点两种答案）。改后：首次加载 14 秒；跳到 -2800 内环 3.5 秒、完整 9.0 秒；跳回 2.5 秒。剩下的是生成阶段之间的依赖等待（采样里工作线程约一半时间有活）和 `light` 线程（单线程）与生成交替，没有再改。“竖直移动后远环 30–40 秒”这个数字最初来自 2026-12-05 我自己的一次客户端运行（用户存档副本，环 3/3/24，飞高 4 个区段，远环持有 6191 → 18246，约 200 个/秒），不是用户的报告，当时的壳厚度/配置也已回滚。按当前默认配置在同一存档副本上复测（`maxy viewrings 782 469 3 3 24`，MAXY_JUMP_DY=64,-64）：各 0.5–1 秒完整，没有复现。所以这条旧数字不能当作现存问题；上面的结构探针优化只是首次加载/大跨度跳跃的真实改进，不是它的修复。
+
 - 两个玩家在不同高度（2026-12-03，固定玩家在地表 + 走动玩家向下飞 2400 格，同一构建）：阶段计时 1M 与 8192 持平（generation 约 5～6 ms、lifecycles 0.3～2.8 ms、network/lightChanges 均 <0.5 ms）；整体中位 tick 的单次差距（23.0 对 17.8）在运行间噪声内（同条件单人两次差 1.3 ms），没有阶段支持它。LC/PC 两边相同
 - 保存→重启→重载（`maxy farpersist setup|check`，`REUSE=1` 在同一世界目录上重启）：Deep 1,000,000 的 y=−999000 / 5 / 256 附近各写两个相隔一个区段的标记方块，一次保存时区段仍在内存里，一次先撤视图等区段卸载（约 6 s）再保存，两种路径重启后全部读回。测试写法的坑：只有一个视图逐个移动再等加载读不到（10 s 超时），同时给每个区段各开半径 0 的视图就能读到；这个差异未深究（真实行走里区段随视图移动加载正常）
 - 深层矿石密度（2026-12-04，Deep 8192）：原版深度（y ≥ −64）按原版；以下每一层的密度取原版在 y=−64 处的密度（`DeepBands.bottomDensity` 从高度提供者实测，每个高度范围一次），与世界深度无关，原版段内随深度变化的形状不再按 64 格重复。每个 256×256 范围、64 格带内的深板岩矿石数：钻石 原版段 5802，−192 带 9372、−1024 带 9158、−4000 带 9486；红石 8344 / 24851 / 25215 / 25828；金 5078 / 3123 / 3102 / 3040。在 −64 处原版密度为 0 的放置（铁中层、铜、青金石、绿宝石、煤下层、晶洞、深层地牢）在原版深度以下没有。矿脉（铜铁矿脉的噪声填充）见下一条。全部 GameTest 190/190（第一次一项天光测试 `enclosedCaveKeepsSkyZeroAcrossRoofSectionReload` 失败，同代码第二次通过，疑为时序不稳，未查）

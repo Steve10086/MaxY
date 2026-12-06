@@ -6,6 +6,7 @@
   "mixins": [
     "BlockPosPackMixin",
     "LevelBoundsMixin",
+    "PrimaryLevelDataFormatMixin",
     "LevelReaderBoundsMixin",
     "ForceLoadLimitMixin",
     "WorldBorderLimitMixin",
@@ -141,6 +142,8 @@
     "client.SkyEnvironmentMixin$Sky",
     "client.SkyEnvironmentMixin$Time",
     "client.SodiumTierLightMixin",
+    "client.ViewAreaWindowMixin",
+    "client.RenderChunkSparseMixin",
     "client.SodiumSparseMixin$Cache",
     "client.SodiumSparseMixin$Culler",
     "client.SodiumSparseMixin$Manager",

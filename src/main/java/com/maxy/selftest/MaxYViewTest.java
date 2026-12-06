@@ -45,7 +45,7 @@ public final class MaxYViewTest {
     private static long lastProbeTick = Long.MIN_VALUE;
 
     private enum Phase {
-        SETTLE, AFTER_FIRST_LEFT, AFTER_ALL_LEFT, DONE
+        SETTLE, JUMP, AFTER_FIRST_LEFT, AFTER_ALL_LEFT, DONE
     }
 
     private static boolean running;
@@ -115,6 +115,7 @@ public final class MaxYViewTest {
         requestedViewDistance = viewDistance;
         feedback = source;
         phase = Phase.SETTLE;
+        jumpIndex = 0;
         startTick = server.getTickCount();
         startNanos = System.nanoTime();
         lastChangeNanos = startNanos;
@@ -193,6 +194,9 @@ public final class MaxYViewTest {
                     .append(report.outerLoaded()).append('/').append(report.farHolders()).append('/')
                     .append(report.farLoaded()).append(';');
         }
+        if (phase == Phase.JUMP) {
+            trackJump(reports);
+        }
         SectionRuntime.SharingReport sharing = runtime.sharingReport();
         signature.append(sharing.holderPositions()).append('/').append(sharing.sharedPositions());
         if (!signature.toString().equals(lastSignature)) {
@@ -213,6 +217,11 @@ public final class MaxYViewTest {
                 reportTiming();
                 say("settled " + describe(reports) + " " + describe(sharing));
                 checkPlayers("settled", PLAYERS);
+                if (startJump(now)) {
+                    phase = Phase.JUMP;
+                    lastChangeTick = now;
+                    return;
+                }
                 if (PLAYERS.size() > 1) {
                     removePlayer(PLAYERS.remove(0));
                     say("player 0 left");
@@ -221,6 +230,16 @@ public final class MaxYViewTest {
                     removeAll();
                     phase = Phase.AFTER_ALL_LEFT;
                 }
+                lastChangeTick = now;
+            }
+            case JUMP -> {
+                say("jump settled " + describe(reports) + " " + describe(sharing));
+                if (startJump(now)) {
+                    lastChangeTick = now;
+                    return;
+                }
+                removeAll();
+                phase = Phase.AFTER_ALL_LEFT;
                 lastChangeTick = now;
             }
             case AFTER_FIRST_LEFT -> {
@@ -245,6 +264,56 @@ public final class MaxYViewTest {
             }
             case DONE -> {
             }
+        }
+    }
+
+    /** Wall clock of the jump and of the first time each ring was complete again (0 = not yet). */
+    private static int jumpIndex;
+    private static long jumpNanos;
+    private static long jumpInnerNanos;
+    private static long jumpOuterNanos;
+    private static long jumpFarNanos;
+
+    /**
+     * MAXY_JUMP_DY=<blocks>[,<blocks>...]: once settled the (first) player is moved that far vertically at once, and each ring's time to be
+     * complete again is logged (a player flying or falling far, or a teleport; the walk only covers steady speeds).
+     */
+    private static boolean startJump(long now) {
+        String list = System.getenv("MAXY_JUMP_DY");
+        String[] jumps = list == null ? new String[0] : list.split(",");
+        if (jumpIndex >= jumps.length || PLAYERS.isEmpty()) {
+            return false;
+        }
+        String dy = jumps[jumpIndex++];
+        ServerPlayer player = PLAYERS.get(0);
+        double y = player.getY() + Integer.parseInt(dy.trim());
+        player.setPos(player.getX(), y, player.getZ());
+        player.serverLevel().getChunkSource().move(player);
+        jumpNanos = System.nanoTime();
+        jumpInnerNanos = 0L;
+        jumpOuterNanos = 0L;
+        jumpFarNanos = 0L;
+        say("JUMP by " + dy.trim() + " blocks to y=" + Math.round(y));
+        return true;
+    }
+
+    private static void trackJump(List<SectionRuntime.ViewReport> reports) {
+        SectionRuntime.ViewReport report = reports.get(0);
+        long ms = (System.nanoTime() - jumpNanos) / 1_000_000L;
+        if (jumpInnerNanos == 0L && report.innerTotal() > 0 && report.innerLoaded() == report.innerTotal()) {
+            jumpInnerNanos = System.nanoTime();
+            say("JUMP inner complete after " + ms + " ms");
+        }
+        if (jumpOuterNanos == 0L && jumpInnerNanos != 0L && report.outerLoaded() >= report.outerHolders()) {
+            jumpOuterNanos = System.nanoTime();
+            say("JUMP outer complete after " + ms + " ms");
+        }
+        if (jumpFarNanos == 0L && jumpOuterNanos != 0L && report.farLoaded() >= report.farHolders() && report.pendingFarColumns() == 0) {
+            jumpFarNanos = System.nanoTime();
+            say("JUMP far complete after " + ms + " ms");
+        }
+        if ((System.nanoTime() - jumpNanos) / 1_000_000_000L % 5L == 0L) {
+            say("JUMP t=" + ms + " ms " + describe(reports));
         }
     }
 

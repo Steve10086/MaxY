@@ -44,6 +44,59 @@ public final class VanillaSectionStructureIndex {
             .getStepTo(ChunkStatus.STRUCTURE_REFERENCES)
             .getAccumulatedRadiusOf(ChunkStatus.STRUCTURE_STARTS);
 
+    /**
+     * False when no structure set can place a start within the structure-reference radius of the column. The placement
+     * checks are deterministic and load nothing; a true answer only means a start is possible. Random-spread sets are asked
+     * once per spacing-sized region (its one potential chunk): seeding a random for each of the (2r+1)^2 chunks took
+     * seconds of server thread per view start.
+     */
+    public static boolean mayHaveStarts(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state, ChunkPos columnPos) {
+        int radius = STRUCTURE_REFERENCE_RADIUS;
+        for (net.minecraft.core.Holder<net.minecraft.world.level.levelgen.structure.StructureSet> set : state.possibleStructureSets()) {
+            net.minecraft.world.level.levelgen.structure.placement.StructurePlacement placement = set.value().placement();
+            if (placement instanceof net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement spread) {
+                int spacing = spread.spacing();
+                for (int regionX = Math.floorDiv(columnPos.x - radius, spacing); regionX <= Math.floorDiv(columnPos.x + radius, spacing); regionX++) {
+                    for (int regionZ = Math.floorDiv(columnPos.z - radius, spacing); regionZ <= Math.floorDiv(columnPos.z + radius, spacing); regionZ++) {
+                        ChunkPos potential = spread.getPotentialStructureChunk(state.getLevelSeed(), regionX * spacing, regionZ * spacing);
+                        if (Math.abs(potential.x - columnPos.x) <= radius && Math.abs(potential.z - columnPos.z) <= radius
+                                && placement.isStructureChunk(state, potential.x, potential.z)) {
+                            return true;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (mayHaveStartsInBox(state, placement, columnPos, radius)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The same answer chunk by chunk (the reference the region version is tested against). */
+    public static boolean mayHaveStartsBruteForce(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state, ChunkPos columnPos) {
+        for (net.minecraft.core.Holder<net.minecraft.world.level.levelgen.structure.StructureSet> set : state.possibleStructureSets()) {
+            if (mayHaveStartsInBox(state, set.value().placement(), columnPos, STRUCTURE_REFERENCE_RADIUS)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean mayHaveStartsInBox(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state,
+            net.minecraft.world.level.levelgen.structure.placement.StructurePlacement placement, ChunkPos columnPos, int radius) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                if (placement.isStructureChunk(state, columnPos.x + dx, columnPos.z + dz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+
     private final Map<Structure, List<StructureStart>> startsByStructure;
     private final Map<Structure, LongSet> referencesByStructure;
     private final int startCount;

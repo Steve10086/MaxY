@@ -68,7 +68,7 @@ public final class ClientSparseCommand {
         int[] counts = com.maxy.network.ReceivedSections.counts(centerX, centerZ, RADIUS);
         String message = "[MaxYClientSparse] height=" + level.getHeight() + " chunks=" + chunks + " sparse=" + sparse
                 + " heldSections=" + held + " denseSlots=" + denseSlots + " receivedColumns=" + counts[0]
-                + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections()
+                + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections() + " viewAreaSections=" + (long) mc.levelRenderer.getTotalSections() + " rendered=" + mc.levelRenderer.getSectionStatistics()
                 + " player=" + pos.toShortString() + " skyLight=" + level.getBrightness(LightLayer.SKY, pos)
                 + " blockLight=" + level.getBrightness(LightLayer.BLOCK, pos);
         MaxYMod.LOGGER.info(message);
