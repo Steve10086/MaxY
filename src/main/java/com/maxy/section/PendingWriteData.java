@@ -7,11 +7,11 @@ import java.util.Map;
 
 import javax.annotation.Nullable;
 
+import com.maxy.section.generation.SectionMarks;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus.DeferredWrite;
 import com.maxy.section.generation.VanillaSectionDeferredWriteBus.Snapshot;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
@@ -39,6 +39,7 @@ public final class PendingWriteData extends SavedData {
     private static final String PENDING_TAG = "pending";
     static final String LATE_TAG = "late";
     private static final String COMPLETED_TAG = "completed";
+    private static final String MARKS_TAG = "marks";
     private static final String NEXT_SEQUENCE_TAG = "next_sequence";
     private static final String SECTION_TAG = "section";
     private static final String WRITES_TAG = "writes";
@@ -82,12 +83,7 @@ public final class PendingWriteData extends SavedData {
         Snapshot snapshot = this.bus.snapshot();
         writeSections(tag, PENDING_TAG, snapshot.pending());
         writeSections(tag, LATE_TAG, snapshot.late());
-        long[] completed = new long[snapshot.completed().size()];
-        int index = 0;
-        for (long section : snapshot.completed()) {
-            completed[index++] = section;
-        }
-        tag.putLongArray(COMPLETED_TAG, completed);
+        tag.putLongArray(MARKS_TAG, snapshot.marks().export());
         tag.putLong(NEXT_SEQUENCE_TAG, snapshot.nextSequence());
         return tag;
     }
@@ -95,14 +91,13 @@ public final class PendingWriteData extends SavedData {
     private static PendingWriteData load(CompoundTag tag, HolderLookup.Provider registries) {
         PendingWriteData data = new PendingWriteData();
         HolderGetter<Block> blocks = registries.lookupOrThrow(Registries.BLOCK);
-        LongOpenHashSet completed = new LongOpenHashSet();
-        for (long section : tag.getLongArray(COMPLETED_TAG)) {
-            completed.add(section);
-        }
+        // Saves before the marks were per column list the completed sections one key at a time.
+        SectionMarks marks = SectionMarks.fromExport(tag.getLongArray(MARKS_TAG));
+        marks.addCompleted(tag.getLongArray(COMPLETED_TAG));
         data.loaded = new Snapshot(
                 readSections(tag, PENDING_TAG, blocks),
                 readSections(tag, LATE_TAG, blocks),
-                completed,
+                marks,
                 tag.getLong(NEXT_SEQUENCE_TAG));
         return data;
     }

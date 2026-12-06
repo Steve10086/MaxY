@@ -329,7 +329,7 @@ public final class SectionLoadOnAccessGameTests {
                     runtime.isSectionLoaded(sectionPos),
                     "Expected the test section to be unloaded before writing");
 
-            SectionData stored = runtime.getStore().get(sectionPos);
+            SectionData stored = runtime.getStore().load(sectionPos);
             if (stored == null || stored.getSection() == null) {
                 helper.fail("Expected the unloaded section to keep its stored payload");
                 return;

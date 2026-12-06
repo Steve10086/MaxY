@@ -557,10 +557,12 @@ public final class VanillaSectionGenerationSession {
             this.targetChunk.setBiomesFilled(() -> this.targetBiomesFilled);
             if (this.hasNoiseCoverage()) {
                 this.targetChunk.setSurfaceNoiseChunkSupplier(() -> this.column.computeIfAbsent(SURFACE_NOISE_CHUNK_KEY, () -> {
+                    long started = GenerationTimings.start();
                     NoiseGeneratorSettings settings = noiseGenerator().generatorSettings().value();
                     NoiseChunk shared = NoiseChunk.forChunk(this.noiseFacade(), this.randomState, this.beardifier(), settings,
                             globalFluidPicker(settings), Blender.empty());
                     PreliminarySurfaceLevels.install(shared, this.randomState, noiseGenerator(), this.level);
+                    GenerationTimings.record(GenerationTimings.Path.SECTION, GenerationTimings.Stage.SURFACE_NOISE_CHUNK, started);
                     return shared;
                 }));
                 this.targetChunk.setNoiseChunkSupplier(() -> {
@@ -992,7 +994,18 @@ public final class VanillaSectionGenerationSession {
         VanillaSectionFeatureRegion region = this.featureRegion();
         region.commitPlacement();
         region.applyRoutedWrites();
-        this.deferredWriteBus.markCompleted(net.minecraft.core.SectionPos.of(this.chunk.getPos(), this.sectionY));
+        this.deferredWriteBus.markCompleted(
+                net.minecraft.core.SectionPos.of(this.chunk.getPos(), this.sectionY), this.targetSection.hasOnlyAir());
+    }
+
+    /**
+     * The section completed before and came out as only air (see {@link SectionMarks}): NOISE, SURFACE, CARVERS and
+     * FEATURES have nothing to add to it, and neither need its neighbours at CARVERS for its sake.
+     */
+    public boolean knownEmpty() {
+        return this.generatorKind() != VanillaSectionGeneratorKind.DEBUG
+                && this.generatorKind() != VanillaSectionGeneratorKind.UNSUPPORTED
+                && this.deferredWriteBus.isKnownEmpty(this.sectionPos);
     }
 
     /** Provenance of this session's FEATURES run, or null when FEATURES did not run. */

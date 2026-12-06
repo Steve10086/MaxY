@@ -32,13 +32,22 @@ import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
  */
 public final class MaxYRegionFiles implements AutoCloseable {
     private static final int MAX_OPEN_FILES = 256;
+    private static final int MAX_MISSING = 4096;
 
     private final RegionStorageInfo info;
     private final Path root;
     private final LinkedHashMap<Path, RegionFile> open = new LinkedHashMap<>(64, 0.75f, true);
     // Region files known not to exist: reads of absent data (sections awaiting generation are
     // looked up often) must not touch the file system. Only this class creates region files.
-    private final Set<Path> missing = new HashSet<>();
+    // Capped like the open files (least recently used out): one path per region and layer, which a dive through a
+    // world's height would otherwise keep for every layer it passed.
+    private final Set<Path> missing = java.util.Collections.newSetFromMap(
+            new LinkedHashMap<Path, Boolean>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Path, Boolean> eldest) {
+                    return this.size() > MAX_MISSING;
+                }
+            });
 
     public MaxYRegionFiles(RegionStorageInfo info, Path root) {
         this.info = info;

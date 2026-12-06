@@ -62,12 +62,25 @@ public class Config {
                     + "materialization and dematerialization instead of receiving whole-column block data.")
             .define("sectionNetworkSyncEnabled", true);
 
+    public static final ModConfigSpec.BooleanValue SQUARE_CHUNK_VIEW = BUILDER
+            .comment("Vanilla sends the chunks within a disc of the view distance; MaxY's rings are squares, so the "
+                    + "corners of a square far ring were loaded and held but never sent (the client showed gaps there). "
+                    + "true: the chunk view is the square, so every column of a ring reaches the client.")
+            .define("squareChunkView", true);
+
     public static final ModConfigSpec.IntValue FAR_RING_SHELL = BUILDER
             .comment("Thickness in sections of the surface the far ring loads. 0: only the sections the surface "
                     + "passes through; 1: those and every section around them (3x3x3), so the air in front of the "
                     + "surface arrives with it instead of showing as a gap. Each step loads several times more "
                     + "sections in the far ring.")
             .defineInRange("farRingShell", 0, 0, 3);
+
+    public static final ModConfigSpec.BooleanValue FAR_RING_ADAPTIVE_SHELL = BUILDER
+            .comment("Adaptive shell: the far ring holds each column from the surface as the loaded chunk really has it "
+                    + "(trees, structures and edits included) instead of the generation-time surface of the column "
+                    + "metadata, so what stands above that height is held too. Off: the metadata's surface only. "
+                    + "Holds more sections in the far ring.")
+            .define("farRingAdaptiveShell", false);
 
     public static final ModConfigSpec.BooleanValue DEBUG_SECTION_BORDERS = BUILDER
             .comment("Render debug outlines around section boundaries.")

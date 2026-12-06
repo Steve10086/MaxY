@@ -332,7 +332,7 @@ public final class SectionLightLifecycleGameTests {
     }
 
     private static boolean isDematerialized(SectionRuntime runtime, long sectionPos) {
-        SectionData data = runtime.getStore().get(sectionPos);
+        SectionData data = runtime.getStore().load(sectionPos);
         return data != null && data.getAccess() == null && !runtime.isSectionLoaded(sectionPos);
     }
 

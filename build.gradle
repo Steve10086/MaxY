@@ -106,6 +106,12 @@ neoForge {
             } else if (project.hasProperty('maxyQuickPlayWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('maxyQuickPlayWorld').toString()
                 systemProperty 'maxy.autotest', 'true'
+            } else if (project.hasProperty('maxyPlainWorld')) {
+                // Dev: the same client as runClient from the menu (no autotest), straight into a world.
+                programArguments.addAll '--quickPlaySingleplayer', project.property('maxyPlainWorld').toString()
+            }
+            if (project.hasProperty('maxyUserFlow')) {
+                systemProperty 'maxy.userflow', 'true'
             }
 
             if (project.hasProperty('maxyAutotestLightPlace')) {

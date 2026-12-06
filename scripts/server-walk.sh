@@ -25,9 +25,9 @@ mkdir -p "$DIR/config" "$DIR/world"
 cp run/config/*.toml "$DIR/config/" 2>/dev/null
 printf '#MaxY view rings in chunks\nfar=14\nouter=8\n' > "$DIR/config/maxy-view-rings.properties"
 echo "eula=true" > "$DIR/eula.txt"
-{ grep -v "^level-name\|^view-distance\|^online-mode\|^spawn-protection" run/server.properties; echo "level-name=world"; echo "view-distance=14"; echo "online-mode=false"; echo "spawn-protection=0"; } > "$DIR/server.properties"
+{ grep -v "^level-name\|^view-distance\|^online-mode\|^spawn-protection" run/server.properties; echo "level-name=world"; echo "view-distance=14"; echo "online-mode=false"; echo "spawn-protection=0"; echo "max-tick-time=-1"; } > "$DIR/server.properties"
 
-MAXY_WALK_RINGS=6,8,14 ./gradlew.bat runServer --console=plain "-PmaxyServerDir=$DIR" \
+MAXY_WALK_RINGS="${MAXY_WALK_RINGS:-6,8,14}" ./gradlew.bat runServer --console=plain "-PmaxyServerDir=$DIR" \
     "-PmaxyServerCommand=${CMD:-maxy viewwalk 760000 200000 6 16 60}" > "$LOG" 2>&1 &
 RUNNER=$!
 alive() { kill -0 "$RUNNER" 2>/dev/null; }

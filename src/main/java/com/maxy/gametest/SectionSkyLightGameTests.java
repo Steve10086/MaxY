@@ -404,7 +404,7 @@ public final class SectionSkyLightGameTests {
                 "Expected the loaded low section to return to open sky, got "
                         + skyBrightness(level, samplePos)));
         sequence.thenExecute(() -> {
-            SectionData dormant = runtime.getStore().get(roofSectionPos);
+            SectionData dormant = runtime.getStore().load(roofSectionPos);
             helper.assertTrue(
                     dormant != null && dormant.getSection() != null,
                     "Expected the unloaded roof payload to remain stored");

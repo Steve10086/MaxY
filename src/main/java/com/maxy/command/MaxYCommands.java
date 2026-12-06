@@ -181,9 +181,51 @@ public final class MaxYCommands {
                         .then(Commands.literal("setup").executes(MaxYCommands::persistSetup))
                         .then(Commands.literal("check").executes(MaxYCommands::persistCheck))
                         .then(Commands.literal("clear").executes(MaxYCommands::persistClear)))
+                .then(Commands.literal("gendigest")
+                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                        .then(Commands.argument("radius", IntegerArgumentType.integer(1, 8))
+                                                .then(Commands.argument("minSection", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("maxSection", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("order", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                                                        .executes(context -> com.maxy.selftest.MaxYGenDigest.run(context.getSource(),
+                                                                                IntegerArgumentType.getInteger(context, "chunkX"),
+                                                                                IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                                                IntegerArgumentType.getInteger(context, "radius"),
+                                                                                IntegerArgumentType.getInteger(context, "minSection"),
+                                                                                IntegerArgumentType.getInteger(context, "maxSection"),
+                                                                                com.mojang.brigadier.arguments.StringArgumentType.getString(context, "order"), 1L))
+                                                                        .then(Commands.argument("seed", com.mojang.brigadier.arguments.LongArgumentType.longArg())
+                                                                                .executes(context -> com.maxy.selftest.MaxYGenDigest.run(context.getSource(),
+                                                                                        IntegerArgumentType.getInteger(context, "chunkX"),
+                                                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                                                        IntegerArgumentType.getInteger(context, "radius"),
+                                                                                        IntegerArgumentType.getInteger(context, "minSection"),
+                                                                                        IntegerArgumentType.getInteger(context, "maxSection"),
+                                                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "order"),
+                                                                                        com.mojang.brigadier.arguments.LongArgumentType.getLong(context, "seed")))))))))))
                 .then(Commands.literal("farpersist")
                         .then(Commands.literal("setup").executes(context -> com.maxy.selftest.MaxYFarPersistTest.setup(context.getSource())))
                         .then(Commands.literal("check").executes(context -> com.maxy.selftest.MaxYFarPersistTest.check(context.getSource()))))
+                .then(Commands.literal("extremey").executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(), 0, 0, "all"))
+                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                        .executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(),
+                                                IntegerArgumentType.getInteger(context, "chunkX"),
+                                                IntegerArgumentType.getInteger(context, "chunkZ"), "all"))
+                                        .then(Commands.argument("mode", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                                .executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "chunkX"),
+                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "mode")))))))
+                .then(Commands.literal("hysteresis")
+                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
+                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
+                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
+                                                .executes(context -> com.maxy.selftest.MaxYHysteresisTest.start(context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "inner"),
+                                                        IntegerArgumentType.getInteger(context, "outer"),
+                                                        IntegerArgumentType.getInteger(context, "far")))))))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim))
                 .then(Commands.literal("count")
                         .then(Commands.argument("block", net.minecraft.commands.arguments.ResourceLocationArgument.id())

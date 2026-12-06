@@ -14,7 +14,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.SectionPos;
@@ -49,11 +48,20 @@ public final class VanillaSectionDeferredWriteBus {
     private final LongOpenHashSet parkedColumns = new LongOpenHashSet();
     private final Long2ObjectLinkedOpenHashMap<SectionWrites> parkedBySection =
             new Long2ObjectLinkedOpenHashMap<>();
-    private final LongSet completedSections = new LongOpenHashSet();
+    private final SectionMarks marks = new SectionMarks();
     /** Every section key any of the maps above holds or held, by column: a column's cleanup reads it, not every Y. */
     private final com.maxy.section.ColumnKeyIndex keysByColumn = new com.maxy.section.ColumnKeyIndex();
     private final Long2ObjectLinkedOpenHashMap<LongOpenHashSet> rebuildTargetsByColumn =
             new Long2ObjectLinkedOpenHashMap<>();
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
+    @Nullable
+    private Spill spill;
+    /** Sections that got pending writes while their column may be unwanted: {@link #spillPending} looks at these only. */
+    private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet spillCandidates =
+            new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
+    private int spilledSections;
+    private int spillReads;
+    private long emptySkips;
     private int pendingWrites;
     private int deferredWrites;
     private int drainedWrites;
@@ -118,7 +126,7 @@ public final class VanillaSectionDeferredWriteBus {
         long posKey = pos.asLong();
         this.version++;
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
-        boolean completed = this.completedSections.contains(sectionKey);
+        boolean completed = this.marks.completed(sectionKey);
         this.keysByColumn.add(sectionKey);
         this.deferredWrites++;
         if (completed) {
@@ -141,11 +149,93 @@ public final class VanillaSectionDeferredWriteBus {
         } else if (!completed) {
             this.pendingWrites++;
         }
+        if (!completed && this.spill != null) {
+            this.spillCandidates.add(sectionKey);
+        }
         return completed ? write : null;
     }
 
     public void setLateWriteListener(@Nullable LateWriteListener listener) {
         this.lateWriteListener = listener;
+    }
+
+    /** Where pending writes of sections nothing needs soon wait, one record per section (see {@link #spill}). */
+    public interface Spill {
+        List<DeferredWrite> read(long sectionKey) throws java.io.IOException;
+
+        /** Replaces the section's record; null or empty deletes it. */
+        void write(long sectionKey, @Nullable List<DeferredWrite> writes) throws java.io.IOException;
+    }
+
+    public synchronized void setSpill(@Nullable Spill spill) {
+        this.spill = spill;
+    }
+
+    /** The section left every view: its pending writes, if any, are a candidate for spilling. */
+    public synchronized void offerSpill(long sectionKey) {
+        if (this.spill != null && this.pendingBySection.containsKey(sectionKey)) {
+            this.spillCandidates.add(sectionKey);
+        }
+    }
+
+    /**
+     * Moves up to {@code max} candidate sections' pending writes to the spill, unless {@code held} says a view wants the
+     * section. A section that is held stays in memory and is offered again when the last view lets it go. Returns how many
+     * sections were spilled.
+     */
+    public synchronized int spillPending(java.util.function.LongPredicate held, int max) {
+        Spill target = this.spill;
+        if (target == null || this.spillCandidates.isEmpty()) {
+            return 0;
+        }
+        int spilled = 0;
+        LongIterator candidates = this.spillCandidates.iterator();
+        for (int examined = 0; examined < max && candidates.hasNext(); examined++) {
+            long sectionKey = candidates.nextLong();
+            candidates.remove();
+            SectionWrites writes = this.pendingBySection.get(sectionKey);
+            long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
+            LongOpenHashSet rebuilding = this.rebuildTargetsByColumn.get(columnKey);
+            if (writes == null || held.test(sectionKey) || rebuilding != null && rebuilding.contains(sectionKey)) {
+                continue;
+            }
+            try {
+                SectionWrites merged = writes.copy();
+                mergeStored(merged, target.read(sectionKey), sectionKey);
+                merged.sortBySequence();
+                target.write(sectionKey, merged.snapshot());
+            } catch (java.io.IOException | RuntimeException failure) {
+                LOGGER.warn("MaxY: could not spill the pending writes of section {}; kept in memory", sectionKey, failure);
+                continue;
+            }
+            this.pendingBySection.remove(sectionKey);
+            this.pendingWrites -= writes.size();
+            this.spilledSections++;
+            this.version++;
+            spilled++;
+        }
+        return spilled;
+    }
+
+    /** Sections whose pending writes went to the spill, and spilled records read back by a drain, so far. */
+    public synchronized int spilledSectionCount() {
+        return this.spilledSections;
+    }
+
+    public synchronized int spillReadCount() {
+        return this.spillReads;
+    }
+
+    /** {@code stored} is older than what {@code target} holds: it fills what is missing and wins by source priority. */
+    private static void mergeStored(SectionWrites target, List<DeferredWrite> stored, long sectionKey) {
+        for (DeferredWrite old : stored) {
+            long posKey = old.pos().asLong();
+            DeferredWrite current = target.get(posKey);
+            if (current == null || WriteProvenance.sourceCode(old.source(), sectionKey)
+                    > WriteProvenance.sourceCode(current.source(), sectionKey)) {
+                target.put(posKey, old);
+            }
+        }
     }
 
     /**
@@ -155,13 +245,32 @@ public final class VanillaSectionDeferredWriteBus {
     public synchronized List<DeferredWrite> drain(SectionPos sectionPos) {
         this.version++;
         Objects.requireNonNull(sectionPos, "sectionPos");
-        SectionWrites writes = this.pendingBySection.remove(sectionPos.asLong());
+        long sectionKey = sectionPos.asLong();
+        SectionWrites writes = this.pendingBySection.remove(sectionKey);
+        int inMemory = writes == null ? 0 : writes.size();
+        if (this.spill != null) {
+            // Not caught: a section generated without its spilled writes would differ from one generated in another order.
+            try {
+                List<DeferredWrite> stored = this.spill.read(sectionKey);
+                if (!stored.isEmpty()) {
+                    if (writes == null) {
+                        writes = new SectionWrites();
+                    }
+                    mergeStored(writes, stored, sectionKey);
+                    writes.sortBySequence();
+                    this.spill.write(sectionKey, null);
+                    this.spillReads++;
+                }
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+        }
         if (writes == null) {
             return List.of();
         }
 
         List<DeferredWrite> drained = writes.drain();
-        this.pendingWrites -= drained.size();
+        this.pendingWrites -= inMemory;
         this.drainedWrites += drained.size();
         return drained;
     }
@@ -205,9 +314,45 @@ public final class VanillaSectionDeferredWriteBus {
     }
 
     public synchronized void markCompleted(SectionPos sectionPos) {
+        this.markCompleted(sectionPos, false);
+    }
+
+    /** Marks the section completed; {@code empty} says it is only air now (see {@link SectionMarks}). */
+    public synchronized void markCompleted(SectionPos sectionPos, boolean empty) {
         this.version++;
-        this.completedSections.add(Objects.requireNonNull(sectionPos, "sectionPos").asLong());
-        this.keysByColumn.add(sectionPos.asLong());
+        this.marks.complete(Objects.requireNonNull(sectionPos, "sectionPos").asLong(), empty);
+    }
+
+    /**
+     * Sets the empty mark of a completed section, as its content stands when it leaves the loaded world: a section
+     * that holds blocks is not empty, one that its players cleared is.
+     */
+    public synchronized void setEmpty(long sectionKey, boolean empty) {
+        if (this.marks.empty(sectionKey) != empty) {
+            this.version++;
+            this.marks.setEmpty(sectionKey, empty);
+        }
+    }
+
+    /**
+     * Whether the section is known to be only air: it completed, came out empty and nothing waits to be written into it,
+     * so none of its generation steps can add a block.
+     */
+    public synchronized boolean isKnownEmpty(long sectionKey) {
+        return this.marks.empty(sectionKey) && !this.pendingBySection.containsKey(sectionKey);
+    }
+
+    public synchronized SectionMarks marks() {
+        return this.marks;
+    }
+
+    /** A NOISE step that only filled biomes because its section is known empty. */
+    public synchronized void recordEmptySkip() {
+        this.emptySkips++;
+    }
+
+    public synchronized long emptySkipCount() {
+        return this.emptySkips;
     }
 
     /**
@@ -247,7 +392,7 @@ public final class VanillaSectionDeferredWriteBus {
     }
 
     public synchronized boolean isCompleted(SectionPos sectionPos) {
-        return this.completedSections.contains(sectionPos.asLong());
+        return this.marks.completed(sectionPos.asLong());
     }
 
     public synchronized int pendingWriteCount() {
@@ -314,8 +459,8 @@ public final class VanillaSectionDeferredWriteBus {
             }
             this.lateBySection.remove(sectionKey);
             this.parkedBySection.remove(sectionKey);
-            this.completedSections.remove(sectionKey);
         }
+        this.marks.removeColumn(chunkPos.toLong());
         this.parkedColumns.remove(chunkPos.toLong());
         this.rebuildTargetsByColumn.remove(chunkPos.toLong());
     }
@@ -434,8 +579,17 @@ public final class VanillaSectionDeferredWriteBus {
         if (pending != null) {
             this.pendingWrites -= pending.size();
         }
+        if (this.spill != null) {
+            try {
+                if (!this.spill.read(sectionKey).isEmpty()) {
+                    this.spill.write(sectionKey, null);
+                }
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+        }
         this.lateBySection.remove(sectionKey);
-        this.completedSections.remove(sectionKey);
+        this.marks.remove(sectionKey);
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
         LongOpenHashSet targets = this.rebuildTargetsByColumn.get(columnKey);
         if (targets != null) {
@@ -451,7 +605,7 @@ public final class VanillaSectionDeferredWriteBus {
         this.lateBySection.clear();
         this.parkedBySection.clear();
         this.parkedColumns.clear();
-        this.completedSections.clear();
+        this.marks.clear();
         this.keysByColumn.clear();
         this.rebuildTargetsByColumn.clear();
         this.pendingWrites = 0;
@@ -516,7 +670,7 @@ public final class VanillaSectionDeferredWriteBus {
         for (Long2ObjectMap.Entry<SectionWrites> entry : this.parkedBySection.long2ObjectEntrySet()) {
             late.put(entry.getLongKey(), entry.getValue().snapshot());
         }
-        return new Snapshot(pending, late, new LongOpenHashSet(this.completedSections), this.nextSequence);
+        return new Snapshot(pending, late, this.marks.copy(), this.nextSequence);
     }
 
     /**
@@ -529,7 +683,7 @@ public final class VanillaSectionDeferredWriteBus {
         this.lateBySection.clear();
         this.parkedBySection.clear();
         this.parkedColumns.clear();
-        this.completedSections.clear();
+        this.marks.clear();
         this.keysByColumn.clear();
         this.pendingWrites = 0;
         for (Map.Entry<Long, List<DeferredWrite>> entry : saved.pending().entrySet()) {
@@ -548,8 +702,7 @@ public final class VanillaSectionDeferredWriteBus {
                 this.lateBySection.put(sectionKey, restored(entry.getValue()));
             }
         }
-        this.completedSections.addAll(saved.completed());
-        saved.completed().forEach(key -> this.keysByColumn.add(key));
+        this.marks.addAll(saved.marks());
         this.nextSequence = Math.max(this.nextSequence, saved.nextSequence());
         this.version++;
     }
@@ -583,14 +736,14 @@ public final class VanillaSectionDeferredWriteBus {
                 }
             }
         }
-        this.completedSections.remove(sectionKey);
+        this.marks.remove(sectionKey);
     }
 
     /** A saved copy of the bus state: pending and late writes by section, and the completed sections. */
     public record Snapshot(
             Map<Long, List<DeferredWrite>> pending,
             Map<Long, List<DeferredWrite>> late,
-            LongSet completed,
+            SectionMarks marks,
             long nextSequence) {
     }
 
@@ -609,6 +762,12 @@ public final class VanillaSectionDeferredWriteBus {
 
         private int size() {
             return this.writes.size();
+        }
+
+        private SectionWrites copy() {
+            SectionWrites copy = new SectionWrites();
+            copy.writes.putAll(this.writes);
+            return copy;
         }
 
         private List<DeferredWrite> snapshot() {

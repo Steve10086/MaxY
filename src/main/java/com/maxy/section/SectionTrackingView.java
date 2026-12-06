@@ -14,6 +14,14 @@ public final class SectionTrackingView {
         this.radiusY = radiusY;
     }
 
+    public long center() {
+        return this.center;
+    }
+
+    public int radiusXZ() {
+        return this.radiusXZ;
+    }
+
     public static SectionTrackingView of(long center, int radiusXZ, int radiusY) {
         if (radiusXZ < 0) {
             throw new IllegalArgumentException("radiusXZ must be >= 0");

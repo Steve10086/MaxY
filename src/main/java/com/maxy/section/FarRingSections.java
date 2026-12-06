@@ -87,8 +87,11 @@ public final class FarRingSections {
                                 int distance = Math.max(Math.abs(dx + ox), Math.max(Math.abs(sy - centerY), Math.abs(dz + oz)));
                                 long pos = SectionPosKey.asLong(columnX + ox, sy, columnZ + oz);
                                 boolean far = rings.ringOf(distance) == ViewRings.Ring.FAR;
+                                // Held at the ring's inner edge too: a section the player's step brought into the outer ring
+                                // that its visibility does not hold (hidden) would otherwise be dropped to be taken again by
+                                // the step back.
                                 boolean held = previous != null && previous.contains(pos)
-                                        && distance > rings.outer() && distance <= reach;
+                                        && distance > rings.outer() - HYSTERESIS && distance <= reach;
                                 if (far || held) {
                                     positions.add(pos);
                                 }

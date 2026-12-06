@@ -43,6 +43,70 @@ public final class SectionBatchClient {
     private SectionBatchClient() {
     }
 
+    // TEMP client diagnostics (far-ring flicker / stuck sections): how often a section the client holds is told
+    // "unloaded" again, and the updates dropped because the client has no such column yet. Render thread only.
+    private static ClientLevel trackedLevel;
+    private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap LAST = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+    private static final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap UNLOADS = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    private static final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap RESENDS = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    private static long nullSkyLoaded;
+    private static long skippedColumns;
+    private static long skippedLoaded;
+    private static long lastReport;
+
+    private static void track(ClientLevel level, int chunkX, int sectionY, int chunkZ, boolean loaded) {
+        if (trackedLevel != level) {
+            trackedLevel = level;
+            LAST.clear();
+            UNLOADS.clear();
+            RESENDS.clear();
+            nullSkyLoaded = 0;
+            skippedColumns = 0;
+            skippedLoaded = 0;
+        }
+        long pos = SectionPos.asLong(chunkX, sectionY, chunkZ);
+        byte last = LAST.getOrDefault(pos, (byte) -1);
+        byte now = (byte) (loaded ? 1 : 0);
+        LAST.put(pos, now);
+        if (last == 1 && now == 1) {
+            int count = RESENDS.addTo(pos, 1) + 1;
+            if (count == 3 || count == 6 || count == 12) {
+                MaxYMod.LOGGER.info("CLIENTRESEND section {},{},{} sent loaded again (#{})", chunkX, sectionY, chunkZ, count);
+            }
+        }
+        if (last == 1 && now == 0) {
+            int count = UNLOADS.addTo(pos, 1) + 1;
+            if (count >= 2) {
+                MaxYMod.LOGGER.info("CLIENTFLIP section {},{},{} unloaded again (unload #{})", chunkX, sectionY, chunkZ, count);
+            }
+        }
+    }
+
+    private static void report(ClientLevel level) {
+        long now = System.currentTimeMillis();
+        if (now - lastReport < 10_000 || (skippedColumns == 0 && UNLOADS.isEmpty() && RESENDS.isEmpty())) {
+            return;
+        }
+        lastReport = now;
+        int twice = 0;
+        int max = 0;
+        for (int count : UNLOADS.values()) {
+            if (count >= 2) {
+                twice++;
+            }
+            max = Math.max(max, count);
+        }
+        int resent = 0;
+        int resendMax = 0;
+        for (int count : RESENDS.values()) {
+            resent++;
+            resendMax = Math.max(resendMax, count);
+        }
+        MaxYMod.LOGGER.info("CLIENTNET sections={} unloadedAfterLoaded={} >=2:{} max={} resentLoaded={} resendMax={} loadedWithoutSky={} skippedColumnUpdates={} (loaded sections in them: {})",
+                LAST.size(), UNLOADS.size(), twice, max, resent, resendMax, nullSkyLoaded, skippedColumns, skippedLoaded);
+        MaxYMod.LOGGER.info("CLIENTCOLUMNS {}", com.maxy.network.ReceivedSections.stats());
+    }
+
     public static void apply(byte[] data) {
         if (!com.maxy.network.NetStats.ENABLED) {
             applyBatch(data);
@@ -109,6 +173,13 @@ public final class SectionBatchClient {
         }
 
         if (!(level.getChunkSource().getChunk(chunkX, chunkZ, ChunkStatus.FULL, false) instanceof LevelChunk chunk)) {
+            skippedColumns++;
+            for (SectionUpdate update : updates) {
+                if ((update.flags() & SectionBatchPayload.LOADED) != 0) {
+                    skippedLoaded++;
+                }
+            }
+            report(level);
             return;
         }
 
@@ -129,7 +200,9 @@ public final class SectionBatchClient {
                 com.maxy.section.ColumnSections.install(chunk, update.sectionY(), update.section());
             }
             com.maxy.network.ReceivedSections.section(chunkX, chunkZ, index, (update.flags() & SectionBatchPayload.LOADED) != 0);
+            track(level, chunkX, update.sectionY(), chunkZ, (update.flags() & SectionBatchPayload.LOADED) != 0);
         }
+        report(level);
         for (int index = 0; index < heightmapCount; index++) {
             chunk.setHeightmap(heightmapTypes[index], heightmapData[index]);
         }
@@ -153,6 +226,9 @@ public final class SectionBatchClient {
                     storage(lightEngine, LightLayer.SKY, storage -> storage.maxy$disableSection(pos.asLong()));
                     storage(lightEngine, LightLayer.BLOCK, storage -> storage.maxy$disableSection(pos.asLong()));
                 } else {
+                    if (layer(update.sky(), flags, SectionBatchPayload.SKY_EMPTY) == null) {
+                        nullSkyLoaded++;
+                    }
                     lightEngine.queueSectionData(LightLayer.SKY, pos, layer(update.sky(), flags, SectionBatchPayload.SKY_EMPTY));
                     lightEngine.queueSectionData(LightLayer.BLOCK, pos, layer(update.block(), flags, SectionBatchPayload.BLOCK_EMPTY));
                     boolean empty = update.section().hasOnlyAir();

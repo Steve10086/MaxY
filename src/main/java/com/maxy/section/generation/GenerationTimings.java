@@ -21,6 +21,8 @@ public final class GenerationTimings {
         CARVERS,
         FEATURES,
         COLUMN_METADATA,
+        /** Per column: creating the column's shared SURFACE NoiseChunk (once per context). */
+        SURFACE_NOISE_CHUNK,
         /** Per column: building the column feature plan (ColumnFeaturePlan), part of one section's FEATURES. */
         FEATURE_PLAN,
         /** Per section, inside FEATURES: getting the column plan (waiting while another section builds it). */
@@ -138,7 +140,7 @@ public final class GenerationTimings {
             double sectionAvg = average(section);
             // Column metadata is sampled once per column, not per section.
             int multiplier = stage == Stage.COLUMN_METADATA || stage == Stage.FEATURE_PLAN || stage == Stage.SERVER_TICK
-                    || stage == Stage.COLUMN_LATENCY ? 1 : sectionsPerColumn;
+                    || stage == Stage.COLUMN_LATENCY || stage == Stage.SURFACE_NOISE_CHUNK ? 1 : sectionsPerColumn;
             double vanillaCpu = vanilla[1].sum() == 0 ? 0.0 : vanilla[2].sum() / 1e6 / vanilla[1].sum();
             double sectionCpu = section[1].sum() == 0 ? 0.0 : section[2].sum() / 1e6 / section[1].sum();
             lines.add(String.format(

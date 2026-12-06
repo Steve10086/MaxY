@@ -83,9 +83,8 @@ if (-not (Test-Path -LiteralPath $SourcePath)) {
 New-Item -ItemType Directory -Force -Path $SaveRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
-if (-not (Test-Path -LiteralPath $OptionsBackup)) {
-    Copy-Item -LiteralPath $OptionsFile -Destination $OptionsBackup -Force
-}
+# The options as they are now, not an old copy: the restore at the end must give the player's own video settings back.
+Copy-Item -LiteralPath $OptionsFile -Destination $OptionsBackup -Force
 
 if ($ResetWorld -and (Test-Path -LiteralPath $TestSave)) {
     Write-Host "> removing existing test world $TestSave" -ForegroundColor Yellow
@@ -101,7 +100,7 @@ if (-not (Test-Path -LiteralPath $TestSave)) {
 
 Remove-Item -LiteralPath $ConsoleLog, $ErrorLog, $SummaryLog, $CsvLog -Force -ErrorAction SilentlyContinue
 
-$command = "gradlew.bat runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
+$command = "$Gradle runClient --console=plain -PmaxyQuickPlayWorld=$WorldName"
 $command = "$command -PmaxyMovementBenchmark=true"
 $command = "$command -PmaxyBenchmarkCsv=logs/h3b-movement-ticks.csv"
 if ($ForceVanilla) {

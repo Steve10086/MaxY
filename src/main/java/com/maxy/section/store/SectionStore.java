@@ -58,6 +58,14 @@ public final class SectionStore {
         return this.sections.get(pos);
     }
 
+    /**
+     * Drops the note that {@code pos} has no saved data. The note only spares a storage lookup; once nothing looks at the
+     * section any more it is kept for nothing (and, kept for every section a walk has been past, it grows with the walk).
+     */
+    public boolean forgetMissing(long pos) {
+        return this.missingSections.remove(pos);
+    }
+
     public boolean isKnownMissing(long pos) {
         return this.missingSections.contains(pos);
     }

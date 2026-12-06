@@ -515,7 +515,7 @@ public final class SectionEnsureSectionGameTests {
             helper.assertTrue(
                     chunk.getSection(index).hasOnlyAir(),
                     "Expected the unloaded section to stay an empty shell");
-            SectionData stored = runtime.getStore().get(sectionPos);
+            SectionData stored = runtime.getStore().load(sectionPos);
             helper.assertTrue(
                     stored != null && stored.getAccess() == null,
                     "Expected the unloaded section data to drop its live access");

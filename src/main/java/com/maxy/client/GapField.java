@@ -106,6 +106,93 @@ final class GapField {
         return weights;
     }
 
+    /** Centre-to-centre distance of a cell with no gap near (the field's fill). */
+    static final float NONE = CAP + 8.0F;
+    /** Distance up to which the shader's fog is full, centre to centre (its 4 blocks of the box, and 8 of half a section). */
+    static final float FULL_FOG = 12.0F;
+    /** Distance from which the shader's fog is gone at its median transition width (24 blocks past the box, and 8). */
+    static final float NO_FOG = 32.0F;
+    /** The share of the fog's own scale (see {@link #virtualOf}) where the opacity ramp starts: below it, the distances where no fog shows yet. */
+    static final float LEAD = 0.1F;
+    /** The share where the opacity ramp ends: above it, the full-fog distances. */
+    static final float RAMP = 0.8F;
+    private static final int TABLE = 1024;
+    private static final float[][] SEEDS = new float[2][TABLE + 1];
+    private static final byte[][] BYTES = new byte[2][TABLE + 1];
+
+    static {
+        for (int kind = 0; kind < 2; kind++) {
+            for (int index = 0; index <= TABLE; index++) {
+                float low = 0.0F;
+                float high = NONE;
+                for (int step = 0; step < 30; step++) {
+                    float middle = (low + high) / 2.0F;
+                    if (virtualOf(middle, kind == 1) > index / (float) TABLE) {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                SEEDS[kind][index] = (low + high) / 2.0F;
+                BYTES[kind][index] = encode(SEEDS[kind][index]);
+            }
+        }
+    }
+
+    /**
+     * A cell's fog on a scale where a steady change is a steady change of the fog the eye sees, 0 (none) to 1 (full
+     * fog and a full halo), for the distance (centre to centre) the chamfer gave it. The shader's fog is not linear in
+     * the distance: full up to 12 blocks, gone at 32 (median width), and a fog body (opaque where a section is missing)
+     * is only partly clear over 16 to 26. A fade that moves a cell's distance in a straight line spends most of its
+     * time where nothing shows. So the fade moves this value instead: {@link #LEAD} is the distances past the fog
+     * (104 to 32), up to {@link #RAMP} the fog's opacity itself (32 to 12), then the halo of full fog growing (12 to 0).
+     */
+    static float virtualOf(float seed, boolean body) {
+        if (seed >= NO_FOG) {
+            return LEAD * Math.max(0.0F, 1.0F - (seed - NO_FOG) / (NONE - NO_FOG));
+        }
+        if (seed > FULL_FOG) {
+            return LEAD + (RAMP - LEAD) * opacity(seed, body);
+        }
+        return RAMP + (1.0F - RAMP) * (1.0F - seed / FULL_FOG);
+    }
+
+    /** The distance for a value of {@link #virtualOf} (a table; the two are inverse). */
+    static float seedOf(float value, boolean body) {
+        float position = Math.max(0.0F, Math.min(1.0F, value)) * TABLE;
+        int index = Math.min(TABLE - 1, (int) position);
+        float[] seeds = SEEDS[body ? 1 : 0];
+        return seeds[index] + (seeds[index + 1] - seeds[index]) * (position - index);
+    }
+
+    /** The stored byte for a value of {@link #virtualOf}. */
+    static byte byteOf(float value, boolean body) {
+        return BYTES[body ? 1 : 0][Math.round(Math.max(0.0F, Math.min(1.0F, value)) * TABLE)];
+    }
+
+    /** The eased fade: 0 to 1 as the progress goes 0 to 1, slowly at both ends ({@code (1 - cos(pi * progress)) / 2}). */
+    static float ease(float progress) {
+        return (1.0F - (float) Math.cos(Math.PI * progress)) / 2.0F;
+    }
+
+    /** The distance a gap's own section is seeded at for an eased level 0..1 of its fog (see {@link #virtualOf}). */
+    static float seed(float level, boolean body) {
+        return seedOf(ease(level), body);
+    }
+
+    /**
+     * The shader's fog at a gap's own section for a seed distance, at its median transition width (24 blocks): the
+     * fade of the blocks around a blank region ({@code body} false), or the fog body's (half a unit of optical depth
+     * per block, 16 blocks of it, cubed fade).
+     */
+    static float opacity(float seed, boolean body) {
+        float raw = Math.max(0.0F, seed - 8.0F);
+        float distance = raw < 8.0F ? Math.max(2.0F * (raw - 4.0F), 0.0F) : raw;
+        float x = Math.min(1.0F, distance / 24.0F);
+        float fade = 1.0F - x * x * (3.0F - 2.0F * x);
+        return body ? 1.0F - (float) Math.exp(-8.0F * fade * fade * fade) : fade;
+    }
+
     /**
      * Centre-to-centre distances in blocks over an nx*ny*nz grid of sections (index x + nx*(y + ny*z)),
      * in place: each cell starts at its seed (0 at a gap, more for a gap still fading in, the cap

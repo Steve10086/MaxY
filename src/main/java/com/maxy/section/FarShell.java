@@ -83,6 +83,11 @@ public final class FarShell {
         this.squares.clear();
     }
 
+    /** Whether at least one view holds the column. */
+    public boolean holds(long column) {
+        return this.views.containsKey(column);
+    }
+
     /** The number of columns held by at least one view. */
     public int heldColumns() {
         return this.views.size();

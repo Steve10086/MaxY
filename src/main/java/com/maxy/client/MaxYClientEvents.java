@@ -33,6 +33,7 @@ public final class MaxYClientEvents {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+        ClientHeldProbe.tick();
         if (mc.player == null && FreeCamera.isActive()) {
             FreeCamera.reset();
         }

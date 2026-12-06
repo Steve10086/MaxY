@@ -107,4 +107,42 @@ class GapFieldTest {
         FogMeasure.View view = arrivedAt(1, 0, 0, 5, 1, 0);
         assertFalse(GapField.terrainBehind(view, 8.0, 8.0, 8.0, 2, 0, 0, 256.0, -4, 4));
     }
+
+    /** The fade runs from no fog (level 0) to a full halo (level 1), steadily in between. */
+    @Test
+    void theFadeSeedRunsFromNothingToFullFog() {
+        for (boolean body : new boolean[] {true, false}) {
+            assertEquals(0.0F, GapField.seed(1.0F, body), 1.0e-4F);
+            assertEquals(GapField.NONE, GapField.seed(0.0F, body), 0.1F);
+            float last = Float.MAX_VALUE;
+            for (int step = 0; step <= 100; step++) {
+                float seed = GapField.seed(step / 100.0F, body);
+                assertTrue(seed <= last + 1.0e-3F, "the seed only falls as the level rises: " + step);
+                last = seed;
+            }
+        }
+    }
+
+    /** A fog that fades out while the one that replaces it fades in: together never much less or more than one fog. */
+    @Test
+    void anOldAndANewFogCrossFade() {
+        for (boolean body : new boolean[] {true, false}) {
+            for (int step = 0; step <= 100; step++) {
+                float level = step / 100.0F;
+                float total = GapField.opacity(GapField.seed(level, body), body)
+                        + GapField.opacity(GapField.seed(1.0F - level, body), body);
+                assertTrue(total > 0.8F && total < 1.3F, "body " + body + " level " + level + " total " + total);
+            }
+        }
+    }
+
+    /** The scale of the fade and the distances it stands for are each other's inverse. */
+    @Test
+    void theFadeScaleRoundTrips() {
+        for (boolean body : new boolean[] {true, false}) {
+            for (float seed : new float[] {0.0F, 8.0F, 16.0F, 22.6F, 27.7F, 32.0F, 40.0F, 64.0F, 104.0F}) {
+                assertEquals(seed, GapField.seedOf(GapField.virtualOf(seed, body), body), 1.5F, "seed " + seed + " body " + body);
+            }
+        }
+    }
 }

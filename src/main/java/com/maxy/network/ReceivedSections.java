@@ -20,6 +20,44 @@ public final class ReceivedSections {
     private ReceivedSections() {
     }
 
+    // TEMP diagnostics (far-ring flicker): how often a column's packet arrives and how often the column is dropped.
+    private static final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap PACKETS = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    private static final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap DROPS = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    private static long fullPackets;
+    private static long vanillaPackets;
+
+    private static void countPacket(ChunkPos pos, boolean full) {
+        int count = PACKETS.addTo(pos.toLong(), 1) + 1;
+        if (full) {
+            fullPackets++;
+        }
+        if (count == 3 || count == 6 || count == 12) {
+            com.maxy.MaxYMod.LOGGER.info("CLIENTCOLUMN {} chunk packet #{} (full={})", pos, count, full);
+        }
+    }
+
+    public static String stats() {
+        int packetsMax = 0;
+        int packetsRepeat = 0;
+        for (int count : PACKETS.values()) {
+            packetsMax = Math.max(packetsMax, count);
+            if (count >= 2) {
+                packetsRepeat++;
+            }
+        }
+        int dropsMax = 0;
+        int dropsRepeat = 0;
+        for (int count : DROPS.values()) {
+            dropsMax = Math.max(dropsMax, count);
+            if (count >= 2) {
+                dropsRepeat++;
+            }
+        }
+        return "columns=" + COLUMNS.size() + " chunkPackets: columns=" + PACKETS.size() + " repeated=" + packetsRepeat
+                + " max=" + packetsMax + " full=" + fullPackets + " vanilla=" + vanillaPackets
+                + " | drops: columns=" + DROPS.size() + " repeated=" + dropsRepeat + " max=" + dropsMax;
+    }
+
     private static void set(IntOpenHashSet column, int index, boolean loaded) {
         if (loaded) {
             column.add(index);
@@ -31,6 +69,7 @@ public final class ReceivedSections {
     /** A MaxY chunk packet: section indices with their loaded flag; a full snapshot replaces the column. */
     public static void chunkPacket(ChunkPos pos, boolean full, int[] indices, byte[] flags, byte loadedFlag) {
         long key = pos.toLong();
+        countPacket(pos, full);
         IntOpenHashSet column = full ? null : COLUMNS.get(key);
         if (column == null || column == ALL) {
             column = new IntOpenHashSet();
@@ -43,6 +82,8 @@ public final class ReceivedSections {
 
     /** A vanilla chunk packet: the whole column. */
     public static void wholeColumn(ChunkPos pos) {
+        vanillaPackets++;
+        countPacket(pos, true);
         COLUMNS.put(pos.toLong(), ALL);
     }
 
@@ -64,11 +105,19 @@ public final class ReceivedSections {
     }
 
     public static void dropColumn(ChunkPos pos) {
+        int count = DROPS.addTo(pos.toLong(), 1) + 1;
+        if (count == 2 || count == 4 || count == 8) {
+            com.maxy.MaxYMod.LOGGER.info("CLIENTCOLUMN {} dropped #{}", pos, count);
+        }
         COLUMNS.remove(pos.toLong());
     }
 
     public static void clear() {
         COLUMNS.clear();
+        PACKETS.clear();
+        DROPS.clear();
+        fullPackets = 0;
+        vanillaPackets = 0;
     }
 
     /**

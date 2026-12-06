@@ -394,7 +394,7 @@ public final class MaxYViewTest {
                 + " mismatches=" + sharing.membershipMismatches() + "]";
     }
 
-    private static void setRequestedViewDistance(ServerPlayer target, int viewDistance) {
+    static void setRequestedViewDistance(ServerPlayer target, int viewDistance) {
         try {
             Field field = ServerPlayer.class.getDeclaredField("requestedViewDistance");
             field.setAccessible(true);
@@ -477,6 +477,11 @@ public final class MaxYViewTest {
         int y = serverLevel.getChunkSource().getChunkNow(blockX >> 4, blockZ >> 4) == null
                 ? 200
                 : serverLevel.getHeight(Heightmap.Types.WORLD_SURFACE, blockX, blockZ) + 1;
+        // MAXY_WALK_Y: start the walker at this height instead of the surface (a deep walk, memory and tick at an extreme Y).
+        String startY = System.getenv("MAXY_WALK_Y");
+        if (startY != null) {
+            y = Integer.parseInt(startY.trim());
+        }
         GameProfile profile = new GameProfile(
                 UUID.nameUUIDFromBytes("maxy-viewwalk".getBytes(StandardCharsets.UTF_8)), "MaxYWalk");
         FakePlayer fake = FakePlayerFactory.get(serverLevel, profile);
@@ -552,9 +557,22 @@ public final class MaxYViewTest {
 
     private static void walkStep() {
         long now = server.getTickCount();
+        // TEMP MAXY_WALK_RINGS_LATE="i,o,f" at MAXY_WALK_RINGS_LATE_SECONDS: the client's ring settings arrive after the join
+        // (the video settings screen), as in the game.
+        String late = System.getenv("MAXY_WALK_RINGS_LATE");
+        if (late != null && runtime != null && now - walkStartTick
+                == 20L * Integer.parseInt(System.getenv().getOrDefault("MAXY_WALK_RINGS_LATE_SECONDS", "60"))) {
+            String[] parts = late.split(",");
+            runtime.setClientViewRings(walkPlayer.getUUID(), Integer.parseInt(parts[0].trim()),
+                    Integer.parseInt(parts[1].trim()), Integer.parseInt(parts[2].trim()));
+            say("walk rings now inner=" + parts[0].trim() + " outer=" + parts[1].trim() + " far=" + parts[2].trim());
+        }
         if (now < walkEndTick) {
             if (walkVertical) {
-                walkY += walkDirection * walkBlocksPerTick;
+                // MAXY_WALK_ZIGZAG=<seconds>: the direction flips every so many seconds (an elevator).
+                int zigzag = Integer.parseInt(System.getenv().getOrDefault("MAXY_WALK_ZIGZAG", "0"));
+                double sign = zigzag > 0 && ((now - walkStartTick) / (20L * zigzag)) % 2 == 1 ? -1.0D : 1.0D;
+                walkY += sign * walkDirection * walkBlocksPerTick;
                 walkPlayer.setPos(walkX, walkY, walkPlayer.getZ());
             } else {
                 walkX += walkBlocksPerTick;
@@ -567,6 +585,17 @@ public final class MaxYViewTest {
         long elapsed = now - walkStartTick;
         if (elapsed > 0 && elapsed % 20 == 0) {
             long finished = runtime == null ? 0 : runtime.finishedInViewCount();
+            if (runtime != null && elapsed % 100 == 0) {
+                MaxYMod.LOGGER.info(runtime.churnReport());
+                MaxYMod.LOGGER.info(runtime.netFlipReport());
+                MaxYMod.LOGGER.info("QUEUES t={}s {}", elapsed / 20, runtime.queueReport());
+                MaxYMod.LOGGER.info(runtime.farColumnReport(walkPlayer.getUUID()));
+                SectionRuntime.ViewReport vr = runtime.viewReport(walkPlayer.getUUID());
+                if (vr != null) {
+                    MaxYMod.LOGGER.info("VIEWREPORT t={}s inner={}/{} outer={}/{} far={}/{} pendingFarColumns={}", elapsed / 20,
+                            vr.innerLoaded(), vr.innerTotal(), vr.outerLoaded(), vr.outerHolders(), vr.farLoaded(), vr.farHolders(), vr.pendingFarColumns());
+                }
+            }
             SectionRuntime.FrontStats front = runtime == null
                     ? new SectionRuntime.FrontStats(0, 0, 0, 0) : runtime.frontStats();
             long searches = runtime == null ? 0 : runtime.visibilitySearchCount();
@@ -574,6 +603,23 @@ public final class MaxYViewTest {
                     elapsed / 20, Math.round(walkX - walkStartX), Math.round(walkY - walkStartY), finished - walkFinishedAtLast,
                     front.inFlightView(), front.inFlightTotal(), front.waitingView(), front.missingInner(),
                     searches - walkSearchesAtLast);
+            if (runtime != null) {
+                if (System.getenv("MAXY_WALK_SIZES") != null) {
+                    MaxYMod.LOGGER.info("VIEWWALK sizes {}", collectionSizes(runtime));
+                }
+                MaxYMod.LOGGER.info("VIEWWALK ctx builds={} drops={}", runtime.generationContextBuildCount(),
+                        runtime.generationContextDropCount());
+                com.maxy.section.generation.VanillaSectionDeferredWriteBus bus = runtime.deferredWriteBus();
+                MaxYMod.LOGGER.info("VIEWWALK store sections={} chunks={} evicted={} | deferred pending={} late={} latePending={} total={} | spilled={} spillReads={}",
+                        runtime.snapshot().storeSections(), runtime.snapshot().storeChunks(), runtime.storeEvictionCount(), bus.pendingWriteCount(),
+                        bus.lateWriteCount(), bus.latePendingWriteCount(), bus.deferredWriteCount(),
+                        bus.spilledSectionCount(), bus.spillReadCount());
+                synchronized (bus) {
+                    MaxYMod.LOGGER.info("VIEWWALK marks completed={} empty={} columns={} words={} emptySkips={}",
+                            bus.marks().completedCount(), bus.marks().emptyCount(), bus.marks().columnCount(),
+                            bus.marks().words(), bus.emptySkipCount());
+                }
+            }
             walkFinishedAtLast = finished;
             walkSearchesAtLast = searches;
             MaxYMod.LOGGER.info("VIEWWALK hops: {}", com.maxy.section.MaxYMeasure.hopWindowReport()); // TEMP measurement
@@ -927,5 +973,50 @@ public final class MaxYViewTest {
             System.setProperty("maxy.forceVanilla", savedForceVanilla);
         }
         walkVanilla = false;
+    }
+
+    /**
+     * Dev (MAXY_WALK_SIZES): the sizes of every collection and map reachable from {@code root} through com.maxy objects
+     * (fields, three levels deep), largest first: what grows with the distance walked shows up between two reports.
+     */
+    private static String collectionSizes(Object root) {
+        java.util.Map<String, Integer> sizes = new java.util.TreeMap<>();
+        collectSizes(root, root.getClass().getSimpleName(), 0, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()), sizes);
+        StringBuilder out = new StringBuilder();
+        sizes.entrySet().stream().filter(entry -> entry.getValue() >= 500)
+                .sorted((a, b) -> Integer.compare(b.getValue(), a.getValue())).limit(40)
+                .forEach(entry -> out.append(entry.getKey()).append('=').append(entry.getValue()).append(' '));
+        return out.toString();
+    }
+
+    private static void collectSizes(Object value, String path, int depth, java.util.Set<Object> seen,
+            java.util.Map<String, Integer> sizes) {
+        if (value == null || depth > 3 || !seen.add(value)) {
+            return;
+        }
+        if (value instanceof java.util.Collection<?> collection) {
+            sizes.put(path, collection.size());
+            return;
+        }
+        if (value instanceof java.util.Map<?, ?> map) {
+            sizes.put(path, map.size());
+            return;
+        }
+        if (!value.getClass().getName().startsWith("com.maxy")) {
+            return;
+        }
+        for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    collectSizes(field.get(value), path + "." + field.getName(), depth + 1, seen, sizes);
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    // a dev report: what cannot be read is left out
+                }
+            }
+        }
     }
 }

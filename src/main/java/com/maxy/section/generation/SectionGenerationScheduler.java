@@ -56,6 +56,11 @@ public final class SectionGenerationScheduler {
     private final int retryDelayTicks;
     private final int maxDependenciesPerTask;
     private final int maxDrainIterations;
+    /**
+     * Sections known to be only air: their steps add nothing, so a task for one asks no neighbour for anything (FEATURES
+     * would hold the whole 3x3x3 window at CARVERS).
+     */
+    private volatile java.util.function.LongPredicate knownEmpty = position -> false;
 
     private final Long2ObjectOpenHashMap<List<Task>> tasksByPosition = new Long2ObjectOpenHashMap<>();
     private final Map<Long, Task> tasksById = new LinkedHashMap<>();
@@ -790,6 +795,10 @@ public final class SectionGenerationScheduler {
         return task;
     }
 
+    public void setKnownEmpty(java.util.function.LongPredicate knownEmpty) {
+        this.knownEmpty = Objects.requireNonNull(knownEmpty, "knownEmpty");
+    }
+
     private void enqueuePlanning(Task task) {
         if (task.retired || task.planned || task.planningQueued) {
             return;
@@ -806,8 +815,9 @@ public final class SectionGenerationScheduler {
         SectionGenerationTask.GenerationPlan plan =
                 this.planner.plan(task.pos, task.targetStatus);
         LinkedHashMap<Long, SectionStatus> requirements = new LinkedHashMap<>();
+        boolean empty = this.knownEmpty.test(task.pos);
         for (SectionStep step : plan.steps()) {
-            if (!step.targetStatus().isAfter(task.planFromStatus)) {
+            if (empty || !step.targetStatus().isAfter(task.planFromStatus)) {
                 continue;
             }
             for (SectionDependency dependency : step.accumulatedDependencies()) {

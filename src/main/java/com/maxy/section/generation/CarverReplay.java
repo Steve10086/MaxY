@@ -71,6 +71,21 @@ public final class CarverReplay {
         this.maxY = maxY;
     }
 
+    /** Forgets one column's recorded ellipsoids (they are traced again the next time a section of it carves). */
+    public static void forgetColumn(RandomState randomState, long columnKey) {
+        Map<Long, Map<Integer, List<Ellipsoid>>> columns = CACHE.get(randomState);
+        if (columns != null) {
+            synchronized (columns) {
+                columns.remove(columnKey);
+            }
+        }
+    }
+
+    /** Dev measurement: forgets every recorded column. */
+    public static void clearForMeasure() {
+        CACHE.clear();
+    }
+
     /** Test switch: GameTests compare replay against vanilla tracing. */
     public static void setEnabled(boolean value) {
         enabled = value;

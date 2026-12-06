@@ -910,7 +910,7 @@ public final class MaxYGameTests {
         helper.assertTrue(
                 unloaded != null && unloaded.hasOnlyAir(),
                 "Expected the inactive section to be dematerialized into SectionStore");
-        SectionData stored = runtime.getStore().get(sectionPos);
+        SectionData stored = runtime.getStore().load(sectionPos);
         if (stored == null || stored.getSection() == null) {
             helper.fail("Expected the unloaded section to keep its stored payload");
             return;

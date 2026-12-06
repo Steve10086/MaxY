@@ -36,6 +36,12 @@ public final class VanillaSectionGenerationTasks {
             SectionGenerationContext context,
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.NOISE);
+        if (session.knownEmpty()) {
+            // Air before and nothing waits to be written into it: only the biomes are filled.
+            session.deferredWriteBus().recordEmptySkip();
+            session.fillTargetSectionBiomes();
+            return CompletableFuture.completedFuture(session.access());
+        }
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE) {
             // Start the column's feature plan now: it is ready when the column's sections decorate.
             VanillaSectionFeatureDecoration.requestPlan(session);
@@ -61,7 +67,8 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.SURFACE);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasNoiseCoverage()) {
+                && session.hasNoiseCoverage()
+                && !session.knownEmpty()) {
             // With the raw NOISE profile every noise-covered section runs the surface rules, as
             // vanilla does for the whole column: deepslate (absolute 0..8), bedrock_floor,
             // badlands bands and sea floors far below the column's surface are all surface-rule
@@ -83,7 +90,8 @@ public final class VanillaSectionGenerationTasks {
             SectionAccess access) {
         VanillaSectionGenerationSession session = session(context, SectionStatus.CARVERS);
         if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && session.hasNoiseCoverage()) {
+                && session.hasNoiseCoverage()
+                && !session.knownEmpty()) {
             VanillaSectionTargetChunkAccess target = session.prepareCarverTarget();
             session.stageInvoker().applyCarvers(target);
         }
@@ -98,8 +106,8 @@ public final class VanillaSectionGenerationTasks {
             session.stageInvoker().applyBiomeDecoration(session.targetChunk());
             return CompletableFuture.completedFuture(session.access());
         }
-        if (session.generatorKind() == VanillaSectionGeneratorKind.NOISE
-                && !session.hasNoiseCoverage()) {
+        if (session.knownEmpty()
+                || session.generatorKind() == VanillaSectionGeneratorKind.NOISE && !session.hasNoiseCoverage()) {
             return CompletableFuture.completedFuture(session.access());
         }
         // Every section decorates itself from the column's feature plan (ColumnFeaturePlan), placing

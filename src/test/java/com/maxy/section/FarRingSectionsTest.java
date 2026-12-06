@@ -74,12 +74,14 @@ class FarRingSectionsTest {
         held.add(SectionPosKey.asLong(5, 0, 0));
         held.add(SectionPosKey.asLong(6, 0, 0));
         held.add(SectionPosKey.asLong(3, 0, 0));
+        held.add(SectionPosKey.asLong(2, 0, 0));
         FarRingSections.Result result = FarRingSections.compute(
                 CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8}, held);
 
         assertTrue(result.positions().contains(SectionPosKey.asLong(5, 0, 0)), "one chunk past the far ring is kept");
         assertTrue(!result.positions().contains(SectionPosKey.asLong(6, 0, 0)), "two chunks past it is released");
-        assertTrue(!result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the outer ring is never a far holder");
+        assertTrue(result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the ring's inner edge keeps a held far holder");
+        assertTrue(!result.positions().contains(SectionPosKey.asLong(2, 0, 0)), "deeper in the outer ring is never a far holder");
     }
 
     @Test

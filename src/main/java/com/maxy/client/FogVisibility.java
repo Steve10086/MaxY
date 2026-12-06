@@ -33,7 +33,10 @@ final class FogVisibility implements FogMeasure.View {
             return air ? FogGrowth.Sight.AIR : FogGrowth.Sight.ARRIVED;
         }
         int top = this.surfaceTop(x, z);
-        return top != Integer.MAX_VALUE && FogMeasure.airAbove(SectionPos.sectionToBlockCoord(y), top, FogMeasure.AIR_MARGIN)
+        // Blocks on the top face of the arrived section below: the column was cut here (a feature truncated at the shell),
+        // so what lies above is not known air, whatever the surface map says.
+        boolean cut = (this.blockFaces(x, y - 1, z) & 1 << 1) != 0;
+        return !cut && top != Integer.MAX_VALUE && FogMeasure.airAbove(SectionPos.sectionToBlockCoord(y), top, FogMeasure.AIR_MARGIN)
                 ? FogGrowth.Sight.AIR
                 : FogGrowth.Sight.MISSING;
     }

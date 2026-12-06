@@ -143,11 +143,12 @@ public final class SectionPersistenceGameTests {
                     "Expected the dormant section to stay an empty shell");
 
             int saved = runtime.saveSectionsForChunk(chunk);
-            helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to write the dormant section");
+            // The dormant section may already have been written and evicted from the store; the file is what counts.
+            helper.assertTrue(saved >= 0, "saveSectionsForChunk failed");
             storage.flush();
             helper.assertTrue(storage.isOnDisk(sectionPos), "Expected the section file at " + sectionPos);
 
-            SectionData dormant = runtime.getStore().get(sectionPos);
+            SectionData dormant = runtime.getStore().load(sectionPos);
             if (dormant == null) {
                 helper.fail("Expected the dormant section data to stay in SectionStore");
                 return;
@@ -275,7 +276,7 @@ public final class SectionPersistenceGameTests {
                     chunk.getSection(index).hasOnlyAir(),
                     "Expected dematerialization to leave the chunk section as an empty shell");
 
-            SectionData data = runtime.getStore().get(sectionPos);
+            SectionData data = runtime.getStore().load(sectionPos);
             if (data == null || data.getSection() == null) {
                 helper.fail("Expected SectionStore to keep the unloaded section data");
                 return;
@@ -286,8 +287,8 @@ public final class SectionPersistenceGameTests {
                     data.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
                     "Expected the unloaded section data to keep the stored stone before saving");
 
-            int saved = runtime.saveSectionsForChunk(chunk);
-            helper.assertTrue(saved > 0, "Expected saveSectionsForChunk to persist the unloaded section");
+            // Evicted sections were written already and load back clean, so nothing is left to save; the file is checked below.
+            runtime.saveSectionsForChunk(chunk);
             helper.assertFalse(
                     runtime.isSectionLoaded(sectionPos),
                     "Saving must not load the unloaded section into the LevelChunk");
@@ -483,7 +484,7 @@ public final class SectionPersistenceGameTests {
                     fluidTicks.hasScheduledTick(waterPos, Fluids.WATER),
                     "Dematerializing the section must remove its fluid tick");
 
-            SectionData dormant = runtime.getStore().get(sectionPos);
+            SectionData dormant = runtime.getStore().load(sectionPos);
             if (dormant == null) {
                 helper.fail("Expected the dormant section data to stay in SectionStore");
                 return;
@@ -492,7 +493,7 @@ public final class SectionPersistenceGameTests {
             helper.assertTrue(dormant.hasBlockTicks(), "Expected SectionData to capture the block tick");
             helper.assertTrue(dormant.hasFluidTicks(), "Expected SectionData to capture the fluid tick");
 
-            helper.assertTrue(runtime.saveSectionsForChunk(chunk) > 0, "Expected the dormant section to save");
+            runtime.saveSectionsForChunk(chunk); // may already be written and evicted: the file check below is the assertion
             SectionData persisted = new SectionStore(storage).load(sectionPos);
             if (persisted == null) {
                 helper.fail("Expected the section file to load through a fresh SectionStore");
@@ -689,7 +690,7 @@ public final class SectionPersistenceGameTests {
                 runtime.removeView(viewId);
                 awaitNoTickets(runtime, sectionPos);
 
-                SectionData dormant = runtime.getStore().get(sectionPos);
+                SectionData dormant = runtime.getStore().load(sectionPos);
                 if (dormant == null) {
                     helper.fail("Expected the dormant section data to stay in SectionStore");
                     return;
@@ -700,7 +701,7 @@ public final class SectionPersistenceGameTests {
                         Arrays.equals(expected, dormant.getBlockLight()),
                         "Expected the captured block light to match the live layer");
 
-                helper.assertTrue(runtime.saveSectionsForChunk(chunk) > 0, "Expected the dormant section to save");
+                runtime.saveSectionsForChunk(chunk); // may already be written and evicted: the file check below is the assertion
                 SectionData persisted = new SectionStore(storage).load(sectionPos);
                 if (persisted == null || persisted.getBlockLight() == null) {
                     helper.fail("Expected the section file to persist block light");
@@ -912,6 +913,48 @@ public final class SectionPersistenceGameTests {
             releaseTestChunk(level, chunkPos);
         }
 
+        helper.succeed();
+    }
+
+    /**
+     * A generated section is live in its chunk before its data holds a section (that comes with FULL, after the light
+     * stage): an edit that landed meanwhile must still reach the record, and the data must be left as it was.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void saveWritesTheLiveSectionOfDataThatHoldsNone(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        SectionRuntime runtime = SectionRuntime.get(level);
+        if (runtime == null || runtime.getStorage() == null
+                || !Config.SECTION_LIFECYCLE_ENABLED.get() || !Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get()) {
+            helper.succeed();
+            return;
+        }
+        SectionStorage storage = runtime.getStorage();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos chunkPos = reserveTestChunk(level, origin, 1700);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        int sectionY = chunk.getMaxSection() - 11;
+        long sectionPos = SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z);
+        BlockPos blockPos = new BlockPos(
+                chunk.getPos().getMinBlockX() + 8, SectionPos.sectionToBlockCoord(sectionY) + 8, chunk.getPos().getMinBlockZ() + 8);
+        try {
+            level.setBlock(blockPos, Blocks.STONE.defaultBlockState(), 3);
+            SectionData data = new SectionData(sectionPos, SectionStatus.LIGHT);
+            runtime.getStore().put(data);
+            data.markDirty();
+            helper.assertTrue(runtime.saveSectionsForChunk(chunk) > 0, "Expected the dirty data to be written");
+            storage.flush();
+            SectionData persisted = new SectionStore(storage).load(sectionPos);
+            helper.assertTrue(persisted != null && persisted.getSection() != null
+                            && persisted.getSection().getBlockState(8, 8, 8).is(Blocks.STONE),
+                    "Expected the record to hold the live section's stone");
+            helper.assertTrue(data.getSection() == null && data.getAccess() == null,
+                    "Writing must leave the data without a section: its lifecycle has not exposed one yet");
+        } finally {
+            level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 3);
+            runtime.getStore().delete(sectionPos);
+            releaseTestChunk(level, chunkPos);
+        }
         helper.succeed();
     }
 

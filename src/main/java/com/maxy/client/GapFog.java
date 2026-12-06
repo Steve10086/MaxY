@@ -3,9 +3,8 @@ package com.maxy.client;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.booleans.BooleanArrayList;
 import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -18,7 +17,6 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL30;
-import org.lwjgl.system.MemoryUtil;
 
 /**
  * The gap fog: fog at each gap the camera can see (FrontierFog.visibleGaps), inside the outer fog's
@@ -36,26 +34,40 @@ import org.lwjgl.system.MemoryUtil;
  *       fog with their nearness to it, fully at its edge.</li>
  * </ul>
  *
- * <p>Gaps missing for {@link #DELAY_MS} fade in over {@link #FADE_MS} (a fading gap counts as
- * farther). Not under shader packs (FrontierFog.active).</p>
+ * <p>FROZEN (docs/roadmap-1.0.0.md, "方块雾气规则"): the fog moves from what it is to what the next measure says it
+ * should be over exactly {@link #FADE_TICKS} ticks, cosine-eased, every frame, with no delay: a cell of the field goes from
+ * its current value to its new one (never down to nothing and up again), so the fog of a gap that arrives and the fog
+ * of the gaps it uncovers change together. Other problems are never fixed by changing this. Not under shader packs
+ * (FrontierFog.active).</p>
  */
 public final class GapFog {
     /** Texture unit of the field: past the units vanilla's state tracking knows. */
     public static final int UNIT = 15;
-    private static final long DELAY_MS = 150L;
-    private static final long FADE_MS = 400L;
+    /** The fog moves to a new target over this many ticks (500 ms; wall clock, so it also runs while paused). */
+    private static final int FADE_TICKS = 10;
+    private static final long FADE_NANOS = FADE_TICKS * 50_000_000L;
     private static final int UPDATE_TICKS = 4;
 
-    private static Long2LongOpenHashMap missingSince = new Long2LongOpenHashMap();
+    /** The gaps the fog is for (SectionPos.asLong) and whether terrain lies behind each (a fog body) or not (a fade around). */
+    private record Target(long[] positions, boolean[] behind) {
+    }
+
+    /** A frame of the field: its lowest corner and size (sections), two distance bytes per cell; no data: no fog at all. */
+    private record Built(int generation, int gaps, int lowX, int lowY, int lowZ, int nx, int ny, int nz, ByteBuffer data,
+            boolean animating) {
+    }
+
     /** Whether the line of sight through a gap meets arrived terrain; cleared when the camera changes section. */
     private static final Long2BooleanOpenHashMap TERRAIN_BEHIND = new Long2BooleanOpenHashMap();
     private static long cameraSection = Long.MIN_VALUE;
     private static long lastUpdate = Long.MIN_VALUE / 2;
     private static final long START = System.nanoTime();
 
-    /** The gaps in the field and their kind (bit 8: terrain behind) and fade (0..255): the field is rebuilt when they change. */
-    private static long[] fieldGaps = new long[0];
-    private static int[] fieldKinds = new int[0];
+    /** The target handed on last, and one not yet handed to the builder. */
+    private static Target target = new Target(new long[0], new boolean[0]);
+    private static Target pending;
+    private static boolean animating;
+    private static int uploadedGaps;
     private static int texture;
     private static boolean hasField;
     /** The field's lowest corner (block coordinates) and size in sections. */
@@ -66,17 +78,32 @@ public final class GapFog {
     private static int sizeY;
     private static int sizeZ;
 
+    /**
+     * The field is built and moved off the render thread (the distance transform costs milliseconds and the
+     * fade changes the field every frame); the render thread uploads the latest frame.
+     */
+    private static final java.util.concurrent.ExecutorService BUILDER = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "MaxY gap field");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final java.util.concurrent.atomic.AtomicBoolean BUILDING = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicReference<Built> READY = new java.util.concurrent.atomic.AtomicReference<>();
+    private static final Animator ANIMATOR = new Animator();
+    /** Bumped by {@link #clear}: a frame built before it is dropped. */
+    private static volatile int generation;
+
     private GapFog() {
     }
 
     /** Debug HUD: gaps in the field. */
     public static int fieldGaps() {
-        return fieldGaps.length;
+        return uploadedGaps;
     }
 
-    /** Debug HUD: gaps currently tracked (faded in or not). */
+    /** Debug HUD: gaps the fog is for. */
     public static int trackedGaps() {
-        return missingSince.size();
+        return target.positions().length;
     }
 
     /**
@@ -95,20 +122,45 @@ public final class GapFog {
 
     /** No fog (MaxY fog off, shader pack, other level). */
     static void clear() {
-        missingSince = new Long2LongOpenHashMap();
         TERRAIN_BEHIND.clear();
-        fieldGaps = new long[0];
-        fieldKinds = new int[0];
+        target = new Target(new long[0], new boolean[0]);
+        pending = null;
+        animating = false;
+        uploadedGaps = 0;
+        generation++;
+        READY.set(null);
         hasField = false;
     }
 
     /** Once per frame while the outer fog is active (render thread), after its measure. */
     static void frame(ClientLevel level, Camera camera) {
         long tick = level.getGameTime();
-        if (tick - lastUpdate < UPDATE_TICKS && tick >= lastUpdate) {
-            return;
+        if (tick - lastUpdate >= UPDATE_TICKS || tick < lastUpdate) {
+            lastUpdate = tick;
+            refresh(level, camera);
         }
-        lastUpdate = tick;
+        Built built = READY.getAndSet(null);
+        if (built != null && built.generation() == generation) {
+            install(built);
+            animating = built.animating();
+        }
+        if ((pending != null || animating) && BUILDING.compareAndSet(false, true)) {
+            Target next = pending;
+            pending = null;
+            int forGeneration = generation;
+            long now = System.nanoTime();
+            BUILDER.execute(() -> {
+                try {
+                    READY.set(ANIMATOR.step(forGeneration, next, now));
+                } finally {
+                    BUILDING.set(false);
+                }
+            });
+        }
+    }
+
+    /** Every {@link #UPDATE_TICKS}: which gaps the fog is for now; a changed set is the fog's new target. */
+    private static void refresh(ClientLevel level, Camera camera) {
         Vec3 position = camera.getPosition();
         long section = SectionPos.asLong(SectionPos.blockToSectionCoord(Mth.floor(position.x)),
                 SectionPos.blockToSectionCoord(Mth.floor(position.y)), SectionPos.blockToSectionCoord(Mth.floor(position.z)));
@@ -116,15 +168,12 @@ public final class GapFog {
             cameraSection = section;
             TERRAIN_BEHIND.clear();
         }
-
-        long now = System.currentTimeMillis();
-        Long2LongOpenHashMap stillMissing = new Long2LongOpenHashMap();
-        LongArrayList gaps = new LongArrayList();
-        IntArrayList kinds = new IntArrayList();
         FogVisibility view = new FogVisibility(level);
         double reach = Minecraft.getInstance().options.getEffectiveRenderDistance() * 16.0;
         int minSection = level.getMinSection();
         int maxSection = level.getMaxSection() - 1;
+        LongArrayList positions = new LongArrayList();
+        BooleanArrayList behind = new BooleanArrayList();
         for (long pos : FrontierFog.visibleGaps()) {
             int x = SectionPos.x(pos);
             int y = SectionPos.y(pos);
@@ -132,88 +181,180 @@ public final class GapFog {
             if (!FrontierFog.inShape(x, y, z) || !GapField.nextToTerrain(view, x, y, z)) {
                 continue;
             }
-            long since = missingSince.getOrDefault(pos, now);
-            stillMissing.put(pos, since);
-            int fade = Math.round(Mth.clamp((float) (now - since - DELAY_MS) / FADE_MS, 0.0F, 1.0F) * 255.0F);
-            if (fade == 0) {
-                continue;
-            }
-            boolean behind = TERRAIN_BEHIND.computeIfAbsent(pos, key -> GapField.terrainBehind(view,
-                    position.x, position.y, position.z, x, y, z, reach, minSection, maxSection));
-            gaps.add(pos);
-            kinds.add((behind ? 256 : 0) | fade);
+            positions.add(pos);
+            behind.add(TERRAIN_BEHIND.computeIfAbsent(pos, key -> GapField.terrainBehind(view,
+                    position.x, position.y, position.z, x, y, z, reach, minSection, maxSection)));
         }
-        missingSince = stillMissing;
-        TERRAIN_BEHIND.keySet().retainAll(stillMissing.keySet());
-
-        long[] newGaps = gaps.toLongArray();
-        int[] newKinds = kinds.toIntArray();
-        if (Arrays.equals(newGaps, fieldGaps) && Arrays.equals(newKinds, fieldKinds)) {
-            return;
+        TERRAIN_BEHIND.keySet().retainAll(positions);
+        Target latest = new Target(positions.toLongArray(), behind.toBooleanArray());
+        if (!Arrays.equals(latest.positions(), target.positions()) || !Arrays.equals(latest.behind(), target.behind())) {
+            target = latest;
+            pending = latest;
         }
-        fieldGaps = newGaps;
-        fieldKinds = newKinds;
-        build();
     }
 
-    /** Builds the field around the gaps and uploads it. */
-    private static void build() {
-        if (fieldGaps.length == 0) {
+    /** Uploads a built frame (render thread). */
+    private static void install(Built built) {
+        uploadedGaps = built.gaps();
+        if (built.data() == null) {
             hasField = false;
             return;
         }
-        int lowX = Integer.MAX_VALUE;
-        int lowY = Integer.MAX_VALUE;
-        int lowZ = Integer.MAX_VALUE;
-        int highX = Integer.MIN_VALUE;
-        int highY = Integer.MIN_VALUE;
-        int highZ = Integer.MIN_VALUE;
-        for (long pos : fieldGaps) {
-            lowX = Math.min(lowX, SectionPos.x(pos));
-            lowY = Math.min(lowY, SectionPos.y(pos));
-            lowZ = Math.min(lowZ, SectionPos.z(pos));
-            highX = Math.max(highX, SectionPos.x(pos));
-            highY = Math.max(highY, SectionPos.y(pos));
-            highZ = Math.max(highZ, SectionPos.z(pos));
-        }
-        lowX -= GapField.MARGIN;
-        lowY -= GapField.MARGIN;
-        lowZ -= GapField.MARGIN;
-        int nx = highX + GapField.MARGIN - lowX + 1;
-        int ny = highY + GapField.MARGIN - lowY + 1;
-        int nz = highZ + GapField.MARGIN - lowZ + 1;
-        float[] body = new float[nx * ny * nz];
-        float[] around = new float[body.length];
-        Arrays.fill(body, GapField.CAP + 8.0F);
-        Arrays.fill(around, GapField.CAP + 8.0F);
-        for (int index = 0; index < fieldGaps.length; index++) {
-            long pos = fieldGaps[index];
-            int cell = SectionPos.x(pos) - lowX + nx * (SectionPos.y(pos) - lowY + ny * (SectionPos.z(pos) - lowZ));
-            // A gap fading in counts as farther: its fog grows from nothing.
-            float seed = (1.0F - (fieldKinds[index] & 255) / 255.0F) * GapField.CAP;
-            float[] target = (fieldKinds[index] & 256) != 0 ? body : around;
-            target[cell] = Math.min(target[cell], seed);
-        }
-        GapField.chamfer(body, nx, ny, nz);
-        GapField.chamfer(around, nx, ny, nz);
-
-        ByteBuffer data = MemoryUtil.memAlloc(body.length * 2);
-        try {
-            for (int index = 0; index < body.length; index++) {
-                data.put(index * 2, GapField.encode(body[index]));
-                data.put(index * 2 + 1, GapField.encode(around[index]));
-            }
-            upload(data, nx, ny, nz);
-        } finally {
-            MemoryUtil.memFree(data);
-        }
-        minX = lowX * 16;
-        minY = lowY * 16;
-        minZ = lowZ * 16;
-        sizeX = nx;
-        sizeY = ny;
-        sizeZ = nz;
+        upload(built.data(), built.nx(), built.ny(), built.nz());
+        minX = built.lowX() * 16;
+        minY = built.lowY() * 16;
+        minZ = built.lowZ() * 16;
+        sizeX = built.nx();
+        sizeY = built.ny();
+        sizeZ = built.nz();
         hasField = true;
+    }
+
+    /**
+     * The builder thread's state: the field on a grid of sections as two scales of fog ({@link GapField#virtualOf}) per
+     * cell, the one it moves from and the one it moves to. A new target starts from what is shown now, on a grid that
+     * holds both, and moves to the chamfer of the new gaps.
+     */
+    private static final class Animator {
+        private static final float[] NO_CELLS = new float[0];
+
+        private int generation = -1;
+        private int lowX;
+        private int lowY;
+        private int lowZ;
+        private int nx;
+        private int ny;
+        private int nz;
+        private float[] bodyFrom = NO_CELLS;
+        private float[] bodyTo = NO_CELLS;
+        private float[] aroundFrom = NO_CELLS;
+        private float[] aroundTo = NO_CELLS;
+        private long start;
+        private int gaps;
+        private ByteBuffer buffer;
+
+        Built step(int forGeneration, Target next, long now) {
+            if (forGeneration != generation) {
+                generation = forGeneration;
+                nx = 0;
+                gaps = 0;
+            }
+            if (next != null) {
+                retarget(next, now);
+            }
+            float progress = Mth.clamp((float) (now - start) / FADE_NANOS, 0.0F, 1.0F);
+            boolean moving = progress < 1.0F;
+            if (nx == 0) {
+                return new Built(forGeneration, gaps, 0, 0, 0, 0, 0, 0, null, false);
+            }
+            float eased = GapField.ease(progress);
+            int cells = nx * ny * nz;
+            if (buffer == null || buffer.capacity() < cells * 2) {
+                buffer = ByteBuffer.allocateDirect(cells * 2);
+            }
+            buffer.clear().limit(cells * 2);
+            boolean any = false;
+            for (int index = 0; index < cells; index++) {
+                float body = bodyFrom[index] + (bodyTo[index] - bodyFrom[index]) * eased;
+                float around = aroundFrom[index] + (aroundTo[index] - aroundFrom[index]) * eased;
+                buffer.put(index * 2, GapField.byteOf(body, true));
+                buffer.put(index * 2 + 1, GapField.byteOf(around, false));
+                any |= body > SHOWN || around > SHOWN;
+            }
+            if (!moving && !any) {
+                nx = 0;
+                return new Built(forGeneration, gaps, 0, 0, 0, 0, 0, 0, null, false);
+            }
+            return new Built(forGeneration, gaps, lowX, lowY, lowZ, nx, ny, nz, buffer, moving);
+        }
+
+        /** The fog counts as shown from this value of the scale. */
+        private static final float SHOWN = 0.003F;
+
+        private void retarget(Target next, long now) {
+            // What is shown now.
+            float eased = GapField.ease(Mth.clamp((float) (now - start) / FADE_NANOS, 0.0F, 1.0F));
+            int oldCells = nx * ny * nz;
+            float[] shownBody = new float[oldCells];
+            float[] shownAround = new float[oldCells];
+            int fromX = Integer.MAX_VALUE;
+            int fromY = Integer.MAX_VALUE;
+            int fromZ = Integer.MAX_VALUE;
+            int toX = Integer.MIN_VALUE;
+            int toY = Integer.MIN_VALUE;
+            int toZ = Integer.MIN_VALUE;
+            for (int index = 0; index < oldCells; index++) {
+                shownBody[index] = bodyFrom[index] + (bodyTo[index] - bodyFrom[index]) * eased;
+                shownAround[index] = aroundFrom[index] + (aroundTo[index] - aroundFrom[index]) * eased;
+                if (shownBody[index] > SHOWN || shownAround[index] > SHOWN) {
+                    int x = lowX + index % nx;
+                    int y = lowY + index / nx % ny;
+                    int z = lowZ + index / (nx * ny);
+                    fromX = Math.min(fromX, x);
+                    fromY = Math.min(fromY, y);
+                    fromZ = Math.min(fromZ, z);
+                    toX = Math.max(toX, x);
+                    toY = Math.max(toY, y);
+                    toZ = Math.max(toZ, z);
+                }
+            }
+            // The grid: what is shown, and the new gaps with their margin.
+            for (long pos : next.positions()) {
+                fromX = Math.min(fromX, SectionPos.x(pos) - GapField.MARGIN);
+                fromY = Math.min(fromY, SectionPos.y(pos) - GapField.MARGIN);
+                fromZ = Math.min(fromZ, SectionPos.z(pos) - GapField.MARGIN);
+                toX = Math.max(toX, SectionPos.x(pos) + GapField.MARGIN);
+                toY = Math.max(toY, SectionPos.y(pos) + GapField.MARGIN);
+                toZ = Math.max(toZ, SectionPos.z(pos) + GapField.MARGIN);
+            }
+            start = now;
+            gaps = next.positions().length;
+            if (fromX > toX) {
+                nx = 0;
+                return;
+            }
+            int newNx = toX - fromX + 1;
+            int newNy = toY - fromY + 1;
+            int newNz = toZ - fromZ + 1;
+            int cells = newNx * newNy * newNz;
+            float[] body = new float[cells];
+            float[] around = new float[cells];
+            float[] bodyDistance = new float[cells];
+            float[] aroundDistance = new float[cells];
+            Arrays.fill(bodyDistance, GapField.NONE);
+            Arrays.fill(aroundDistance, GapField.NONE);
+            for (int index = 0; index < oldCells; index++) {
+                int x = lowX + index % nx - fromX;
+                int y = lowY + index / nx % ny - fromY;
+                int z = lowZ + index / (nx * ny) - fromZ;
+                if (x >= 0 && y >= 0 && z >= 0 && x < newNx && y < newNy && z < newNz) {
+                    int cell = x + newNx * (y + newNy * z);
+                    body[cell] = shownBody[index];
+                    around[cell] = shownAround[index];
+                }
+            }
+            for (int index = 0; index < next.positions().length; index++) {
+                long pos = next.positions()[index];
+                int cell = SectionPos.x(pos) - fromX + newNx * (SectionPos.y(pos) - fromY + newNy * (SectionPos.z(pos) - fromZ));
+                (next.behind()[index] ? bodyDistance : aroundDistance)[cell] = 0.0F;
+            }
+            GapField.chamfer(bodyDistance, newNx, newNy, newNz);
+            GapField.chamfer(aroundDistance, newNx, newNy, newNz);
+            for (int cell = 0; cell < cells; cell++) {
+                bodyDistance[cell] = GapField.virtualOf(bodyDistance[cell], true);
+                aroundDistance[cell] = GapField.virtualOf(aroundDistance[cell], false);
+            }
+            lowX = fromX;
+            lowY = fromY;
+            lowZ = fromZ;
+            nx = newNx;
+            ny = newNy;
+            nz = newNz;
+            bodyFrom = body;
+            aroundFrom = around;
+            bodyTo = bodyDistance;
+            aroundTo = aroundDistance;
+        }
     }
 
     private static void upload(ByteBuffer data, int nx, int ny, int nz) {

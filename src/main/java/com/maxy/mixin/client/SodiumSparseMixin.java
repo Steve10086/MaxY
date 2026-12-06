@@ -6,6 +6,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.maxy.client.SodiumSections;
@@ -71,6 +72,7 @@ public final class SodiumSparseMixin {
 
         @Inject(method = "onSectionAdded", at = @At("HEAD"))
         private void maxy$recordAdded(int x, int y, int z, CallbackInfo callbackInfo) {
+            SodiumSections.manager = this;
             LevelChunk chunk = this.level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
             if (chunk != null && ColumnSections.isSparse(chunk)) {
                 SodiumSections.rendered(x, z, y);
@@ -95,8 +97,10 @@ public final class SodiumSparseMixin {
             boolean rendered = this.sectionByPosition.containsKey(SectionPos.asLong(x, y, z));
             boolean held = ColumnSections.peek(chunk, y) != null;
             if (held && !rendered) {
+                SodiumSections.noteLate(x, y, z, true);
                 this.onSectionAdded(x, y, z);
             } else if (rendered && !held) {
+                SodiumSections.noteLate(x, y, z, false);
                 this.onSectionRemoved(x, y, z);
                 callbackInfo.cancel();
             }
@@ -144,6 +148,25 @@ public final class SodiumSparseMixin {
                 target = "Lnet/minecraft/world/level/Level;getSectionIndexFromSectionY(I)I"))
         private int maxy$index(net.minecraft.world.level.Level level, int sectionY) {
             return SodiumSections.index(level, sectionY);
+        }
+    }
+
+    /**
+     * Sodium walks from the camera's section to the next render section, one face at a time. A sparse column has render
+     * sections only for the sections it holds, so a far-ring section that lies beyond sections that do not exist is never
+     * reached: held, built and not drawn. After the walk, the held sections beyond the full rings that it did not reach
+     * and that are in the frustum and range are visited too.
+     */
+    @Pseudo
+    @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.occlusion.OcclusionCuller", remap = false)
+    public abstract static class Culler {
+        @Shadow
+        private Long2ReferenceMap<?> sections;
+
+        @Inject(method = "findVisible", at = @At("RETURN"))
+        private void maxy$visitUnreached(@Coerce Object visitor, @Coerce Object viewport, float searchDistance,
+                boolean useOcclusionCulling, int frame, CallbackInfo callbackInfo) {
+            SodiumSections.visitUnreached(this.sections, visitor, viewport, searchDistance, frame);
         }
     }
 }
