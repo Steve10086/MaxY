@@ -98,4 +98,48 @@ public final class ColumnWindowGameTests {
         helper.assertTrue(chunk.getHighestFilledSectionIndex() == high - chunk.getMinSection(), "The highest filled section is the top one");
         helper.succeed();
     }
+
+    /**
+     * A heightmap looks for a column's new top only through the sections the chunk holds (vanilla reads block by block down
+     * to the level's minimum). With the top block gone the next block below is found across sections that are not held, and
+     * with none left in the held sections the height stops at the bottom of the lowest one instead of the level's bottom.
+     */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void heightmapRemovalLooksOnlyThroughHeldSections(GameTestHelper helper) {
+        ServerLevel tall = helper.getLevel().getServer().getLevel(com.maxy.section.generation.SectionWorldgenEntry.TALL_DIMENSION);
+        if (tall == null || !ColumnSections.ENABLED) {
+            helper.succeed();
+            return;
+        }
+
+        LevelChunk chunk = new LevelChunk(tall, new ChunkPos(905, 905));
+        int low = chunk.getMinSection() + 3;
+        int high = chunk.getMinSection() + 40;
+        int lowY = SectionPos.sectionToBlockCoord(low) + 5;
+        int highY = SectionPos.sectionToBlockCoord(high) + 9;
+        net.minecraft.world.level.block.state.BlockState stone = Blocks.STONE.defaultBlockState();
+        net.minecraft.world.level.block.state.BlockState air = Blocks.AIR.defaultBlockState();
+        LevelChunkSection lowSection = ColumnSections.require(chunk, low);
+        LevelChunkSection highSection = ColumnSections.require(chunk, high);
+        net.minecraft.world.level.levelgen.Heightmap map = chunk.getOrCreateHeightmapUnprimed(
+                net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE);
+
+        lowSection.setBlockState(0, 5, 0, stone, false);
+        highSection.setBlockState(0, 9, 0, stone, false);
+        net.minecraft.world.level.levelgen.Heightmap.primeHeightmaps(chunk,
+                java.util.EnumSet.of(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE));
+        helper.assertTrue(map.getFirstAvailable(0, 0) == highY + 1, "Priming finds the top block, got " + map.getFirstAvailable(0, 0));
+        helper.assertTrue(map.getFirstAvailable(1, 0) == chunk.getMinBuildHeight(), "An empty column primes to the bottom");
+
+        highSection.setBlockState(0, 9, 0, air, false);
+        helper.assertTrue(map.update(0, highY, 0, air), "Removing the top changes the height");
+        helper.assertTrue(map.getFirstAvailable(0, 0) == lowY + 1,
+                "The next block below is found across the sections not held, got " + map.getFirstAvailable(0, 0));
+
+        lowSection.setBlockState(0, 5, 0, air, false);
+        helper.assertTrue(map.update(0, lowY, 0, air), "Removing the last block changes the height");
+        helper.assertTrue(map.getFirstAvailable(0, 0) == SectionPos.sectionToBlockCoord(low),
+                "With none left the height is the bottom of the lowest held section, got " + map.getFirstAvailable(0, 0));
+        helper.succeed();
+    }
 }

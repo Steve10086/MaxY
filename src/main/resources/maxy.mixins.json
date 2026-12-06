@@ -28,6 +28,7 @@
     "ClientboundLevelChunkWithLightPacketMixin",
     "ClientboundLightUpdatePacketDataMixin",
     "HeightmapAccessor",
+    "HeightmapSparseMixin",
     "LevelChunkBlockAccessMixin",
     "ChunkAccessAccessor",
     "DistanceManagerTicketsAccessor",

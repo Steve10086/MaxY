@@ -218,6 +218,14 @@ public final class MaxYCommands {
                                                         IntegerArgumentType.getInteger(context, "chunkX"),
                                                         IntegerArgumentType.getInteger(context, "chunkZ"),
                                                         com.mojang.brigadier.arguments.StringArgumentType.getString(context, "mode")))))))
+                .then(Commands.literal("heightprobe")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("z", IntegerArgumentType.integer())
+                                        .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                .executes(context -> com.maxy.selftest.MaxYHeightProbe.start(context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                        IntegerArgumentType.getInteger(context, "y")))))))
                 .then(Commands.literal("hysteresis")
                         .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
                                 .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
