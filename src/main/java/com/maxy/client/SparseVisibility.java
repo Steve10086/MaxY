@@ -43,6 +43,26 @@ public final class SparseVisibility {
     private static MethodHandle boxVisible;
     private static boolean failed;
 
+    /** Dev: -Dmaxy.noSparseWalk=true turns the continuation off (A/B of what it adds). */
+    private static final boolean DISABLED = Boolean.getBoolean("maxy.noSparseWalk");
+
+    // Dev counters (per walk, summed): see statistics().
+    private static long statFrames;
+    private static long statCells;
+    private static long statVisited;
+    private static long statGeometry;
+    private static long statNanos;
+
+    /** The walk's totals since the last call, as one line (dev: ClientSparseCommand). */
+    public static synchronized String statistics() {
+        String text = statFrames == 0 ? "walk=none" : String.format(java.util.Locale.ROOT,
+                "walkFrames=%d cells/frame=%.0f visited/frame=%.0f withGeometry/frame=%.0f ms/frame=%.3f",
+                statFrames, statCells / (double) statFrames, statVisited / (double) statFrames, statGeometry / (double) statFrames,
+                statNanos / 1e6 / statFrames);
+        statFrames = statCells = statVisited = statGeometry = statNanos = 0;
+        return text;
+    }
+
     private SparseVisibility() {
     }
 
@@ -137,9 +157,12 @@ public final class SparseVisibility {
     public static void continueWalk(Long2ReferenceMap<?> sections, Long2ObjectOpenHashMap<it.unimi.dsi.fastutil.ints.IntOpenHashSet> renderedColumns,
             Object visitor, Object viewport, float searchDistance, int frame) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || renderedColumns.isEmpty()) {
+        if (DISABLED || mc.level == null || renderedColumns.isEmpty()) {
             return;
         }
+        long startNanos = System.nanoTime();
+        long visited = 0;
+        long geometry = 0;
         net.minecraft.world.phys.Vec3 camera = mc.gameRenderer.getMainCamera().getPosition();
         int cameraChunkX = SectionPos.blockToSectionCoord(camera.x);
         int cameraChunkZ = SectionPos.blockToSectionCoord(camera.z);
@@ -201,6 +224,10 @@ public final class SparseVisibility {
                         if ((int) getFrame.invokeExact(section) != frame) {
                             setFrame.invokeExact(section, frame);
                             visit.invokeExact(visitor, section);
+                            visited++;
+                            if ((int) getFlags.invokeExact(section) != 0) {
+                                geometry++;
+                            }
                         }
                         if (opaque(mc, section, nx, ny, nz)) {
                             continue;
@@ -219,6 +246,13 @@ public final class SparseVisibility {
             failed = true;
             MaxYMod.LOGGER.warn("MaxY: Sodium's visibility walk hook failed", throwable);
             return;
+        }
+        synchronized (SparseVisibility.class) {
+            statFrames++;
+            statCells += cells;
+            statVisited += visited;
+            statGeometry += geometry;
+            statNanos += System.nanoTime() - startNanos;
         }
     }
 

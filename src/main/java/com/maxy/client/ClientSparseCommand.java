@@ -68,12 +68,23 @@ public final class ClientSparseCommand {
         int[] counts = com.maxy.network.ReceivedSections.counts(centerX, centerZ, RADIUS);
         String message = "[MaxYClientSparse] height=" + level.getHeight() + " chunks=" + chunks + " sparse=" + sparse
                 + " heldSections=" + held + " denseSlots=" + denseSlots + " receivedColumns=" + counts[0]
-                + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections() + " viewAreaSections=" + (long) mc.levelRenderer.getTotalSections() + " rendered=" + mc.levelRenderer.getSectionStatistics()
+                + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections() + " viewAreaSections=" + (long) mc.levelRenderer.getTotalSections() + " rendered=" + mc.levelRenderer.getSectionStatistics() + " sodiumVisible=" + sodiumVisible() + " fps=" + mc.getFps() + " " + SparseVisibility.statistics()
                 + " player=" + pos.toShortString() + " skyLight=" + level.getBrightness(LightLayer.SKY, pos)
                 + " blockLight=" + level.getBrightness(LightLayer.BLOCK, pos);
         MaxYMod.LOGGER.info(message);
         mc.player.displayClientMessage(Component.literal(message), false);
         return 1;
+    }
+
+    /** Sodium's count of visible render sections, or -1. */
+    private static int sodiumVisible() {
+        try {
+            Class<?> renderer = Class.forName("net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer");
+            Object instance = renderer.getMethod("instanceNullable").invoke(null);
+            return instance == null ? -1 : (int) renderer.getMethod("getVisibleChunkCount").invoke(instance);
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            return -1;
+        }
     }
 
     /** The size of Sodium's section map, or -1 when Sodium is absent or its layout is not as expected. */

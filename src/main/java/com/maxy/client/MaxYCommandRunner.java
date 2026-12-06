@@ -21,7 +21,7 @@ public final class MaxYCommandRunner {
     private static final int START_DELAY_TICKS = Integer.getInteger("maxy.command.delayTicks", 60);
     private static final int RESULT_DELAY_TICKS = 40;
     // "a|b|c" sends each command STEP_TICKS apart (e.g. teleport, wait, report).
-    private static final String[] COMMANDS = COMMAND.split(java.util.regex.Pattern.quote("|"));
+    private static final String[] COMMANDS = COMMAND.split("[|;]");
     private static final int STEP_TICKS = Integer.getInteger("maxy.command.stepTicks", 20);
 
     private static int ticks;
