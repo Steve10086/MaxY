@@ -23,6 +23,8 @@ if [ -z "${REUSE:-}" ]; then   # REUSE=1: start again on the world the last run 
 fi
 mkdir -p "$DIR/config" "$DIR/world"
 cp run/config/*.toml "$DIR/config/" 2>/dev/null
+if [ -n "${MODS:-}" ]; then mkdir -p "$DIR/mods"; cp $MODS "$DIR/mods/"; fi   # MODS: jars to run with (a space-separated list of paths)
+if [ -n "${CONFIGS:-}" ]; then cp $CONFIGS "$DIR/config/"; fi   # CONFIGS: extra config files (space-separated paths)
 printf '#MaxY view rings in chunks\nfar=14\nouter=8\n' > "$DIR/config/maxy-view-rings.properties"
 echo "eula=true" > "$DIR/eula.txt"
 { grep -v "^level-name\|^view-distance\|^online-mode\|^spawn-protection" run/server.properties; echo "level-name=world"; echo "view-distance=14"; echo "online-mode=false"; echo "spawn-protection=0"; echo "max-tick-time=-1"; } > "$DIR/server.properties"

@@ -282,7 +282,13 @@
   - MaxY `SectionPosKey`：自有 22/20/22 区段键布局；不受 P1 影响。
   - MaxY `SectionRuntime`、`SectionSerializer`、`ChunkStatusTimeline` 等：只调用 BlockPos/SectionPos 方法或做 16 位字段打包，误报。
   - Iris、其余 compat jar、vineflower：0。
-  - 未扫：Lithium、C2ME（本地没有 jar，下载后用 `python scripts/scan-packed-longs.py <jar>` 扫描）。
+  - Lithium 0.15.4、C2ME 0.4.0-alpha.0.124（2026-12-06 下载，`run/compat/perf-mods`，C2ME 要先解开 `META-INF/jars`）：扫描没有自己拆 `BlockPos` 的代码（Lithium 两个被标出的类，一个是 `ChunkPos` 的 long，一个是区段内局部坐标 `& 15`；C2ME 一个 `ChunkPos`），打包布局不影响它们。但两者都有别的不兼容，见下一条。
+
+**性能 mod 兼容（2026-12-06，服务端，Deep 8192，`scripts/server-walk.sh` 的 `MODS`/`CONFIGS`）**：
+- Lithium 默认配置不能用：它的 `Level.getBlockState` 内联和碰撞扫描等直接读 `ChunkAccess.getSections()`，稀疏区块里这是空数组，`ColumnAccessGuard` 的契约检查在每次 `getBlockState` 就抛 `SectionContractViolationException`。字节码里调用 `getSections` 的 Lithium 功能：`world.inline_block_access`、`entity.collisions`、`ai.non_poi_block_search`、`world.explosions.block_raycast`、`world.raycast`（`ai.pathing` 与 `util.block_tracking` 默认就是关的，不关会同样读数组）。这五项在 `lithium.properties` 里设为 `false` 后：两个带的 gendigest 与基线一致，viewwalk 300 秒无错误。
+- C2ME 默认配置不能用：`vanillaWorldGenOptimizations.useDensityFunctionCompiler`（密度函数编译器）要求缓存实现 `IFastCacheLike`，MaxY 的 `VanillaColumnWindows$LastColumnCache` 不是，区块加载时 `ClassCastException`（`Error upgrading chunk ... structure_starts`，区块生成失败）。关掉后深层带哈希一致，但地表带哈希变成 `68314a91ffc0465f`（基线 `127627a2683fd96e`）：再关 `optimizeAquifer` 后地表带回到基线（`optimizeStructureWeightSampler` 保持默认也一致，已单独验证）。所以 C2ME 需要 `useDensityFunctionCompiler = "false"` 和 `optimizeAquifer = "false"`；其余项（区块系统重写、IO、不 tick 视距等）默认开着，上述两个带与 300 秒 viewwalk 一致。C2ME 的配置值要写成字符串（`"false"`），并且要给完整配置文件，只写一个键的文件会被重写成默认。
+- 两者一起（以上两份配置）：gendigest 两个带一致，viewwalk 300 秒无错误。没有测：客户端，有玩家的服务器（碰撞、实体、寻路、爆炸都在关掉的功能里，行为回到原版），保存重启，竖直移动，C2ME 的 `optimizeAquifer` 为什么改变地表带结果（C2ME 声称与原版一致，可能是 MaxY 的 aquifer 处理与它的实现不同，未查）。
+- 现状下用户装了这两个 mod 又不改配置，服务器会直接出错。可行的缓解：启动时检测并明确警告，或在 MaxY 管理的维度里让这些路径回到原版（未做，待决定）。
 - A2 工作量估计（MaxY 源码中的出现次数）：getMinBuildHeight 115、getHeight 109、getSectionIndex 55、getSectionsCount 53、getSections 21、getMaxBuildHeight 17。
 
 - D1 已拍板（2026-11-23）：向下按推荐（DeepBands + 低频噪声），向上默认空气，边界按原版处理。
