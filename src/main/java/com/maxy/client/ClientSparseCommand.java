@@ -4,8 +4,10 @@ import com.maxy.MaxYMod;
 import com.maxy.mixin.ChunkAccessAccessor;
 import com.maxy.section.ColumnSections;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -19,6 +21,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 
 /**
  * Dev: {@code /maxyclientsparse} reports how the client holds its chunks (sparse or dense, sections held, the length of
@@ -36,6 +39,27 @@ public final class ClientSparseCommand {
     public static void onRegisterClientCommands(RegisterClientCommandsEvent event) {
         CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
         dispatcher.register(Commands.literal("maxyclientsparse").executes(context -> report()));
+        // Dev: what the player sees, without chat and HUD, into <game dir>/screenshots/<name>.png.
+        dispatcher.register(Commands.literal("maxyclientshot")
+                .then(Commands.argument("name", StringArgumentType.word()).executes(context -> {
+                    Minecraft mc = Minecraft.getInstance();
+                    mc.options.hideGui = true;
+                    shotName = StringArgumentType.getString(context, "name") + ".png";
+                    return 1;
+                })));
+    }
+
+    /** The pending screenshot, taken after the next whole frame so that the hidden HUD is not in it. */
+    private static String shotName;
+
+    @SubscribeEvent
+    public static void onRenderFrame(RenderFrameEvent.Post event) {
+        if (shotName != null) {
+            Minecraft mc = Minecraft.getInstance();
+            Screenshot.grab(mc.gameDirectory, shotName, mc.getMainRenderTarget(), message -> MaxYMod.LOGGER.info("[MaxYClientShot] {}", message.getString()));
+            shotName = null;
+            mc.options.hideGui = false;
+        }
     }
 
     private static int report() {
@@ -65,11 +89,26 @@ public final class ClientSparseCommand {
             }
         }
         BlockPos pos = mc.player.blockPosition();
+        // Of the 27 sections around the player: held, and held with blocks.
+        int nearHeld = 0;
+        int nearBlocks = 0;
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                LevelChunk chunk = level.getChunkSource().getChunk(centerX + x, centerZ + z, ChunkStatus.FULL, false);
+                for (int y = -1; y <= 1 && chunk != null && ColumnSections.isSparse(chunk); y++) {
+                    var section = ColumnSections.peek(chunk, (pos.getY() >> 4) + y);
+                    if (section != null) {
+                        nearHeld++;
+                        nearBlocks += section.hasOnlyAir() ? 0 : 1;
+                    }
+                }
+            }
+        }
         int[] counts = com.maxy.network.ReceivedSections.counts(centerX, centerZ, RADIUS);
         String message = "[MaxYClientSparse] height=" + level.getHeight() + " chunks=" + chunks + " sparse=" + sparse
                 + " heldSections=" + held + " denseSlots=" + denseSlots + " receivedColumns=" + counts[0]
                 + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections() + " viewAreaSections=" + (long) mc.levelRenderer.getTotalSections() + " rendered=" + mc.levelRenderer.getSectionStatistics() + " sodiumVisible=" + sodiumVisible() + " fps=" + mc.getFps() + " " + SparseVisibility.statistics()
-                + " player=" + pos.toShortString() + " skyLight=" + level.getBrightness(LightLayer.SKY, pos)
+                + " nearHeld=" + nearHeld + " nearBlocks=" + nearBlocks + " player=" + pos.toShortString() + " skyLight=" + level.getBrightness(LightLayer.SKY, pos)
                 + " blockLight=" + level.getBrightness(LightLayer.BLOCK, pos);
         MaxYMod.LOGGER.info(message);
         mc.player.displayClientMessage(Component.literal(message), false);

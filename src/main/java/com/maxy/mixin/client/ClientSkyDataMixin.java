@@ -1,5 +1,8 @@
 package com.maxy.mixin.client;
 
+import java.util.BitSet;
+import java.util.Iterator;
+
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,6 +18,8 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 
@@ -57,6 +62,25 @@ public abstract class ClientSkyDataMixin {
         if (ClientSparse.queueLightRemoval(this.level, packet.pos())) {
             callbackInfo.cancel();
         }
+    }
+
+    /**
+     * Vanilla reads a light packet by walking every light section of the dimension (125,000 in a 2,000,000-high world,
+     * twice per packet: frames of over a minute while moving). Only the sections the two masks name are visited, in the
+     * same ascending order, so the update iterator is consumed as before.
+     */
+    @Inject(method = "readSectionList", at = @At("HEAD"), cancellable = true)
+    private void maxy$readNamedSections(int x, int z, LevelLightEngine engine, LightLayer layer, BitSet mask, BitSet emptyMask,
+            Iterator<byte[]> updates, CallbackInfo callbackInfo) {
+        BitSet named = (BitSet) mask.clone();
+        named.or(emptyMask);
+        int count = engine.getLightSectionCount();
+        for (int i = named.nextSetBit(0); i >= 0 && i < count; i = named.nextSetBit(i + 1)) {
+            int sectionY = engine.getMinLightSection() + i;
+            engine.queueSectionData(layer, SectionPos.of(x, sectionY, z), mask.get(i) ? new DataLayer(updates.next().clone()) : new DataLayer());
+            this.level.setSectionDirtyWithNeighbors(x, sectionY, z);
+        }
+        callbackInfo.cancel();
     }
 
     /**
