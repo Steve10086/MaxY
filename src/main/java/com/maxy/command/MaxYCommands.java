@@ -167,6 +167,18 @@ public final class MaxYCommands {
                                                                         IntegerArgumentType.getInteger(context, "inner"),
                                                                         IntegerArgumentType.getInteger(context, "outer"),
                                                                         IntegerArgumentType.getInteger(context, "far")))))))))
+                .then(Commands.literal("ringorder")
+                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                .then(Commands.argument("boxRadius", IntegerArgumentType.integer(1, 8))
+                                                        .then(Commands.argument("stages", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                                                .executes(context -> com.maxy.selftest.MaxYRingOrder.start(context.getSource(),
+                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                        IntegerArgumentType.getInteger(context, "y"),
+                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                        IntegerArgumentType.getInteger(context, "boxRadius"),
+                                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "stages")))))))))
                 .then(Commands.literal("carvertest")
                         .then(Commands.argument("chunkX", IntegerArgumentType.integer())
                                 .then(Commands.argument("chunkZ", IntegerArgumentType.integer())

@@ -29,6 +29,27 @@ public abstract class ChunkMapMixin {
         }
     }
 
+    // An unload runnable re-queues itself while a generation task still claims its holder. At server stop the time
+    // supplier is always true, so vanilla's drain never ends, and the task, which needs the main thread, never gives
+    // the claim back: save-and-quit hangs. One call therefore runs only what was queued when its drain began.
+    @Shadow
+    @Final
+    private java.util.Queue<Runnable> unloadQueue;
+
+    private int maxy$unloadBudget;
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "processUnloads(Ljava/util/function/BooleanSupplier;)V",
+            at = @org.spongepowered.asm.mixin.injection.At(value = "INVOKE", target = "Ljava/util/Queue;size()I"))
+    private void maxy$snapshotUnloadQueue(org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
+        this.maxy$unloadBudget = this.unloadQueue.size();
+    }
+
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "processUnloads(Ljava/util/function/BooleanSupplier;)V",
+            at = @org.spongepowered.asm.mixin.injection.At(value = "INVOKE", target = "Ljava/util/Queue;poll()Ljava/lang/Object;"))
+    private Object maxy$drainOnce(java.util.Queue<?> queue, Operation<Object> original) {
+        return this.maxy$unloadBudget-- > 0 ? original.call(queue) : null;
+    }
+
     // TEMP measurement: ChunkMap.tick (POI tick, unloads and autosave). Remove after.
     private long maxy$chunkMapTickStart;
 

@@ -136,6 +136,7 @@ public abstract class LevelChunkMixin {
                 chunk.setHeightmap(type, tag.getLongArray(key));
             }
         }
+        com.maxy.client.SparseVisibility.forgetSurface(chunk.getPos().x, chunk.getPos().z);
 
         chunk.initializeLightSources();
         outputTagConsumer.accept((pos, type, nbt) -> {

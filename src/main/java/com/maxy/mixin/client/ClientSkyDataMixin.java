@@ -52,7 +52,9 @@ public abstract class ClientSkyDataMixin {
         }
     }
 
-    @Inject(method = "handleForgetLevelChunk", at = @At("HEAD"))
+    // Not at HEAD: a packet handler's head also runs on the network thread, before vanilla hands it to the client thread.
+    @Inject(method = "handleForgetLevelChunk", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/ClientChunkCache;drop(Lnet/minecraft/world/level/ChunkPos;)V"))
     private void maxy$noteForgotten(ClientboundForgetLevelChunkPacket packet, CallbackInfo callbackInfo) {
         ClientSparse.noteForgotten(this.level, packet.pos());
     }

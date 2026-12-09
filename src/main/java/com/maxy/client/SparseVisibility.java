@@ -158,6 +158,16 @@ public final class SparseVisibility {
         return surface;
     }
 
+    /** The server's rings are cubes: their distance counts Y, so a section far below is as sparse as one far away. */
+    private static int distance(int dx, int dy, int dz) {
+        return Math.max(Math.abs(dy), Math.max(Math.abs(dx), Math.abs(dz)));
+    }
+
+    /** A column's heightmaps arrived anew: read its surface again. */
+    public static void forgetSurface(int chunkX, int chunkZ) {
+        SURFACES.remove(ChunkPos.asLong(chunkX, chunkZ));
+    }
+
     private static int nearestToZero(int a, int b) {
         int lowest = Math.min(a, b);
         int highest = Math.max(a, b);
@@ -222,12 +232,12 @@ public final class SparseVisibility {
                 long columnKey = entry.getLongKey();
                 int x = ChunkPos.getX(columnKey);
                 int z = ChunkPos.getZ(columnKey);
-                if (Math.max(Math.abs(x - cameraChunkX), Math.abs(z - cameraChunkZ)) < full - 1) {
-                    continue;
-                }
                 var iterator = entry.getValue().iterator();
                 while (iterator.hasNext()) {
                     int y = iterator.nextInt();
+                    if (distance(x - cameraChunkX, y - cameraChunkY, z - cameraChunkZ) < full - 1) {
+                        continue;
+                    }
                     Object section = sections.get(SectionPos.asLong(x, y, z));
                     if (section == null || !init(section, visitor, viewport)) {
                         continue;
@@ -236,7 +246,7 @@ public final class SparseVisibility {
                         cells++;
                         int connections = connections(camera, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z,
                                 (long) getVisibility.invokeExact(section), (int) getIncoming.invokeExact(section));
-                        expand(mc, sections, frame, full, minSection, maxSection, cameraChunkX, cameraChunkZ, x, y, z, connections, true, next, virtualIncoming);
+                        expand(mc, sections, frame, full, minSection, maxSection, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z, connections, true, next, virtualIncoming);
                     }
                 }
             }
@@ -271,7 +281,7 @@ public final class SparseVisibility {
                         incoming = virtualIncoming.get(pos);
                     }
                     int connections = connections(camera, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z, visibility, incoming);
-                    expand(mc, sections, frame, full, minSection, maxSection, cameraChunkX, cameraChunkZ, x, y, z, connections, false, next, virtualIncoming);
+                    expand(mc, sections, frame, full, minSection, maxSection, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z, connections, false, next, virtualIncoming);
                 }
             }
         } catch (Throwable throwable) {
@@ -321,7 +331,7 @@ public final class SparseVisibility {
      * {@code visitNode} does (a seed's held neighbours were Sodium's own to enter); one without is entered as open air above its
      * column's surface and not at all below it.
      */
-    private static void expand(Minecraft mc, Long2ReferenceMap<?> sections, int frame, int full, int minSection, int maxSection, int cameraChunkX, int cameraChunkZ,
+    private static void expand(Minecraft mc, Long2ReferenceMap<?> sections, int frame, int full, int minSection, int maxSection, int cameraChunkX, int cameraChunkY, int cameraChunkZ,
             int x, int y, int z, int connections, boolean seed, LongArrayList next, Long2IntOpenHashMap virtualIncoming) throws Throwable {
         for (int face = 0; face < 6; face++) {
             if ((connections & (1 << face)) == 0) {
@@ -347,7 +357,7 @@ public final class SparseVisibility {
                 }
                 continue;
             }
-            if (Math.max(Math.abs(nx - cameraChunkX), Math.abs(nz - cameraChunkZ)) < full) {
+            if (distance(nx - cameraChunkX, ny - cameraChunkY, nz - cameraChunkZ) < full) {
                 continue;
             }
             Surface surface = surface(mc, nx, nz);

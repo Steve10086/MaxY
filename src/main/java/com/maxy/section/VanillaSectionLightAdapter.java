@@ -33,6 +33,10 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
         this.lightEngine.queueSectionData(LightLayer.BLOCK, sectionPos, null);
         this.checkNeighborBoundaries(sectionPos, layer);
         ((SectionLightEngineAccess) (Object) this.lightEngine).maxy$disableSection(sectionPos);
+        // MaxY's enable and disable run ahead of vanilla's light queue. A "has blocks" status still waiting there (from
+        // the load or a block change) would be applied after the disable and keep the unloaded section's layer for good,
+        // so an "empty" status is queued behind it.
+        this.lightEngine.updateSectionStatus(sectionPos, true);
     }
 
     @Override

@@ -3096,6 +3096,71 @@ public final class SectionRuntime {
     }
 
     /**
+     * Dev, for a view that has not moved since a fresh world: of the sections that completed generation around it,
+     * how many lie in each ring and how many of those the ring does not hold; and whether the rings' holders overlap.
+     * Sections generated only as another's neighbour (up to CARVERS) do not complete and are not counted.
+     */
+    public String ringAudit(UUID viewId) {
+        ViewRingState state = this.viewRingStates.get(viewId);
+        RingHoldings holdings = this.ringHoldings.get(viewId);
+        if (state == null || holdings == null) {
+            return "no view";
+        }
+        ViewRings rings = state.rings();
+        long center = state.center();
+        int reach = rings.far() + 4;
+        int vertical = reach + 8;
+        long inner = 0;
+        long innerNotLoaded = 0;
+        long outer = 0;
+        long outerNotHeld = 0;
+        long far = 0;
+        long farNotHeld = 0;
+        long beyond = 0;
+        for (int dx = -reach; dx <= reach; dx++) {
+            for (int dz = -reach; dz <= reach; dz++) {
+                for (int dy = -vertical; dy <= vertical; dy++) {
+                    long pos = SectionPosKey.asLong(
+                            SectionPosKey.x(center) + dx, SectionPosKey.y(center) + dy, SectionPosKey.z(center) + dz);
+                    int distance = sectionDistance(pos, center);
+                    if (distance <= rings.inner() && this.isSectionYInRange(pos) && !this.isSectionLoaded(pos)) {
+                        innerNotLoaded++;
+                    }
+                    synchronized (this.deferredWriteBus()) {
+                        if (!this.deferredWriteBus().marks().completed(
+                                SectionPos.asLong(SectionPosKey.x(pos), SectionPosKey.y(pos), SectionPosKey.z(pos)))) {
+                            continue;
+                        }
+                    }
+                    switch (rings.ringOf(distance)) {
+                        case INNER -> inner++;
+                        case OUTER -> {
+                            outer++;
+                            outerNotHeld += holdings.outer().contains(pos) ? 0 : 1;
+                        }
+                        case FAR -> {
+                            far++;
+                            farNotHeld += holdings.far().contains(pos) ? 0 : 1;
+                        }
+                        default -> beyond++;
+                    }
+                }
+            }
+        }
+        long both = holdings.outer().longStream().filter(holdings.far()::contains).count();
+        long inBox = union(holdings.outer(), holdings.far()).longStream()
+                .filter(pos -> sectionDistance(pos, center) <= rings.inner()).count();
+        long outerNotVisible = holdings.outer().longStream().filter(pos -> !this.visibleDepths.containsKey(pos)).count();
+        int farMin = holdings.far().longStream().mapToInt(SectionPosKey::y).min().orElse(0);
+        int farMax = holdings.far().longStream().mapToInt(SectionPosKey::y).max().orElse(0);
+        return "rings " + rings.inner() + "/" + rings.outer() + "/" + rings.far() + " inner generated=" + inner
+                + " notLoaded=" + innerNotLoaded + " | outer generated=" + outer + " notHeld=" + outerNotHeld
+                + " holders=" + holdings.outer().size() + " notVisible=" + outerNotVisible + " | far generated=" + far
+                + " notHeld=" + farNotHeld + " holders=" + holdings.far().size() + " y=" + farMin + ".." + farMax
+                + " | beyond=" + beyond + " | overlap outerFar=" + both + " withInner=" + inBox;
+    }
+
+    /**
      * A column's lowest and highest surface block height for the far ring, initialising the column's
      * metadata when it has none (a few per tick); null while unknown.
      */
@@ -5127,7 +5192,8 @@ public final class SectionRuntime {
                     if (isHole(metadata, entry.getKey(), x, z, levelMinY)) {
                         continue;
                     }
-                    int top = -1;
+                    // Not -1: that is a real height, above everything in a world that goes below zero.
+                    int top = com.maxy.section.HeightmapScan.NONE;
                     for (int y = 15; y >= 0 && !empty; y--) {
                         if (matches.test(section.getBlockState(x, y, z))) {
                             top = minY + y + 1;
@@ -5138,7 +5204,8 @@ public final class SectionRuntime {
                     if (top > current) {
                         ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, top);
                     } else if (current > minY && current <= maxY && top < current) {
-                        ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, top < 0 ? minY : top);
+                        ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z,
+                                top == com.maxy.section.HeightmapScan.NONE ? levelMinY : top);
                     }
                 }
             }

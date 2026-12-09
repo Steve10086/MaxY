@@ -103,6 +103,7 @@ public class MaxYMod {
         NeoForge.EVENT_BUS.addListener(MaxYSelfTest::onServerTick);
         NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYCarverTest::onServerTick);
         NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYViewTest::onServerTick);
+        NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYRingOrder::onServerTick);
         NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPre);
         NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPost);
 

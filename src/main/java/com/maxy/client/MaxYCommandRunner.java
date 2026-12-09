@@ -31,6 +31,33 @@ public final class MaxYCommandRunner {
     private static boolean done;
     private static int stopAtTick;
     private static String result = "TIMEOUT";
+    private static final long HANG_NANOS = 120_000_000_000L;
+    private static volatile long lastTick;
+
+    /**
+     * A hung client leaves a window that cannot be closed and keeps drawing unthrottled, so an automated run halts
+     * itself when game ticks stop (a frozen render thread, or a quit waiting for a server that never stops).
+     */
+    private static void watch() {
+        Thread watchdog = new Thread(() -> {
+            while (System.nanoTime() - lastTick < HANG_NANOS) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+            }
+            Thread.getAllStackTraces().forEach((thread, stack) -> {
+                if (thread.getName().equals("Server thread") || thread.getName().equals("Render thread")) {
+                    MaxYMod.LOGGER.error("[MaxYCommand] HANG {}: {}", thread.getName(), java.util.Arrays.toString(stack));
+                }
+            });
+            MaxYMod.LOGGER.error("[MaxYCommand] HANG: no game tick for {} s, halting", HANG_NANOS / 1_000_000_000L);
+            Runtime.getRuntime().halt(70);
+        }, "maxy-command-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+    }
 
     private MaxYCommandRunner() {
     }
@@ -41,8 +68,19 @@ public final class MaxYCommandRunner {
             return;
         }
 
+        boolean first = lastTick == 0;
+        lastTick = System.nanoTime();
+        if (first) {
+            watch();
+        }
+
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) {
+            // Out of the world after commands went out: a disconnect, whose screen would stay open for ever.
+            if (sentCount > 0 && !done) {
+                MaxYMod.LOGGER.error("[MaxYCommand] RESULT status=DISCONNECTED command={}", COMMAND);
+                mc.stop();
+            }
             return;
         }
 

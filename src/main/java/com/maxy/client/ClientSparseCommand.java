@@ -110,6 +110,14 @@ public final class ClientSparseCommand {
                 + " receivedSections=" + counts[1] + " renderSections=" + sodiumRenderSections() + " viewAreaSections=" + (long) mc.levelRenderer.getTotalSections() + " rendered=" + mc.levelRenderer.getSectionStatistics() + " sodiumVisible=" + sodiumVisible() + " fps=" + mc.getFps() + " " + SparseVisibility.statistics()
                 + " nearHeld=" + nearHeld + " nearBlocks=" + nearBlocks + " player=" + pos.toShortString() + " skyLight=" + level.getBrightness(LightLayer.SKY, pos)
                 + " blockLight=" + level.getBrightness(LightLayer.BLOCK, pos);
+        // The player's column: the section Ys held and its surface map, to tell "not sent" from "sent but not drawn".
+        LevelChunk own = level.getChunkSource().getChunk(centerX, centerZ, ChunkStatus.FULL, false);
+        if (own != null && ColumnSections.isSparse(own)) {
+            int[] ys = ColumnSections.table(own).ys().clone();
+            java.util.Arrays.sort(ys);
+            message += " columnYs=" + java.util.Arrays.toString(ys) + " columnSurface="
+                    + own.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 8, 8);
+        }
         MaxYMod.LOGGER.info(message);
         mc.player.displayClientMessage(Component.literal(message), false);
         return 1;

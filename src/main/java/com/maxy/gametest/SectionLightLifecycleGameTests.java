@@ -6,6 +6,7 @@ import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionLightEngineAccess;
 import com.maxy.section.SectionRuntime;
+import com.maxy.section.VanillaSectionLightAdapter;
 import com.maxy.section.store.SectionData;
 
 import net.minecraft.core.BlockPos;
@@ -320,10 +321,36 @@ public final class SectionLightLifecycleGameTests {
         });
     }
 
+    /** A status still queued when its section unloads (a busy light thread) must not outlive the unload. */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void queuedStatusDoesNotOutliveSectionUnload(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos chunkPos = reserveTestChunk(level, helper.absolutePos(BlockPos.ZERO), 5300);
+        LevelChunk chunk = level.getChunk(chunkPos.x, chunkPos.z);
+        long sectionPos = SectionPos.asLong(chunkPos.x, chunk.getMaxSection() - 17, chunkPos.z);
+
+        level.getLightEngine().updateSectionStatus(SectionPos.of(sectionPos), false);
+        new VanillaSectionLightAdapter(level).onSectionUnloaded(sectionPos, chunk);
+
+        helper.startSequence().thenIdle(20).thenExecute(() -> {
+            assertSectionDisabled(helper, level, sectionPos);
+            releaseTestChunk(level, chunkPos);
+        }).thenSucceed();
+    }
+
     private static void assertSectionDisabled(GameTestHelper helper, ServerLevel level, long sectionPos) {
-        helper.assertTrue(
-                blockLightLayer(level, sectionPos) == null,
-                "Expected the disabled section's block light DataLayer to be removed");
+        DataLayer left = blockLightLayer(level, sectionPos);
+        if (left != null) {
+            // The failure is intermittent: say what was left behind.
+            int lit = 0;
+            for (int i = 0; i < 4096; i++) {
+                lit += left.get(i & 15, i >> 8, i >> 4 & 15) > 0 ? 1 : 0;
+            }
+            helper.fail("Expected the disabled section's block light DataLayer to be removed; type="
+                    + level.getLightEngine().getDebugSectionType(LightLayer.BLOCK, SectionPos.of(sectionPos))
+                    + " litCells=" + lit + " pendingLightWork="
+                    + ((SectionLightEngineAccess) (Object) level.getLightEngine()).maxy$hasPendingWork());
+        }
         LayerLightSectionStorage.SectionType type =
                 level.getLightEngine().getDebugSectionType(LightLayer.BLOCK, SectionPos.of(sectionPos));
         helper.assertTrue(
