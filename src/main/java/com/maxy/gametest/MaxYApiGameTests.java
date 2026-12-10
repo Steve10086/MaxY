@@ -212,6 +212,15 @@ public final class MaxYApiGameTests {
         // Not interpolated between noise cells, so near rather than equal.
         helper.assertTrue(Math.abs(heights[1] - real) <= 16, "Top " + heights[1] + ", metadata " + real);
 
+        // The per-column cache the sampler reads through gives the density's own values, column after column.
+        var plain = randomState.router().finalDensity();
+        var cached = com.maxy.section.generation.VanillaColumnWindows.cachePerColumn(plain);
+        for (int i = 0; i < 4096; i++) {
+            var at = new net.minecraft.world.level.levelgen.DensityFunction.SinglePointContext(
+                    x + i / 64 % 7 * 37, -64 + i % 64 * 5, z + i / 64 % 3 * 51);
+            helper.assertTrue(cached.compute(at) == plain.compute(at), "Cached density differs at " + at);
+        }
+
         // A section under the ground is declared air, another one surface.
         FarSections previous = MaxYApi.registerFarSections(
                 generator.generatorSettings().unwrapKey().orElseThrow(), (pos, state, surface, air) -> {

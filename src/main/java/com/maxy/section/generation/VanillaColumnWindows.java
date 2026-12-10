@@ -170,12 +170,7 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     }
 
     private Range compute(ChunkPos column, RandomState randomState) {
-        // The raw router recomputes its cache_2d / flat_cache parts (every 2D spline) at each Y of
-        // the scan; NoiseChunk caches them per column, and so does this.
-        DensityFunction initialDensity = randomState.router().initialDensityWithoutJaggedness().mapAll(function ->
-                function instanceof DensityFunctions.MarkerOrMarked marker && is2DCache(marker)
-                        ? new LastColumnCache(marker.wrapped())
-                        : function);
+        DensityFunction initialDensity = cachePerColumn(randomState.router().initialDensityWithoutJaggedness());
         int top = this.noise.minY() + this.noise.height();
         int lowest = Integer.MAX_VALUE;
         // The column's own quart columns (aquifers) and the four chunk corners (surface rules).
@@ -194,6 +189,17 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
         // getSurfaceDepth = (int) (noise * 2.75 + 3 + random * 0.25), noise >= -maxValue.
         int minSurfaceDepth = (int) (-randomState.getOrCreateNoise(Noises.SURFACE).maxValue() * 2.75 + 3.0);
         return new Range(lowest + Math.min(0, minSurfaceDepth) - 8 - CEILING_MARGIN, this.airFrom - 1);
+    }
+
+    /**
+     * {@code function} for walking block columns point by point: a raw router recomputes its cache_2d / flat_cache parts
+     * (every 2D spline) at each Y; NoiseChunk caches them per column, and so does this. Not thread safe.
+     */
+    public static DensityFunction cachePerColumn(DensityFunction function) {
+        return function.mapAll(part ->
+                part instanceof DensityFunctions.MarkerOrMarked marker && is2DCache(marker)
+                        ? new LastColumnCache(marker.wrapped())
+                        : part);
     }
 
     private static boolean is2DCache(DensityFunctions.MarkerOrMarked marker) {

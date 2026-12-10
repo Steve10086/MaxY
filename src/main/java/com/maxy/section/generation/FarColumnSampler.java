@@ -23,7 +23,9 @@ import net.minecraft.world.level.levelgen.RandomState;
  * A distant view's block columns of a noise level, sampled from the density function one block column at a time: the
  * heights are looked for within the column's {@code ColumnNoiseWindow}, the caller makes the default surface range of
  * them, the generator's {@code FarSections} adjusts the sections, and every declared surface section is sampled. No
- * chunk is made or loaded. Called from any thread.
+ * chunk is made or loaded.
+ *
+ * <p>One instance per request, made on any thread and used by that thread only.</p>
  */
 public final class FarColumnSampler {
     /** The tallest level the distant view takes over: Distant Horizons stores heights in 12 bits. */
@@ -40,7 +42,7 @@ public final class FarColumnSampler {
         this.level = level;
         this.generator = generator;
         this.randomState = level.getChunkSource().randomState();
-        this.density = this.randomState.router().finalDensity();
+        this.density = VanillaColumnWindows.cachePerColumn(this.randomState.router().finalDensity());
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
         this.fluids = ColumnHeightmapSampler.fluidPicker(settings);
         this.noise = settings.noiseSettings();
