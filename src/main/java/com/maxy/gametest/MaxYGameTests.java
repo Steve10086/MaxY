@@ -1159,6 +1159,12 @@ public final class MaxYGameTests {
             helper.assertTrue(
                     merged.getSection(sectionIndex).getBlockState(8, 8, 8).is(Blocks.STONE),
                     "Expected the masked packet merge to restore the changed section");
+            // The packet declares the column: air at the top of the level, the ground's section not air.
+            helper.assertTrue(com.maxy.network.ReceivedSections.declaredAir(
+                    chunkPos.x, chunkPos.z, chunk.getSectionsCount() - 1), "Expected the top section declared air");
+            helper.assertTrue(!com.maxy.network.ReceivedSections.declaredAir(chunkPos.x, chunkPos.z, 0)
+                    && !com.maxy.network.ReceivedSections.solidWhenAbsent(chunkPos.x, chunkPos.z, 0),
+                    "Expected the ground's section declared surface");
             for (int index = 0; index < merged.getSectionsCount(); index++) {
                 if (!loaded.get(index)) {
                     helper.assertTrue(
@@ -1167,6 +1173,7 @@ public final class MaxYGameTests {
                 }
             }
         } finally {
+            com.maxy.network.ReceivedSections.dropColumn(chunkPos);
             runtime.removeView(viewId);
             runtime.tick();
             releaseTestChunk(level, chunkPos);

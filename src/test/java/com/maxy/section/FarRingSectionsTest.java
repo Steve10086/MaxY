@@ -1,5 +1,6 @@
 package com.maxy.section;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,10 +12,10 @@ class FarRingSectionsTest {
     private static final long CENTER = SectionPosKey.asLong(0, 0, 0);
     private static final ViewRings RINGS = ViewRings.of(2, 3, 4, 2, 32);
 
-    /** Every column has its surface at block y 8 (section 0): only the far ring's own ring of columns. */
+    /** Every column names section 0: only the far ring's own ring of columns. */
     @Test
     void aFlatSurfaceGivesOnlyTheFarRingsColumnsAtItsSection() {
-        FarRingSections.Result result = FarRingSections.compute(CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8});
+        FarRingSections.Result result = FarRingSections.compute(CENTER, RINGS, -4, 20, (x, z) -> new int[] {0});
 
         // Chebyshev 4 in XZ with dy 0: a 9x9 square minus the 7x7 square inside it.
         assertEquals(9 * 9 - 7 * 7, result.positions().size());
@@ -23,11 +24,11 @@ class FarRingSectionsTest {
         assertTrue(!result.positions().contains(SectionPosKey.asLong(3, 0, 0)), "the outer ring is not a far holder");
     }
 
-    /** A shell of 1 holds the 27 sections around each surface section, still only in the far ring. */
+    /** A shell of 1 holds the 27 sections around each named section, still only in the far ring. */
     @Test
     void aShellHoldsTheSectionsAroundTheSurface() {
         FarRingSections.Result result = FarRingSections.compute(
-                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 0 ? new int[] {8, 8} : null, null, 1);
+                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 0 ? new int[] {0} : null, null, 1);
 
         assertTrue(result.positions().contains(SectionPosKey.asLong(4, 0, 0)));
         assertTrue(result.positions().contains(SectionPosKey.asLong(4, 1, 0)), "the air above");
@@ -38,30 +39,37 @@ class FarRingSectionsTest {
     }
 
     @Test
-    void onlySectionsTheSurfaceRangeReachesAreHeld() {
-        // A column at dx = 4 with its surface between blocks 40 and 70: sections 2..4 (y 32..79).
-        FarRingSections.Result result = FarRingSections.compute(
-                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 0 ? new int[] {40, 70} : null);
-
-        assertEquals(3, result.positions().size());
-        assertTrue(result.positions().contains(SectionPosKey.asLong(4, 2, 0)));
-        assertTrue(result.positions().contains(SectionPosKey.asLong(4, 4, 0)));
-        assertTrue(!result.positions().contains(SectionPosKey.asLong(4, 5, 0)));
+    void theSurfaceLayerRunsFromTheLowestToTheHighestSurfaceBlock() {
+        // Surface between blocks 40 and 70: sections 2..4 (y 32..79).
+        assertArrayEquals(new int[] {2, 3, 4}, FarRingSections.surfaceLayer(40, 70, -4, 20));
+        // A hole's heightmap is the level minimum (-4 * 16 = -64): its top block is below the level.
+        assertArrayEquals(new int[0], FarRingSections.surfaceLayer(-64, -64, -4, 20));
     }
 
     @Test
-    void aHoleHoldsNothing() {
-        // A hole's heightmap is the level minimum (-4 * 16 = -64): its top block is below the level.
-        FarRingSections.Result result = FarRingSections.compute(
-                CENTER, RINGS, -4, 20, (x, z) -> new int[] {-64, -64});
+    void theAirLayerRunsFromAboveTheSurfaceLayerToTheTop() {
+        // Highest surface block 79 (section 4): air from section 5. At 80 it is in section 5.
+        assertArrayEquals(new int[] {5, 6}, FarRingSections.airLayer(80, -4, 7));
+        assertArrayEquals(new int[] {6}, FarRingSections.airLayer(81, -4, 7));
+        // A hole: everything in the level is air.
+        assertArrayEquals(new int[] {-4, -3}, FarRingSections.airLayer(-64, -4, -2));
+    }
 
-        assertTrue(result.positions().isEmpty());
+    /** Sections apart from each other (a surface and a recess under it) are held, with nothing between them. */
+    @Test
+    void namedSectionsNeedNotBeContiguous() {
+        FarRingSections.Result result = FarRingSections.compute(
+                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 0 ? new int[] {3, -2, -5, 20} : null);
+
+        assertEquals(2, result.positions().size(), "sections outside the level are ignored");
+        assertTrue(result.positions().contains(SectionPosKey.asLong(4, 3, 0)));
+        assertTrue(result.positions().contains(SectionPosKey.asLong(4, -2, 0)));
     }
 
     @Test
     void columnsWithoutMetadataAreCountedAsPending() {
         FarRingSections.Result result = FarRingSections.compute(
-                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 4 ? null : new int[] {8, 8});
+                CENTER, RINGS, -4, 20, (x, z) -> x == 4 && z == 4 ? null : new int[] {0});
 
         assertEquals(1, result.pendingColumns());
         assertTrue(!result.positions().contains(SectionPosKey.asLong(4, 0, 4)));
@@ -76,7 +84,7 @@ class FarRingSectionsTest {
         held.add(SectionPosKey.asLong(3, 0, 0));
         held.add(SectionPosKey.asLong(2, 0, 0));
         FarRingSections.Result result = FarRingSections.compute(
-                CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8}, held);
+                CENTER, RINGS, -4, 20, (x, z) -> new int[] {0}, held);
 
         assertTrue(result.positions().contains(SectionPosKey.asLong(5, 0, 0)), "one chunk past the far ring is kept");
         assertTrue(!result.positions().contains(SectionPosKey.asLong(6, 0, 0)), "two chunks past it is released");
@@ -84,9 +92,29 @@ class FarRingSectionsTest {
         assertTrue(!result.positions().contains(SectionPosKey.asLong(2, 0, 0)), "deeper in the outer ring is never a far holder");
     }
 
+    /** What the far ring gives up inside the outer ring goes to the outer ring; nothing else does. */
+    @Test
+    void theFarRingHandsWhatMovedInwardToTheOuterRing() {
+        LongOpenHashSet previousFar = new LongOpenHashSet();
+        long outerSection = SectionPosKey.asLong(0, -3, 0);
+        long innerSection = SectionPosKey.asLong(0, -2, 0);
+        long stillFar = SectionPosKey.asLong(4, 0, 0);
+        long beyond = SectionPosKey.asLong(0, -9, 0);
+        for (long pos : new long[] {outerSection, innerSection, stillFar, beyond}) {
+            previousFar.add(pos);
+        }
+        LongOpenHashSet far = new LongOpenHashSet();
+        far.add(stillFar);
+        LongOpenHashSet outer = new LongOpenHashSet();
+        FarRingSections.handInward(CENTER, RINGS, previousFar, far, outer);
+
+        assertEquals(1, outer.size());
+        assertTrue(outer.contains(outerSection), "inside the outer ring (distance 3)");
+    }
+
     @Test
     void withoutHeldHoldersTheHysteresisAddsNothing() {
-        FarRingSections.Result result = FarRingSections.compute(CENTER, RINGS, -4, 20, (x, z) -> new int[] {8, 8});
+        FarRingSections.Result result = FarRingSections.compute(CENTER, RINGS, -4, 20, (x, z) -> new int[] {0});
 
         assertTrue(!result.positions().contains(SectionPosKey.asLong(5, 0, 0)));
     }

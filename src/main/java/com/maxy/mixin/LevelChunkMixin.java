@@ -129,6 +129,8 @@ public abstract class LevelChunkMixin {
         com.maxy.network.ReceivedSections.chunkPacket(chunk.getPos(), tag.getBoolean(SectionNetwork.FULL_SNAPSHOT_KEY),
                 tag.getIntArray(SectionNetwork.SECTION_INDICES_KEY), tag.getByteArray(SectionNetwork.SECTION_FLAGS_KEY),
                 SectionNetwork.SECTION_MASK_LOADED);
+        com.maxy.network.ReceivedSections.declare(chunk.getPos(), tag.getLongArray(SectionNetwork.SURFACE_SECTIONS_KEY),
+                tag.getLongArray(SectionNetwork.AIR_SECTIONS_KEY));
 
         for (Heightmap.Types type : Heightmap.Types.values()) {
             String key = type.getSerializationKey();
@@ -136,7 +138,6 @@ public abstract class LevelChunkMixin {
                 chunk.setHeightmap(type, tag.getLongArray(key));
             }
         }
-        com.maxy.client.SparseVisibility.forgetSurface(chunk.getPos().x, chunk.getPos().z);
 
         chunk.initializeLightSources();
         outputTagConsumer.accept((pos, type, nbt) -> {

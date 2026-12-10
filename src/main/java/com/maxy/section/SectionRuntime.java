@@ -173,10 +173,11 @@ public final class SectionRuntime {
      */
     private static final int FAR_SHELL_LEVEL = net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.STRUCTURE_REFERENCES);
     private final ColumnMetadataStore columnMetadata;
-    /** The far ring's surface range per column, with the metadata object it was read from (see farSurfaceRange). */
-    private final Long2ObjectOpenHashMap<FarSurfaceRange> farSurfaceRanges = new Long2ObjectOpenHashMap<>();
-    private static final int FAR_SURFACE_RANGE_LIMIT = 1 << 16;
-    private record FarSurfaceRange(ColumnMetadata metadata, net.minecraft.world.level.chunk.LevelChunk chunk, int[] range) {
+    /** Columns as declared to the far ring and clients, with the metadata object they were read from (see readColumn). */
+    private final Long2ObjectOpenHashMap<CachedColumn> cachedColumns = new Long2ObjectOpenHashMap<>();
+    private static final int CACHED_COLUMN_LIMIT = 1 << 16;
+    private record CachedColumn(ColumnMetadata metadata, net.minecraft.world.level.chunk.LevelChunk chunk,
+            com.maxy.section.FarRingSections.Column column, BitSet air) {
     }
     /** Null when section persistence is disabled: CARVERS snapshots are then not persisted either. */
     @Nullable
@@ -3161,11 +3162,32 @@ public final class SectionRuntime {
     }
 
     /**
-     * A column's lowest and highest surface block height for the far ring, initialising the column's
-     * metadata when it has none (a few per tick); null while unknown.
+     * What a column with these surface heights (heightmap values) declares: MaxY's surface layer and the
+     * air above it, as the generator's {@code FarSections} changes them.
+     */
+    public static com.maxy.section.FarRingSections.Column declareColumn(
+            net.minecraft.world.level.chunk.ChunkGenerator generator, RandomState randomState, ChunkPos column,
+            int lowestHeight, int highestHeight, int minSection, int maxSection) {
+        int[] surface = com.maxy.section.FarRingSections.surfaceLayer(lowestHeight, highestHeight, minSection, maxSection);
+        int[] air = com.maxy.section.FarRingSections.airLayer(highestHeight, minSection, maxSection);
+        com.maxy.api.FarSections extra = generator instanceof NoiseBasedChunkGenerator noise
+                ? com.maxy.api.MaxYApi.farSections(noise) : null;
+        if (extra != null) {
+            var surfaceSet = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(surface);
+            var airSet = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(air);
+            extra.collect(column, randomState, surfaceSet, airSet);
+            surface = surfaceSet.toIntArray();
+            air = airSet.toIntArray();
+        }
+        return new com.maxy.section.FarRingSections.Column(surface, air);
+    }
+
+    /**
+     * The far-ring sections of a column, initialising the column's metadata when it has none (a few per
+     * tick); null while unknown.
      */
     @Nullable
-    private int[] farSurfaceRange(int columnX, int columnZ) {
+    private int[] farColumnSections(int columnX, int columnZ) {
         long chunkKey = ChunkPos.asLong(columnX, columnZ);
         ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
         if (metadata == null) {
@@ -3177,18 +3199,52 @@ public final class SectionRuntime {
                 return null;
             }
         }
-        // The range is read once per metadata object: every visibility search asks for each column of the far
+        com.maxy.section.FarRingSections.Column column =
+                this.readColumn(columnX, columnZ, metadata, this.adaptiveChunk(columnX, columnZ));
+        return column == null ? null : column.surface();
+    }
+
+    /** What a chunk packet declares for its column: what the far ring reads, or the chunk's own surface without metadata. */
+    public com.maxy.section.FarRingSections.Column declaredColumn(net.minecraft.world.level.chunk.LevelChunk chunk) {
+        int columnX = chunk.getPos().x;
+        int columnZ = chunk.getPos().z;
+        ColumnMetadata metadata = this.peekColumnMetadata(chunk.getPos().toLong());
+        if (metadata == null) {
+            metadata = this.loadColumnMetadata(chunk.getPos().toLong());
+        }
+        if (metadata != null) {
+            com.maxy.section.FarRingSections.Column column =
+                    this.readColumn(columnX, columnZ, metadata, this.adaptiveChunk(columnX, columnZ));
+            if (column != null) {
+                return column;
+            }
+        }
+        // A level MaxY has no metadata for.
+        return this.readColumn(columnX, columnZ, null, chunk);
+    }
+
+    /**
+     * Adaptive shell (off by default): the metadata's height is the surface before the features (trees, structures) and
+     * edits; the loaded chunk's own WORLD_SURFACE is the surface as it is, and what stands on it lies in sections above.
+     */
+    @Nullable
+    private net.minecraft.world.level.chunk.LevelChunk adaptiveChunk(int columnX, int columnZ) {
+        return com.maxy.Config.FAR_RING_ADAPTIVE_SHELL.get() ? this.level.getChunkSource().getChunkNow(columnX, columnZ) : null;
+    }
+
+    @Nullable
+    private com.maxy.section.FarRingSections.Column readColumn(
+            int columnX, int columnZ, @Nullable ColumnMetadata metadata,
+            @Nullable net.minecraft.world.level.chunk.LevelChunk chunk) {
+        long chunkKey = ChunkPos.asLong(columnX, columnZ);
+        // A column is read once per metadata object: every visibility search asks for each column of the far
         // square (256 height reads each), and a column's metadata is not changed after it is built. Only whole-column
         // reads are kept: a height band active on this thread answers for a different range.
-        boolean whole = com.maxy.section.generation.HeightBand.current() == null;
-        // Adaptive shell (off by default): the metadata's height is the surface before the features (trees, structures) and
-        // edits; the loaded chunk's own WORLD_SURFACE is the surface as it is, and what stands on it lies in sections above.
-        net.minecraft.world.level.chunk.LevelChunk chunk = com.maxy.Config.FAR_RING_ADAPTIVE_SHELL.get()
-                ? this.level.getChunkSource().getChunkNow(columnX, columnZ) : null;
-        if (whole) {
-            FarSurfaceRange cached = this.farSurfaceRanges.get(chunkKey);
+        boolean keep = metadata != null && com.maxy.section.generation.HeightBand.current() == null;
+        if (keep) {
+            CachedColumn cached = this.cachedColumns.get(chunkKey);
             if (cached != null && cached.metadata() == metadata && cached.chunk() == chunk) {
-                return cached.range();
+                return cached.column();
             }
         }
         int lowest = Integer.MAX_VALUE;
@@ -3196,11 +3252,14 @@ public final class SectionRuntime {
         try {
             for (int localZ = 0; localZ < 16; localZ++) {
                 for (int localX = 0; localX < 16; localX++) {
-                    int height = metadata.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ);
-                    lowest = Math.min(lowest, height);
-                    highest = Math.max(highest, height);
+                    if (metadata != null) {
+                        int height = metadata.height(Heightmap.Types.WORLD_SURFACE_WG, localX, localZ);
+                        lowest = Math.min(lowest, height);
+                        highest = Math.max(highest, height);
+                    }
                     if (chunk != null) {
-                        int real = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, localX, localZ);
+                        // A chunk's getHeight is the top block; a heightmap value is the air above it.
+                        int real = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, localX, localZ) + 1;
                         lowest = Math.min(lowest, real);
                         highest = Math.max(highest, real);
                     }
@@ -3209,14 +3268,41 @@ public final class SectionRuntime {
         } catch (ColumnMetadataUnavailableException ignored) {
             return null;
         }
-        int[] range = new int[] {lowest, highest};
-        if (whole) {
-            if (this.farSurfaceRanges.size() >= FAR_SURFACE_RANGE_LIMIT) {
-                this.farSurfaceRanges.clear();
+        com.maxy.section.FarRingSections.Column column = declareColumn(this.level.getChunkSource().getGenerator(),
+                this.level.getChunkSource().randomState(), new ChunkPos(columnX, columnZ),
+                lowest, highest, this.level.getMinSection(), this.level.getMaxSection());
+        if (keep) {
+            if (this.cachedColumns.size() >= CACHED_COLUMN_LIMIT) {
+                this.cachedColumns.clear();
             }
-            this.farSurfaceRanges.put(chunkKey, new FarSurfaceRange(metadata, chunk, range));
+            BitSet air = new BitSet();
+            for (int y : column.air()) {
+                if (y >= this.level.getMinSection()) {
+                    air.set(y - this.level.getMinSection());
+                }
+            }
+            this.cachedColumns.put(chunkKey, new CachedColumn(metadata, chunk, column, air));
         }
-        return range;
+        return column;
+    }
+
+    /** Whether the column declares the section open air; false while its metadata is not in memory. */
+    private boolean isDeclaredAir(long pos) {
+        if (!this.isSectionYInRange(pos)) {
+            return false;
+        }
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
+        if (metadata == null) {
+            return false;
+        }
+        int columnX = SectionPosKey.x(pos);
+        int columnZ = SectionPosKey.z(pos);
+        if (this.readColumn(columnX, columnZ, metadata, this.adaptiveChunk(columnX, columnZ)) == null) {
+            return false;
+        }
+        CachedColumn cached = this.cachedColumns.get(chunkKey);
+        return cached != null && cached.air().get(SectionPosKey.y(pos) - this.level.getMinSection());
     }
 
     private void updateSimulationView(UUID viewId, SectionTrackingView newView) {
@@ -4321,15 +4407,19 @@ public final class SectionRuntime {
         this.visibilityDirty = false;
         this.visibilityExpiryTick = Long.MAX_VALUE;
         int sectionsCount = this.level.getSectionsCount();
+        // A section never loaded but declared air is passed like loaded air: the search reaches the surface behind it
+        // at once instead of one layer per search. What the section really holds wins as soon as it is known.
         VisibilityOrder.World world = new VisibilityOrder.World() {
             @Override
             public boolean unknown(long pos) {
-                return !SectionRuntime.this.isSectionLoaded(pos) && !SectionRuntime.this.hasKnownFaces(pos);
+                return !SectionRuntime.this.isSectionLoaded(pos) && !SectionRuntime.this.hasKnownFaces(pos)
+                        && !SectionRuntime.this.isDeclaredAir(pos);
             }
 
             @Override
             public int openFaces(long pos) {
-                return SectionRuntime.this.openFaces(pos);
+                return SectionRuntime.this.isSectionLoaded(pos) || SectionRuntime.this.hasKnownFaces(pos)
+                        ? SectionRuntime.this.openFaces(pos) : VisibilityOrder.ALL_FACES;
             }
         };
         // One view: its depths are the merged depths (no per-entry merge). Several views: the minimum per section.
@@ -4419,10 +4509,13 @@ public final class SectionRuntime {
                 this.refreshContextWorkingSet(viewId);
             }
             FarRingSections.Result far = FarRingSections.compute(state.center(), rings,
-                    this.level.getMinSection(), this.level.getMaxSection(), this::farSurfaceRange,
+                    this.level.getMinSection(), this.level.getMaxSection(), this::farColumnSections,
                     previous == null ? null : previous.far(), com.maxy.Config.FAR_RING_SHELL.get());
             // Holders are the outer and far sets; a section in both is one holder. Compared in place (no union copies).
             LongOpenHashSet farNow = far.positions();
+            if (previous != null) {
+                FarRingSections.handInward(state.center(), rings, previous.far(), farNow, outer);
+            }
             int removed = 0;
             int added = 0;
             if (previous != null) {

@@ -151,8 +151,8 @@ public final class SodiumSparseMixin {
     /**
      * Sodium walks from the camera's section to the next render section, one face at a time. A sparse column has render
      * sections only for the sections it holds, so a far-ring section beyond sections that do not exist is never reached.
-     * After the walk, SparseVisibility continues it through the unheld sections: below the column's surface they block,
-     * above it they are air.
+     * After the walk, SparseVisibility continues it through the unheld sections: those the server declared surface or air
+     * are open, the others block.
      */
     @Pseudo
     @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.occlusion.OcclusionCuller", remap = false)

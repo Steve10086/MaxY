@@ -1,17 +1,19 @@
 package com.maxy.section;
 
+import java.util.stream.IntStream;
+
 import javax.annotation.Nullable;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 /**
  * The sections of the far ring a player holds: in each column of the far ring, only the sections
- * its surface reaches (from the lowest to the highest surface block). A section is in the far ring
- * when its Chebyshev distance from the player's section is in (outer, far]; the inner and outer
- * rings are not part of this set (the view box holds them). A column whose surface is not known yet
- * is counted as pending, so the caller can retry it.
+ * the column's source names (its surface layer, plus any the generator adds: see
+ * {@code com.maxy.api.FarSections}). A section is in the far ring when its Chebyshev distance from
+ * the player's section is in (outer, far]; the inner and outer rings are not part of this set (the
+ * view box holds them). A column not known yet is counted as pending, so the caller can retry it.
  *
- * <p>Pure logic with no Minecraft dependency: the runtime supplies each column's surface range.</p>
+ * <p>Pure logic with no Minecraft dependency: the runtime supplies each column's sections.</p>
  */
 public final class FarRingSections {
     /**
@@ -23,19 +25,62 @@ public final class FarRingSections {
     private FarRingSections() {
     }
 
-    /** The surface of a column: its lowest and highest surface block height, or null while unknown. */
-    public interface SurfaceSource {
+    /** The section Ys the far ring loads in a column, in any order, or null while unknown. */
+    public interface ColumnSource {
         @Nullable
-        int[] surfaceRange(int columnX, int columnZ);
+        int[] sections(int columnX, int columnZ);
     }
 
-    /** The far-ring sections, and the number of columns whose surface was not known. */
+    /** The far-ring sections, and the number of columns that were not known. */
     public record Result(LongOpenHashSet positions, int pendingColumns) {
     }
 
+    /**
+     * The sections from the lowest to the highest surface block of a column. A heightmap value is the
+     * first air block above the surface: the top block is value - 1.
+     */
+    public static int[] surfaceLayer(int lowestHeight, int highestHeight, int minSection, int maxSection) {
+        int lowest = Math.max(minSection, Math.floorDiv(lowestHeight - 1, 16));
+        int highest = Math.min(maxSection - 1, Math.floorDiv(highestHeight - 1, 16));
+        return lowest > highest ? new int[0] : IntStream.rangeClosed(lowest, highest).toArray();
+    }
+
+    /** The sections above the surface layer, up to the level's top: open air. */
+    public static int[] airLayer(int highestHeight, int minSection, int maxSection) {
+        int lowest = Math.max(minSection, Math.floorDiv(highestHeight - 1, 16) + 1);
+        return lowest >= maxSection ? new int[0] : IntStream.range(lowest, maxSection).toArray();
+    }
+
+    /**
+     * What a column declares to the far ring and the client: the sections it loads, and the sections that
+     * are open air (see {@code com.maxy.api.FarSections}). A section in neither is solid when not held.
+     */
+    public record Column(int[] surface, int[] air) {
+    }
+
+    /**
+     * A ring releases only sections of its own range or farther. What the far ring no longer names but now
+     * lies in the outer ring is added to {@code outer}: the outer ring keeps or releases it at its own next
+     * update. (Inside the inner ring the view box holds it.)
+     */
+    public static void handInward(
+            long center, ViewRings rings, LongOpenHashSet previousFar, LongOpenHashSet far, LongOpenHashSet outer) {
+        for (long pos : previousFar) {
+            if (!far.contains(pos) && rings.ringOf(distance(pos, center)) == ViewRings.Ring.OUTER) {
+                outer.add(pos);
+            }
+        }
+    }
+
+    private static int distance(long pos, long center) {
+        return Math.max(Math.abs(SectionPosKey.x(pos) - SectionPosKey.x(center)),
+                Math.max(Math.abs(SectionPosKey.y(pos) - SectionPosKey.y(center)),
+                        Math.abs(SectionPosKey.z(pos) - SectionPosKey.z(center))));
+    }
+
     /** Without any holders already held: the far ring as it is now. */
-    public static Result compute(long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface) {
-        return compute(center, rings, minSection, maxSection, surface, null);
+    public static Result compute(long center, ViewRings rings, int minSection, int maxSection, ColumnSource source) {
+        return compute(center, rings, minSection, maxSection, source, null);
     }
 
     /**
@@ -45,18 +90,18 @@ public final class FarRingSections {
      * @param previous the far holders already held (for the hysteresis), or null
      */
     public static Result compute(
-            long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface,
+            long center, ViewRings rings, int minSection, int maxSection, ColumnSource source,
             @Nullable LongOpenHashSet previous) {
-        return compute(center, rings, minSection, maxSection, surface, previous, 0);
+        return compute(center, rings, minSection, maxSection, source, previous, 0);
     }
 
     /**
-     * @param shell the surface's thickness in sections: every section within this Chebyshev distance
-     *        of a surface section is held too (1: the 27 around it), so the air in front of the surface
-     *        and the ground behind it arrive with it instead of showing as gaps
+     * @param shell the thickness in sections around each named section: every section within this
+     *        Chebyshev distance of one is held too (1: the 27 around it), so the air in front of the
+     *        surface and the ground behind it arrive with it instead of showing as gaps
      */
     public static Result compute(
-            long center, ViewRings rings, int minSection, int maxSection, SurfaceSource surface,
+            long center, ViewRings rings, int minSection, int maxSection, ColumnSource source,
             @Nullable LongOpenHashSet previous, int shell) {
         LongOpenHashSet positions = new LongOpenHashSet();
         int pending = 0;
@@ -68,15 +113,16 @@ public final class FarRingSections {
             for (int dx = -reach; dx <= reach; dx++) {
                 int columnX = centerX + dx;
                 int columnZ = centerZ + dz;
-                int[] range = surface.surfaceRange(columnX, columnZ);
-                if (range == null) {
+                int[] sections = source.sections(columnX, columnZ);
+                if (sections == null) {
                     pending++;
                     continue;
                 }
-                // A heightmap value is the first air block above the surface: the top block is value - 1.
-                int lowest = Math.max(minSection, Math.floorDiv(range[0] - 1, 16));
-                int highest = Math.min(maxSection - 1, Math.floorDiv(range[1] - 1, 16));
-                for (int y = Math.max(lowest, centerY - reach - shell); y <= Math.min(highest, centerY + reach + shell); y++) {
+                for (int y : sections) {
+                    // A generator may name sections outside the level: they bring no shell with them.
+                    if (y < minSection || y >= maxSection || Math.abs(y - centerY) > reach + shell) {
+                        continue;
+                    }
                     for (int oz = -shell; oz <= shell; oz++) {
                         for (int oy = -shell; oy <= shell; oy++) {
                             for (int ox = -shell; ox <= shell; ox++) {

@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
  * Tiered loading against the outer fog's shape, on a modelled terrain. The server's holdings are
  * modelled as MaxY holds them (the inner box, the outer sections the visibility search reaches, the far
  * sections of each chunk's worldgen surface range), the client sees those and the rest as FogVisibility
- * does, and the shape is measured with FogMeasure. Prints, per scenario and air margin: how many visible
+ * does, and the shape is measured with FogMeasure. Prints, per scenario: how many visible
  * arrived sections the fog covers, and how many of the client's visible gaps lie inside the shape (the
  * block fog's boxes).
  */
@@ -162,7 +162,7 @@ class FogTieredTest {
         FogGrowth.Shape shape;
     }
 
-    private static Outcome run(Model model, int centerY, int margin, int genRadius) {
+    private static Outcome run(Model model, int centerY, int genRadius) {
         long center = SectionPosKey.asLong(0, centerY, 0);
         VisibilityOrder.World truth = new VisibilityOrder.World() {
             @Override
@@ -221,26 +221,10 @@ class FogTieredTest {
                 if (arrived.contains(SectionPosKey.asLong(x, y, z))) {
                     return model.hasBlocks(x, y, z) ? FogGrowth.Sight.ARRIVED : FogGrowth.Sight.AIR;
                 }
-                return FogMeasure.airAbove(16 * y, clientTop(x, z), margin)
+                // Declared air: the sections above the column's surface layer.
+                return y > Math.floorDiv(highestGround(model.terrain, x, z), 16)
                         ? FogGrowth.Sight.AIR
                         : FogGrowth.Sight.MISSING;
-            }
-
-            /** The client's heightmap: primed from the worldgen ground, raised by the canopy once its section arrived. */
-            private int clientTop(int x, int z) {
-                int top = Integer.MIN_VALUE;
-                for (int i = 0; i < 16; i++) {
-                    for (int j = 0; j < 16; j++) {
-                        int bx = 16 * x + i;
-                        int bz = 16 * z + j;
-                        int block = model.terrain.top(bx, bz);
-                        if (!arrived.contains(SectionPosKey.asLong(x, Math.floorDiv(block, 16), z))) {
-                            block = model.terrain.ground(bx, bz);
-                        }
-                        top = Math.max(top, block + 1);
-                    }
-                }
-                return top;
             }
 
             @Override
@@ -287,6 +271,16 @@ class FogTieredTest {
         return outcome;
     }
 
+    private static int highestGround(Terrain terrain, int x, int z) {
+        int highest = Integer.MIN_VALUE;
+        for (int i = 0; i < 16; i++) {
+            for (int j = 0; j < 16; j++) {
+                highest = Math.max(highest, terrain.ground(16 * x + i, 16 * z + j));
+            }
+        }
+        return highest;
+    }
+
     private static boolean inside(FogGrowth.Shape shape, int x, int y, int z) {
         boolean horizontal = shape.openHorizontal()
                 || FogGrowth.ringOf(x, z) <= shape.radius();
@@ -305,11 +299,10 @@ class FogTieredTest {
             // The far ring holds only the surface: the sections under it never arrive, and caves show them.
             new Case("hills caves", hills(true), true, 66));
 
-    private static Outcome outcome(Case testCase, int genRadius, int margin) {
-        Outcome outcome = run(new Model(testCase.terrain(), testCase.caves()), Math.floorDiv(testCase.cameraBlockY(), 16), margin, genRadius);
+    private static Outcome outcome(Case testCase, int genRadius) {
+        Outcome outcome = run(new Model(testCase.terrain(), testCase.caves()), Math.floorDiv(testCase.cameraBlockY(), 16), genRadius);
         FogGrowth.Shape shape = outcome.shape;
-        System.out.println("FOGTIER " + testCase.name() + " gen=" + genRadius + " margin=" + margin
-                + " arrivedVisible=" + outcome.arrived
+        System.out.println("FOGTIER " + testCase.name() + " gen=" + genRadius + " arrivedVisible=" + outcome.arrived
                 + " foggedInner=" + outcome.foggedInner + " foggedOuter=" + outcome.foggedOuter
                 + " foggedFar=" + outcome.foggedFar + " missingVisible=" + outcome.missing
                 + " gapsInside=" + outcome.gaps + " shape r=" + shape.radius() + " low=" + shape.low()
@@ -321,7 +314,7 @@ class FogTieredTest {
     @Test
     void aCompleteTieredViewIsNotCovered() {
         for (Case testCase : GROUND) {
-            Outcome outcome = outcome(testCase, OUTER, 0);
+            Outcome outcome = outcome(testCase, OUTER);
             assertTrue(outcome.foggedInner + outcome.foggedOuter + outcome.foggedFar <= FogGrowth.BUDGET,
                     testCase.name() + ": arrived sections covered");
         }
@@ -331,7 +324,7 @@ class FogTieredTest {
     @Test
     void aGenerationFrontCoversAtMostTheBudget() {
         for (Case testCase : GROUND) {
-            Outcome outcome = outcome(testCase, 12, 0);
+            Outcome outcome = outcome(testCase, 12);
             assertTrue(outcome.foggedInner + outcome.foggedOuter + outcome.foggedFar <= FogGrowth.BUDGET,
                     testCase.name() + ": arrived sections covered");
         }

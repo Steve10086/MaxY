@@ -106,6 +106,11 @@ public abstract class ClientboundLevelChunkPacketDataMixin {
         this.heightmaps.putByteArray(SectionNetwork.SECTION_FLAGS_KEY, flags.toByteArray());
         this.heightmaps.putIntArray(SectionNetwork.SECTION_LENGTHS_KEY, lengths.toIntArray());
         this.heightmaps.putBoolean(SectionNetwork.FULL_SNAPSHOT_KEY, fullSnapshot);
+        com.maxy.section.FarRingSections.Column column = runtime.declaredColumn(chunk);
+        this.heightmaps.putLongArray(SectionNetwork.SURFACE_SECTIONS_KEY,
+                SectionNetwork.sectionBits(column.surface(), chunk.getMinSection(), chunk.getSectionsCount()));
+        this.heightmaps.putLongArray(SectionNetwork.AIR_SECTIONS_KEY,
+                SectionNetwork.sectionBits(column.air(), chunk.getMinSection(), chunk.getSectionsCount()));
     }
 
     @Redirect(

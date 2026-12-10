@@ -31,9 +31,6 @@ final class FogMeasure {
     record Result(FogGrowth.Shape shape, LongArrayList gaps) {
     }
 
-    /** Blocks above the column's highest surface before a section counts as air: 0, since the heightmap is exact. */
-    static final int AIR_MARGIN = 0;
-
     private FogMeasure() {
     }
 

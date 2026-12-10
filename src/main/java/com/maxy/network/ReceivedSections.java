@@ -1,5 +1,7 @@
 package com.maxy.network;
 
+import java.util.BitSet;
+
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
@@ -17,7 +19,34 @@ public final class ReceivedSections {
     private static final IntOpenHashSet ALL = new IntOpenHashSet(0);
     private static final Long2ObjectOpenHashMap<IntOpenHashSet> COLUMNS = new Long2ObjectOpenHashMap<>();
 
+    /** What the server declared for a column beyond the sections it holds, by section index. */
+    private record Declared(BitSet surface, BitSet air) {
+    }
+
+    private static final Long2ObjectOpenHashMap<Declared> DECLARED = new Long2ObjectOpenHashMap<>();
+
     private ReceivedSections() {
+    }
+
+    /** A MaxY chunk packet's declaration (see {@code com.maxy.api.FarSections}). */
+    public static void declare(ChunkPos pos, long[] surface, long[] air) {
+        DECLARED.put(pos.toLong(), new Declared(BitSet.valueOf(surface), BitSet.valueOf(air)));
+    }
+
+    /** Whether the server declared the section open air. */
+    public static boolean declaredAir(int chunkX, int chunkZ, int sectionIndex) {
+        Declared declared = DECLARED.get(ChunkPos.asLong(chunkX, chunkZ));
+        return declared != null && sectionIndex >= 0 && declared.air().get(sectionIndex);
+    }
+
+    /**
+     * Whether the section hides what is behind it while not held: declared neither surface nor air. A column
+     * without a declaration (a vanilla chunk packet holds all it has) hides nothing.
+     */
+    public static boolean solidWhenAbsent(int chunkX, int chunkZ, int sectionIndex) {
+        Declared declared = DECLARED.get(ChunkPos.asLong(chunkX, chunkZ));
+        return declared != null && sectionIndex >= 0
+                && !declared.surface().get(sectionIndex) && !declared.air().get(sectionIndex);
     }
 
     private static void set(IntOpenHashSet column, int index, boolean loaded) {
@@ -44,6 +73,7 @@ public final class ReceivedSections {
     /** A vanilla chunk packet: the whole column. */
     public static void wholeColumn(ChunkPos pos) {
         COLUMNS.put(pos.toLong(), ALL);
+        DECLARED.remove(pos.toLong());
     }
 
     /** One section of a column the client has (SectionBatchPayload). */
@@ -65,10 +95,12 @@ public final class ReceivedSections {
 
     public static void dropColumn(ChunkPos pos) {
         COLUMNS.remove(pos.toLong());
+        DECLARED.remove(pos.toLong());
     }
 
     public static void clear() {
         COLUMNS.clear();
+        DECLARED.clear();
     }
 
     /**

@@ -78,12 +78,11 @@ final class GapProbe {
                 if (GapField.nextToTerrain(view, x, y, z)) {
                     missingNextToTerrain++;
                 } else if (missing - missingNextToTerrain <= 4) {
-                    int top = view.surfaceTopForDiagnostics(x, z);
                     examples.append(" missing[").append(x).append(',').append(y).append(',').append(z)
                             .append(" base=").append(16 * y)
                             .append(" column=").append(ReceivedSections.hasColumn(x, z))
                             .append(" chunk=").append(level.getChunkSource().getChunk(x, z, false) != null)
-                            .append(" top=").append(top)
+                            .append(" declaredAir=").append(ReceivedSections.declaredAir(x, z, y - minSection))
                             .append(" server=").append(serverHasBlocks(runtime, pos) ? "blocks" : "air/none").append(']');
                 }
             } else if (received) {
@@ -94,8 +93,7 @@ final class GapProbe {
                     airButServerBlocks++;
                     if (airButServerBlocks <= 3) {
                         examples.append(" [").append(x).append(',').append(y).append(',').append(z)
-                                .append(" column=").append(ReceivedSections.hasColumn(x, z))
-                                .append(" top=").append(view.surfaceTopForDiagnostics(x, z)).append(']');
+                                .append(" column=").append(ReceivedSections.hasColumn(x, z)).append(']');
                     }
                 }
             }

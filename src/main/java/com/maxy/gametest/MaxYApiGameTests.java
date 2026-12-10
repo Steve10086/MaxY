@@ -2,7 +2,11 @@ package com.maxy.gametest;
 
 import com.maxy.MaxYMod;
 import com.maxy.api.ColumnNoiseWindow;
+import com.maxy.api.FarSections;
 import com.maxy.api.MaxYApi;
+import com.maxy.network.ReceivedSections;
+import com.maxy.network.SectionNetwork;
+import com.maxy.section.FarRingSections;
 import com.maxy.section.SectionRuntime;
 import com.maxy.section.generation.ColumnMetadata;
 import com.maxy.section.generation.ColumnNoiseProfile;
@@ -26,6 +30,75 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 @PrefixGameTestTemplate(false)
 public final class MaxYApiGameTests {
     private MaxYApiGameTests() {
+    }
+
+    /**
+     * A column declares the surface layer and the air above it, as the generator's FarSections changes
+     * them. Own batch: it is registered for the overworld settings while the test runs.
+     */
+    @GameTest(template = "empty", batch = "maxyApiFarSections")
+    public static void farSectionsExtendTheSurfaceLayer(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        var registries = level.registryAccess();
+        Holder<NoiseGeneratorSettings> settings = registries.lookupOrThrow(Registries.NOISE_SETTINGS)
+                .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
+                MultiNoiseBiomeSource.createFromPreset(registries
+                        .lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                        .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD)),
+                settings);
+        RandomState randomState = RandomState.create(
+                settings.value(), registries.lookupOrThrow(Registries.NOISE), level.getSeed());
+        ChunkPos column = new ChunkPos(3, -7);
+
+        FarSections previous = MaxYApi.registerFarSections(NoiseGeneratorSettings.OVERWORLD,
+                (pos, state, surface, air) -> {
+                    if (pos.equals(column) && surface.contains(4) && air.contains(6)) {
+                        surface.add(-2);
+                        air.add(-1);
+                        air.remove(7);
+                    }
+                });
+        try {
+            // Surface blocks from y 64 to y 95: sections 4 and 5, air from 6 up.
+            FarRingSections.Column result =
+                    SectionRuntime.declareColumn(generator, randomState, column, 65, 96, -4, 9);
+            java.util.Arrays.sort(result.surface());
+            java.util.Arrays.sort(result.air());
+            helper.assertTrue(java.util.Arrays.equals(result.surface(), new int[] {-2, 4, 5}),
+                    "Surface " + java.util.Arrays.toString(result.surface()));
+            helper.assertTrue(java.util.Arrays.equals(result.air(), new int[] {-1, 6, 8}),
+                    "Air " + java.util.Arrays.toString(result.air()));
+        } finally {
+            MaxYApi.registerFarSections(NoiseGeneratorSettings.OVERWORLD, previous);
+        }
+        helper.succeed();
+    }
+
+    /** The client sees through declared surface and air only; without a declaration nothing hides. */
+    @GameTest(template = "empty")
+    public static void onlyDeclaredSectionsAreSeenThrough(GameTestHelper helper) {
+        ChunkPos column = new ChunkPos(-30005, 30009);
+        int x = column.x;
+        int z = column.z;
+        try {
+            helper.assertTrue(!ReceivedSections.solidWhenAbsent(x, z, 3), "No declaration hides nothing");
+            // Level of 24 sections from section Y -4; Ys outside it are dropped.
+            ReceivedSections.declare(column, SectionNetwork.sectionBits(new int[] {0, -40}, -4, 24),
+                    SectionNetwork.sectionBits(new int[] {1, 2, 40}, -4, 24));
+            helper.assertTrue(!ReceivedSections.solidWhenAbsent(x, z, 4), "Declared surface is seen through");
+            helper.assertTrue(!ReceivedSections.solidWhenAbsent(x, z, 5) && ReceivedSections.declaredAir(x, z, 6),
+                    "Declared air is seen through");
+            helper.assertTrue(!ReceivedSections.declaredAir(x, z, 4) && !ReceivedSections.declaredAir(x, z, -1),
+                    "Surface and below the level are not air");
+            helper.assertTrue(ReceivedSections.solidWhenAbsent(x, z, 3) && ReceivedSections.solidWhenAbsent(x, z, 23),
+                    "What neither set names is solid, below or above");
+            ReceivedSections.wholeColumn(column);
+            helper.assertTrue(!ReceivedSections.solidWhenAbsent(x, z, 3), "A vanilla chunk packet declares nothing");
+        } finally {
+            ReceivedSections.dropColumn(column);
+        }
+        helper.succeed();
     }
 
     /**

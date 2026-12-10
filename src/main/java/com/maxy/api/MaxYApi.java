@@ -23,7 +23,27 @@ public final class MaxYApi {
     private static final Map<ResourceKey<NoiseGeneratorSettings>, ColumnNoiseWindow> COLUMN_WINDOWS =
             new ConcurrentHashMap<>();
 
+    private static final Map<ResourceKey<NoiseGeneratorSettings>, FarSections> FAR_SECTIONS =
+            new ConcurrentHashMap<>();
+
     private MaxYApi() {
+    }
+
+    /**
+     * Registers {@code sections} for every noise generator using {@code settings}; register during
+     * mod construction or common setup. Null removes it. Returns the one it replaces, if any.
+     */
+    @Nullable
+    public static FarSections registerFarSections(
+            ResourceKey<NoiseGeneratorSettings> settings, @Nullable FarSections sections) {
+        Objects.requireNonNull(settings, "settings");
+        return sections == null ? FAR_SECTIONS.remove(settings) : FAR_SECTIONS.put(settings, sections);
+    }
+
+    /** The far sections for {@code generator}'s registered noise settings, or null. */
+    @Nullable
+    public static FarSections farSections(NoiseBasedChunkGenerator generator) {
+        return generator.generatorSettings().unwrapKey().map(FAR_SECTIONS::get).orElse(null);
     }
 
     /**

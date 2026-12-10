@@ -1,5 +1,6 @@
 package com.maxy.network;
 
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -31,6 +32,13 @@ public final class SectionNetwork {
     public static final byte SECTION_MASK_LOADED = 1;
     /** Whether the entries are the column's whole loaded set (else only changed sections). */
     public static final String FULL_SNAPSHOT_KEY = "maxy:full_snapshot";
+
+    /**
+     * What the column declares beyond the sections it holds (see {@code com.maxy.api.FarSections}): bits by
+     * section index. Fixed for a column, so only chunk packets carry it.
+     */
+    public static final String SURFACE_SECTIONS_KEY = "maxy:surface_sections";
+    public static final String AIR_SECTIONS_KEY = "maxy:air_sections";
 
     private static final ThreadLocal<Set<Integer>> CHANGED_SECTIONS = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> FULL_SNAPSHOT = new ThreadLocal<>();
@@ -102,6 +110,18 @@ public final class SectionNetwork {
 
     public static boolean isFullSnapshot() {
         return Boolean.TRUE.equals(FULL_SNAPSHOT.get());
+    }
+
+    /** Section Ys as bits by section index; Ys outside the level are dropped. */
+    public static long[] sectionBits(int[] sectionYs, int minSection, int sectionCount) {
+        BitSet bits = new BitSet(sectionCount);
+        for (int y : sectionYs) {
+            int index = y - minSection;
+            if (index >= 0 && index < sectionCount) {
+                bits.set(index);
+            }
+        }
+        return bits.toLongArray();
     }
 
     public static boolean hasSectionEntries(CompoundTag tag) {

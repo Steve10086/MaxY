@@ -5,6 +5,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 
 import com.maxy.MaxYMod;
+import com.maxy.network.ReceivedSections;
 import com.maxy.section.ColumnSections;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -14,18 +15,17 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * Sodium's visibility walk for sparse columns. Sodium steps from a render section to the next through the faces the section's
  * visibility data connects; a sparse column has render sections only for the sections it holds, and Sodium takes a neighbour
  * without one as fully occluding, so past the full rings the walk ends where the held sections end. This continues it by the same
  * rules from the sections the walk reached ({@link #continueWalk}), with one change: a neighbour that does not exist is read from
- * the column's surface map: below the column's surface it is solid (the walk stops), above it is open air (it passes). Nothing
- * else differs from Sodium's walk, so a hill still hides what is behind it by its sections' own visibility data.
+ * what the server declared for its column ({@link ReceivedSections}): declared air is open at any distance, so air still on
+ * its way does not hide what is behind it; past the full rings a surface section is open too; anything else is solid (the walk
+ * stops). Nothing else differs from Sodium's walk, so a hill still hides what is behind it by its sections' own visibility data.
  * Sodium is optional and not compiled against: its classes are reached by handle.
  */
 public final class SparseVisibility {
@@ -33,10 +33,6 @@ public final class SparseVisibility {
     private static final int[][] DIRECTIONS = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
     private static final int CELL_LIMIT = 600_000;
 
-    private record Surface(LevelChunk chunk, int min, int max) {
-    }
-
-    private static final Long2ObjectOpenHashMap<Surface> SURFACES = new Long2ObjectOpenHashMap<>();
     private static MethodHandle getFrame;
     private static MethodHandle setFrame;
     private static MethodHandle getFlags;
@@ -130,42 +126,9 @@ public final class SparseVisibility {
         }
     }
 
-    /** The column's lowest and highest surface block height, from the client chunk's own surface map; null if not held. */
-    private static Surface surface(Minecraft mc, int x, int z) {
-        LevelChunk chunk = mc.level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
-        if (chunk == null) {
-            return null;
-        }
-        long key = ChunkPos.asLong(x, z);
-        Surface cached = SURFACES.get(key);
-        if (cached != null && cached.chunk() == chunk) {
-            return cached;
-        }
-        int min = Integer.MAX_VALUE;
-        int max = Integer.MIN_VALUE;
-        for (int localZ = 0; localZ < 16; localZ++) {
-            for (int localX = 0; localX < 16; localX++) {
-                int height = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, localX, localZ);
-                min = Math.min(min, height);
-                max = Math.max(max, height);
-            }
-        }
-        Surface surface = new Surface(chunk, min, max);
-        if (SURFACES.size() > 20_000) {
-            SURFACES.clear();
-        }
-        SURFACES.put(key, surface);
-        return surface;
-    }
-
     /** The server's rings are cubes: their distance counts Y, so a section far below is as sparse as one far away. */
     private static int distance(int dx, int dy, int dz) {
         return Math.max(Math.abs(dy), Math.max(Math.abs(dx), Math.abs(dz)));
-    }
-
-    /** A column's heightmaps arrived anew: read its surface again. */
-    public static void forgetSurface(int chunkX, int chunkZ) {
-        SURFACES.remove(ChunkPos.asLong(chunkX, chunkZ));
     }
 
     private static int nearestToZero(int a, int b) {
@@ -193,11 +156,11 @@ public final class SparseVisibility {
     }
 
     /**
-     * After Sodium's walk: continue it past the full rings, by Sodium's own rules. A section the walk reached at the edge sends
+     * After Sodium's walk: continue it where render sections are missing, by Sodium's own rules. A section the walk reached sends
      * the walk on through the faces its visibility data connects (from the faces it was entered by, away from the camera, within
      * the angle mask), exactly as {@code OcclusionCuller.processQueue} does; the one difference is a neighbour that has no render
-     * section. Sodium takes it as fully occluding; here it is solid when below its column's surface (the walk stops) and open
-     * air above it (connected through all faces, a virtual cell that has no section object, its entered faces kept here). Held
+     * section. Sodium takes it as fully occluding; here it is open when declared air, or past the full rings unless declared
+     * neither surface nor air, and solid otherwise. An open one is connected through all faces, a virtual cell that has no section object, its entered faces kept here). Held
      * sections the walk then reaches are visited and walked on with their own data. The queue goes layer by layer, so a cell's
      * entered faces are all known before it is processed, as in Sodium.
      *
@@ -226,8 +189,8 @@ public final class SparseVisibility {
         long geometry = 0;
         long virtualCells = 0;
         try {
-            // Layer 0: the sections Sodium's walk reached at the edge of the full rings or beyond. They are already visited; only their
-            // neighbours without a render section are new.
+            // Layer 0: the sections Sodium's walk reached. They are already visited; only their neighbours without a render
+            // section are new (declared air inside the full rings too, while it is on its way).
             for (var entry : renderedColumns.long2ObjectEntrySet()) {
                 long columnKey = entry.getLongKey();
                 int x = ChunkPos.getX(columnKey);
@@ -235,17 +198,17 @@ public final class SparseVisibility {
                 var iterator = entry.getValue().iterator();
                 while (iterator.hasNext()) {
                     int y = iterator.nextInt();
-                    if (distance(x - cameraChunkX, y - cameraChunkY, z - cameraChunkZ) < full - 1) {
-                        continue;
-                    }
                     Object section = sections.get(SectionPos.asLong(x, y, z));
                     if (section == null || !init(section, visitor, viewport)) {
                         continue;
                     }
                     if ((int) getFrame.invokeExact(section) == frame) {
                         cells++;
+                        // The camera's own section was entered by no face; Sodium starts it through all of them.
+                        int incoming = x == cameraChunkX && y == cameraChunkY && z == cameraChunkZ
+                                ? 63 : (int) getIncoming.invokeExact(section);
                         int connections = connections(camera, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z,
-                                (long) getVisibility.invokeExact(section), (int) getIncoming.invokeExact(section));
+                                (long) getVisibility.invokeExact(section), incoming);
                         expand(mc, sections, frame, full, minSection, maxSection, cameraChunkX, cameraChunkY, cameraChunkZ, x, y, z, connections, true, next, virtualIncoming);
                     }
                 }
@@ -328,8 +291,9 @@ public final class SparseVisibility {
 
     /**
      * Sends the walk from a cell through its connected faces. A neighbour with a render section is entered the way Sodium's
-     * {@code visitNode} does (a seed's held neighbours were Sodium's own to enter); one without is entered as open air above its
-     * column's surface and not at all below it.
+     * {@code visitNode} does (a seed's held neighbours were Sodium's own to enter); one without is entered as open air within
+     * the full rings only when declared air, past them unless solid (see {@link ReceivedSections#solidWhenAbsent}); never
+     * when its column has no chunk.
      */
     private static void expand(Minecraft mc, Long2ReferenceMap<?> sections, int frame, int full, int minSection, int maxSection, int cameraChunkX, int cameraChunkY, int cameraChunkZ,
             int x, int y, int z, int connections, boolean seed, LongArrayList next, Long2IntOpenHashMap virtualIncoming) throws Throwable {
@@ -357,11 +321,10 @@ public final class SparseVisibility {
                 }
                 continue;
             }
-            if (distance(nx - cameraChunkX, ny - cameraChunkY, nz - cameraChunkZ) < full) {
-                continue;
-            }
-            Surface surface = surface(mc, nx, nz);
-            if (surface == null || ny * 16 + 15 < surface.min()) {
+            boolean near = distance(nx - cameraChunkX, ny - cameraChunkY, nz - cameraChunkZ) < full;
+            if ((near ? !ReceivedSections.declaredAir(nx, nz, ny - minSection)
+                    : ReceivedSections.solidWhenAbsent(nx, nz, ny - minSection))
+                    || mc.level.getChunkSource().getChunk(nx, nz, ChunkStatus.FULL, false) == null) {
                 continue;
             }
             int known = virtualIncoming.get(npos);

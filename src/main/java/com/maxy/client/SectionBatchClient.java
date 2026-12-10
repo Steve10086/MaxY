@@ -133,7 +133,6 @@ public final class SectionBatchClient {
         for (int index = 0; index < heightmapCount; index++) {
             chunk.setHeightmap(heightmapTypes[index], heightmapData[index]);
         }
-        SparseVisibility.forgetSurface(chunkX, chunkZ);
         for (int index = 0; index < blockEntityCount; index++) {
             BlockEntity entity = chunk.getBlockEntity(blockEntityPositions.get(index), LevelChunk.EntityCreationType.IMMEDIATE);
             CompoundTag tag = blockEntityTags.get(index);
