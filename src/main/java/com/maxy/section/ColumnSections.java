@@ -190,6 +190,30 @@ public final class ColumnSections {
     }
 
     /**
+     * The block Y of the bottom of a sparse chunk's lowest non-air section and of the top (exclusive) of its highest,
+     * as {@code {min, max}}; a chunk with none answers its bottom section. Null for a dense chunk. Walks only the held
+     * sections and allocates nothing that grows with the dimension's height.
+     */
+    @Nullable
+    public static int[] nonAirRange(ChunkAccess chunk) {
+        SectionTable table = table(chunk);
+        if (table == null) {
+            return null;
+        }
+        int[] sectionYs = {Integer.MAX_VALUE, Integer.MIN_VALUE};
+        table.forEach((y, section) -> {
+            if (!section.hasOnlyAir()) {
+                sectionYs[0] = Math.min(sectionYs[0], y);
+                sectionYs[1] = y;
+            }
+        });
+        if (sectionYs[1] == Integer.MIN_VALUE) {
+            return new int[] {chunk.getMinBuildHeight(), chunk.getMinBuildHeight() + 16};
+        }
+        return new int[] {sectionYs[0] * 16, sectionYs[1] * 16 + 16};
+    }
+
+    /**
      * The light sections that can hold data for a sparse chunk (the light packet asks only for these), or null for a
      * dense chunk: the ones around each held section, and the two ends of the column (the bottom sky layer, the open
      * sky above the top).

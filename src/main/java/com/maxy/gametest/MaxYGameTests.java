@@ -1079,6 +1079,29 @@ public final class MaxYGameTests {
         helper.succeed();
     }
 
+    /** The range Distant Horizons reads: the held non-air sections only, whatever the gap between them. */
+    @GameTest(template = "empty")
+    public static void sparseChunkAnswersItsNonAirRange(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        net.minecraft.world.level.chunk.ProtoChunk chunk = new net.minecraft.world.level.chunk.ProtoChunk(
+                new ChunkPos(-30011, 30013), net.minecraft.world.level.chunk.UpgradeData.EMPTY, level,
+                level.registryAccess().registryOrThrow(Registries.BIOME), null);
+        int bottom = level.getMinBuildHeight();
+        int[] empty = com.maxy.section.ColumnSections.nonAirRange(chunk);
+        helper.assertTrue(empty != null && empty[0] == bottom && empty[1] == bottom + 16,
+                "A chunk holding nothing answers its bottom section");
+
+        // Stone in section 0 and section 5, an air-only section held below both.
+        for (int sectionY : new int[] {0, 5}) {
+            com.maxy.section.ColumnSections.require(chunk, sectionY)
+                    .setBlockState(0, 0, 0, Blocks.STONE.defaultBlockState());
+        }
+        com.maxy.section.ColumnSections.require(chunk, -2);
+        int[] range = com.maxy.section.ColumnSections.nonAirRange(chunk);
+        helper.assertTrue(range[0] == 0 && range[1] == 96, "Range " + java.util.Arrays.toString(range));
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void maskedChunkPacketCarriesLoadedSectionMask(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();

@@ -3168,18 +3168,28 @@ public final class SectionRuntime {
     public static com.maxy.section.FarRingSections.Column declareColumn(
             net.minecraft.world.level.chunk.ChunkGenerator generator, RandomState randomState, ChunkPos column,
             int lowestHeight, int highestHeight, int minSection, int maxSection) {
+        Declaration declared = declare(
+                generator, randomState, column, lowestHeight, highestHeight, minSection, maxSection);
+        return new com.maxy.section.FarRingSections.Column(declared.surface(), declared.air().toIntArray());
+    }
+
+    /** {@link #declareColumn} without listing the air sections: its cost does not follow the level's height. */
+    public record Declaration(int[] surface, SectionRangeSet air) {
+    }
+
+    public static Declaration declare(
+            net.minecraft.world.level.chunk.ChunkGenerator generator, RandomState randomState, ChunkPos column,
+            int lowestHeight, int highestHeight, int minSection, int maxSection) {
         int[] surface = com.maxy.section.FarRingSections.surfaceLayer(lowestHeight, highestHeight, minSection, maxSection);
-        int[] air = com.maxy.section.FarRingSections.airLayer(highestHeight, minSection, maxSection);
+        SectionRangeSet air = com.maxy.section.FarRingSections.airSet(highestHeight, minSection, maxSection);
         com.maxy.api.FarSections extra = generator instanceof NoiseBasedChunkGenerator noise
                 ? com.maxy.api.MaxYApi.farSections(noise) : null;
         if (extra != null) {
             var surfaceSet = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(surface);
-            var airSet = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(air);
-            extra.collect(column, randomState, surfaceSet, airSet);
+            extra.collect(column, randomState, surfaceSet, air);
             surface = surfaceSet.toIntArray();
-            air = airSet.toIntArray();
         }
-        return new com.maxy.section.FarRingSections.Column(surface, air);
+        return new Declaration(surface, air);
     }
 
     /**

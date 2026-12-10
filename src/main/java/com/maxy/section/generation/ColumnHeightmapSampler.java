@@ -204,7 +204,7 @@ final class ColumnHeightmapSampler {
         return state == defaultBlock ? ColumnNoiseProfile.DEFAULT_SOLID : ColumnNoiseProfile.OTHER_SOLID;
     }
 
-    private static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
+    static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
         Aquifer.FluidPicker tiered = com.maxy.world.MaxYWorldTypes.fluidPicker(settings);
         if (tiered != null) {
             return tiered;

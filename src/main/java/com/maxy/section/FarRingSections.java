@@ -47,8 +47,13 @@ public final class FarRingSections {
 
     /** The sections above the surface layer, up to the level's top: open air. */
     public static int[] airLayer(int highestHeight, int minSection, int maxSection) {
+        return airSet(highestHeight, minSection, maxSection).toIntArray();
+    }
+
+    /** {@link #airLayer} as a set whose size in memory does not follow the level's height. */
+    public static SectionRangeSet airSet(int highestHeight, int minSection, int maxSection) {
         int lowest = Math.max(minSection, Math.floorDiv(highestHeight - 1, 16) + 1);
-        return lowest >= maxSection ? new int[0] : IntStream.range(lowest, maxSection).toArray();
+        return new SectionRangeSet(Math.min(lowest, maxSection), maxSection);
     }
 
     /**

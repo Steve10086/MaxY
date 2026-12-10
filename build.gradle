@@ -277,6 +277,10 @@ dependencies {
     // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
     // http://www.gradle.org/docs/current/userguide/dependency_management.html
 
+    // Distant Horizons, compile only (the DH compat mixins): built from ../maxy-dh, -PdhJar=<path> to override.
+    compileOnly files(project.findProperty('dhJar')
+            ?: '../maxy-dh/neoforge/build/libs/DistantHorizons-neoforge-3.3.3-1.21.1.jar')
+
     testImplementation 'it.unimi.dsi:fastutil:8.5.12'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'

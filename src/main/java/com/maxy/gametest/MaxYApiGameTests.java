@@ -186,4 +186,65 @@ public final class MaxYApiGameTests {
         }
         helper.succeed();
     }
+
+    /**
+     * Distant columns (Distant Horizons): they cover the level without gaps, their terrain is near the column
+     * metadata's, and the generator's FarSections shape them, a declared surface section holding what the density
+     * makes there. Own batch: the declaration is registered while the test runs.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200, batch = "maxyApiFarColumns")
+    public static void distantColumnsFollowFarSections(GameTestHelper helper) {
+        ServerLevel tall = helper.getLevel().getServer()
+                .getLevel(com.maxy.section.generation.SectionWorldgenEntry.TALL_DIMENSION);
+        helper.assertTrue(tall != null && tall.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator,
+                "maxy_tall must be a loaded noise level");
+        NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) tall.getChunkSource().getGenerator();
+        RandomState randomState = tall.getChunkSource().randomState();
+        ChunkPos chunk = new ChunkPos(9100, 9100);
+        int x = chunk.getMinBlockX() + 5;
+        int z = chunk.getMinBlockZ() + 9;
+        var sampler = com.maxy.section.generation.FarColumnSampler.of(tall);
+        helper.assertTrue(sampler != null, "maxy_tall must have distant columns");
+
+        int[] heights = sampler.heights(x, z);
+        int real = ColumnMetadata.generate(tall, chunk, generator, randomState, tall.structureManager())
+                .height(Heightmap.Types.WORLD_SURFACE_WG, 5, 9);
+        // Not interpolated between noise cells, so near rather than equal.
+        helper.assertTrue(Math.abs(heights[1] - real) <= 16, "Top " + heights[1] + ", metadata " + real);
+
+        // A section under the ground is declared air, another one surface.
+        FarSections previous = MaxYApi.registerFarSections(
+                generator.generatorSettings().unwrapKey().orElseThrow(), (pos, state, surface, air) -> {
+                    air.add(-2);
+                    surface.add(-3);
+                });
+        try {
+            var column = sampler.column(x, z, heights[0], heights[1]);
+            int expected = tall.getMinBuildHeight();
+            for (var segment : column) {
+                helper.assertTrue(segment.bottom() == expected, "Gap below " + segment);
+                expected = segment.top();
+            }
+            helper.assertTrue(expected == tall.getMaxBuildHeight(), "Column stops at " + expected);
+            for (int y = -32; y < -16; y++) {
+                helper.assertTrue(kind(column, y) == com.maxy.section.FarColumns.Kind.AIR, "Declared air at " + y);
+            }
+            var density = randomState.router().finalDensity();
+            for (int y = -48; y < -32; y += 8) {
+                boolean solid = density.compute(
+                        new net.minecraft.world.level.levelgen.DensityFunction.SinglePointContext(x, y, z)) > 0.0;
+                helper.assertTrue(solid == (kind(column, y) == com.maxy.section.FarColumns.Kind.SOLID),
+                        "Declared surface at " + y + " is " + kind(column, y));
+            }
+        } finally {
+            MaxYApi.registerFarSections(generator.generatorSettings().unwrapKey().orElseThrow(), previous);
+        }
+        helper.succeed();
+    }
+
+    private static com.maxy.section.FarColumns.Kind kind(
+            java.util.List<com.maxy.section.FarColumns.Segment> column, int y) {
+        return column.stream().filter(segment -> segment.bottom() <= y && y < segment.top())
+                .findFirst().orElseThrow().kind();
+    }
 }
