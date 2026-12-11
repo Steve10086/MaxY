@@ -277,7 +277,9 @@ dependencies {
     // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
     // http://www.gradle.org/docs/current/userguide/dependency_management.html
 
-    // Distant Horizons, compile only (the DH compat mixins): built from ../maxy-dh, -PdhJar=<path> to override.
+    // Distant Horizons, compile only (the DH compat mixins). Needs our fork, not the official jar:
+    // clone https://github.com/Steve10086/Distant-Horizons-MaxY to ../maxy-dh and run there
+    // `gradlew neoforge:assemble -PmcVer=1.21.1`, or pass -PdhJar=<path> to a built jar.
     compileOnly files(project.findProperty('dhJar')
             ?: '../maxy-dh/neoforge/build/libs/DistantHorizons-neoforge-3.3.3-1.21.1.jar')
 
