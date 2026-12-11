@@ -1,7 +1,11 @@
 package com.maxy.section.store;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -56,6 +60,9 @@ public final class SectionStorage implements AutoCloseable {
     /** Reads and parses sections for {@link #loadAsync}, off the server thread. */
     private final ExecutorService readers;
     private static final AtomicInteger READER_THREADS = new AtomicInteger();
+
+    /** Set at level close: a late reader on another thread must not reopen the region files. */
+    private volatile boolean closed;
 
     private record PendingWrite(@Nullable CompoundTag tag) {
     }
@@ -143,6 +150,34 @@ public final class SectionStorage implements AutoCloseable {
         return CompletableFuture.supplyAsync(() -> this.load(sectionPos), this.readers);
     }
 
+    /**
+     * The saved sections of a column with {@code minSectionY <= y < endSectionY}, for readers of the world outside the
+     * runtime (a far view). Reads the files: not for the server thread. Writes still queued under a new Y are missed.
+     */
+    // ponytail: lists the layer folders on every call; keep the set of layers in memory if it shows in a profile.
+    public List<SectionData> loadColumn(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
+        if (this.closed || !Files.isDirectory(this.dimensionRoot)) {
+            return List.of();
+        }
+        List<SectionData> sections = new ArrayList<>();
+        try (DirectoryStream<Path> layers = Files.newDirectoryStream(this.dimensionRoot)) {
+            for (Path layer : layers) {
+                int sectionY;
+                try {
+                    sectionY = Integer.parseInt(layer.getFileName().toString());
+                } catch (NumberFormatException exception) {
+                    continue;
+                }
+                if (sectionY >= minSectionY && sectionY < endSectionY) {
+                    this.load(SectionPosKey.asLong(chunkX, sectionY, chunkZ)).ifPresent(sections::add);
+                }
+            }
+        } catch (IOException exception) {
+            LOGGER.error("Failed to list MaxY section layers", exception);
+        }
+        return sections;
+    }
+
     public boolean save(long sectionPos, SectionData data) {
         Objects.requireNonNull(data, "data");
         if (data.getPos() != sectionPos) {
@@ -216,6 +251,7 @@ public final class SectionStorage implements AutoCloseable {
     /** Flushes, then closes the region files (level unload). */
     @Override
     public void close() {
+        this.closed = true;
         this.readers.shutdownNow();
         this.flush(0);
         try {

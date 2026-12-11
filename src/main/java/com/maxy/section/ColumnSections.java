@@ -2,10 +2,13 @@ package com.maxy.section;
 
 import javax.annotation.Nullable;
 
+import com.maxy.section.store.SectionStorage;
+import com.maxy.section.store.SectionData;
 import com.maxy.mixin.ChunkAccessAccessor;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortList;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.BlockPos;
@@ -84,6 +87,24 @@ public final class ColumnSections {
     @Nullable
     public static SectionTable table(ChunkAccess chunk) {
         return owner(chunk) instanceof Host host ? host.maxy$table() : null;
+    }
+
+    /**
+     * Puts a column's saved sections over a freshly generated sparse chunk (a far-view generator's): what was built or
+     * dug there is in them, the rest of the column is not saved and stays as generated.
+     */
+    public static void restoreSaved(ChunkAccess chunk, SectionStorage storage) {
+        SectionTable table = table(chunk);
+        if (table == null) {
+            return;
+        }
+        ChunkPos pos = chunk.getPos();
+        for (SectionData data : storage.loadColumn(pos.x, pos.z, chunk.getMinSection(), chunk.getMaxSection())) {
+            // An unfinished section is generation state; one without blocks holds only entities.
+            if (data.getStatus() == SectionStatus.FULL && data.getSection() != null) {
+                table.put(SectionPosKey.y(data.getPos()), data.getSection());
+            }
+        }
     }
 
     private static boolean inRange(ChunkAccess chunk, int sectionY) {

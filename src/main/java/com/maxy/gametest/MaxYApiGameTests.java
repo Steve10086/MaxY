@@ -128,6 +128,39 @@ public final class MaxYApiGameTests {
         helper.succeed();
     }
 
+    /** A far view's generated chunk takes the column's saved, finished sections and nothing else. */
+    @GameTest(template = "empty")
+    public static void savedSectionsCoverAGeneratedChunk(GameTestHelper helper) throws java.io.IOException {
+        ServerLevel level = helper.getLevel();
+        var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        var chunk = new net.minecraft.world.level.chunk.ProtoChunk(new ChunkPos(7001, -7003),
+                net.minecraft.world.level.chunk.UpgradeData.EMPTY, level, biomes, null);
+        helper.assertTrue(com.maxy.section.ColumnSections.table(chunk) != null, "a sparse chunk");
+        var storage = new com.maxy.section.store.SectionStorage(java.nio.file.Files.createTempDirectory("maxy-restore"),
+                level.dimension(), level.registryAccess());
+        try {
+            var built = new net.minecraft.world.level.chunk.LevelChunkSection(biomes);
+            built.setBlockState(1, 2, 3, net.minecraft.world.level.block.Blocks.RED_WOOL.defaultBlockState());
+            for (var entry : java.util.Map.of(5, com.maxy.section.SectionStatus.FULL,
+                    6, com.maxy.section.SectionStatus.FEATURES).entrySet()) {
+                long pos = com.maxy.section.SectionPosKey.asLong(7001, entry.getKey(), -7003);
+                var data = new com.maxy.section.store.SectionData(pos, entry.getValue());
+                data.setSection(built);
+                storage.save(pos, data);
+            }
+            storage.flush();
+            com.maxy.section.ColumnSections.restoreSaved(chunk, storage);
+        } finally {
+            storage.close();
+        }
+        var table = com.maxy.section.ColumnSections.table(chunk);
+        helper.assertTrue(java.util.Arrays.equals(table.ys(), new int[] {5}),
+                "Sections " + java.util.Arrays.toString(table.ys()));
+        helper.assertTrue(chunk.getBlockState(new net.minecraft.core.BlockPos(7001 * 16 + 1, 82, -7003 * 16 + 3))
+                .is(net.minecraft.world.level.block.Blocks.RED_WOOL), "the saved block");
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200, batch = "maxyApiColumnNoise")
     public static void columnNoiseWindowBoundsColumnEvaluation(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
