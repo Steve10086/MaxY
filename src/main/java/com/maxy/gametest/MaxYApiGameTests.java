@@ -107,6 +107,27 @@ public final class MaxYApiGameTests {
      * continues the window's bottom category below it. A window missing the noise range is refused. Own batch:
      * the window is registered for the overworld settings while the test runs.
      */
+    /** A reader that took a sparse chunk's sections still has them after the chunk drops them. */
+    @GameTest(template = "empty")
+    public static void takenSectionsOutliveTheirRelease(GameTestHelper helper) {
+        var biomes = helper.getLevel().registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+        var live = new com.maxy.section.SectionTable();
+        var held = new net.minecraft.world.level.chunk.LevelChunkSection(biomes);
+        live.put(93, held);
+        var taken = new com.maxy.section.TakenSections(live);
+        live.remove(93);
+        var added = new net.minecraft.world.level.chunk.LevelChunkSection(biomes);
+        live.put(7, added);
+
+        helper.assertTrue(taken.get(93) == held, "a dropped section is still readable");
+        helper.assertTrue(taken.get(7) == added, "a section added later is readable");
+        helper.assertTrue(java.util.Arrays.equals(taken.all().ys(), new int[] {7, 93}), "held then or now");
+        var dropped = new java.util.ArrayList<Integer>();
+        taken.forEachDropped((sectionY, section) -> dropped.add(sectionY));
+        helper.assertTrue(dropped.equals(java.util.List.of(93)), "only the dropped one");
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200, batch = "maxyApiColumnNoise")
     public static void columnNoiseWindowBoundsColumnEvaluation(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
@@ -203,7 +224,7 @@ public final class MaxYApiGameTests {
         ChunkPos chunk = new ChunkPos(9100, 9100);
         int x = chunk.getMinBlockX() + 5;
         int z = chunk.getMinBlockZ() + 9;
-        var sampler = com.maxy.section.generation.FarColumnSampler.of(tall);
+        var sampler = com.maxy.section.generation.FarColumnSampler.of(tall, false);
         helper.assertTrue(sampler != null, "maxy_tall must have distant columns");
 
         int[] heights = sampler.heights(x, z);
@@ -228,7 +249,7 @@ public final class MaxYApiGameTests {
                     surface.add(-3);
                 });
         try {
-            var column = sampler.column(x, z, heights[0], heights[1]);
+            var column = sampler.column(x, z, heights[0], heights[1]).segments();
             int expected = tall.getMinBuildHeight();
             for (var segment : column) {
                 helper.assertTrue(segment.bottom() == expected, "Gap below " + segment);

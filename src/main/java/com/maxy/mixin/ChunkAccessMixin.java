@@ -162,30 +162,37 @@ public abstract class ChunkAccessMixin implements com.maxy.section.generation.No
             return;
         }
 
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        int minX = self.getPos().getMinBlockX();
-        int minZ = self.getPos().getMinBlockZ();
-        ColumnSections.forEach(self, (sectionY, section) -> {
-            if (section.hasOnlyAir()) {
-                return;
-            }
+        ColumnSections.forEach(self,
+                (sectionY, section) -> ColumnSections.lightSources(self, sectionY, section, consumer));
+        callbackInfo.cancel();
+    }
 
-            int minY = SectionPos.sectionToBlockCoord(sectionY);
-            for (int y = 0; y < 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        BlockState state = section.getBlockState(x, y, z);
-                        pos.set(minX + x, minY + y, minZ + z);
-                        if ((state.hasDynamicLightEmission()
-                                || state.getLightEmission(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                                        BlockPos.ZERO) != 0)
-                                && state.getLightEmission(self, pos) != 0) {
-                            consumer.accept(pos, state);
-                        }
-                    }
-                }
-            }
-        });
+    /**
+     * Vanilla fills the biomes of every section of the level's height, creating each one. A sparse chunk that vanilla
+     * code generates (Distant Horizons) takes the generator's noise range only: elsewhere biome queries are answered
+     * by the biome source. Loaded chunks (/fillbiome) are left as they are.
+     */
+    @Inject(method = "fillBiomesFromNoise", at = @At("HEAD"), cancellable = true)
+    private void maxy$biomesInNoiseRange(net.minecraft.world.level.biome.BiomeResolver resolver,
+            net.minecraft.world.level.biome.Climate.Sampler sampler, CallbackInfo callbackInfo) {
+        ChunkAccess self = (ChunkAccess) (Object) this;
+        if (this.maxy$table == null
+                || !((Object) this instanceof net.minecraft.world.level.chunk.ProtoChunk)
+                || !(this.levelHeightAccessor instanceof ServerLevel level)
+                || !(level.getChunkSource().getGenerator()
+                        instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise)) {
+            return;
+        }
+
+        net.minecraft.world.level.levelgen.NoiseSettings settings = noise.generatorSettings().value().noiseSettings();
+        int first = Math.max(self.getMinSection(), SectionPos.blockToSectionCoord(settings.minY()));
+        int end = Math.min(self.getMaxSection(), SectionPos.blockToSectionCoord(settings.minY() + settings.height() - 1) + 1);
+        int quartX = QuartPos.fromBlock(self.getPos().getMinBlockX());
+        int quartZ = QuartPos.fromBlock(self.getPos().getMinBlockZ());
+        for (int sectionY = first; sectionY < end; sectionY++) {
+            self.getSection(self.getSectionIndexFromSectionY(sectionY))
+                    .fillBiomesFromNoise(resolver, sampler, quartX, QuartPos.fromSection(sectionY), quartZ);
+        }
         callbackInfo.cancel();
     }
 

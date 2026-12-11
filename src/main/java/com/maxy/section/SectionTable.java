@@ -84,6 +84,13 @@ public final class SectionTable {
         return current.sections[slot];
     }
 
+    /** A table holding the same sections now; later changes to either set do not show in the other. */
+    public SectionTable copy() {
+        SectionTable copy = new SectionTable();
+        copy.snapshot = this.snapshot;
+        return copy;
+    }
+
     /** Adds every section of {@code other} (this table takes the sections, it does not copy them). */
     public void putAll(SectionTable other) {
         Snapshot source = other.snapshot;
@@ -107,6 +114,11 @@ public final class SectionTable {
     /** The Ys of the sections, ascending (a copy). */
     public int[] ys() {
         return this.snapshot.ys.clone();
+    }
+
+    /** The sections from the lowest Y up (a copy). */
+    public LevelChunkSection[] sections() {
+        return this.snapshot.sections.clone();
     }
 
     /** The highest Y holding a section that {@code filter} accepts, or {@link Integer#MIN_VALUE}. */

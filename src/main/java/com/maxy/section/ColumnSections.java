@@ -6,6 +6,9 @@ import com.maxy.mixin.ChunkAccessAccessor;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortList;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -197,9 +200,11 @@ public final class ColumnSections {
     @Nullable
     public static int[] nonAirRange(ChunkAccess chunk) {
         SectionTable table = table(chunk);
-        if (table == null) {
-            return null;
-        }
+        return table == null ? null : nonAirRange(chunk, table);
+    }
+
+    /** {@link #nonAirRange(ChunkAccess)} over the given sections of the chunk. */
+    public static int[] nonAirRange(ChunkAccess chunk, SectionTable table) {
         int[] sectionYs = {Integer.MAX_VALUE, Integer.MIN_VALUE};
         table.forEach((y, section) -> {
             if (!section.hasOnlyAir()) {
@@ -211,6 +216,33 @@ public final class ColumnSections {
             return new int[] {chunk.getMinBuildHeight(), chunk.getMinBuildHeight() + 16};
         }
         return new int[] {sectionYs[0] * 16, sectionYs[1] * 16 + 16};
+    }
+
+    /** The light sources of one section of a sparse chunk; the test per block is the same as vanilla's. */
+    public static void lightSources(ChunkAccess chunk, int sectionY, LevelChunkSection section,
+            java.util.function.BiConsumer<BlockPos, BlockState> consumer) {
+        if (section.hasOnlyAir()) {
+            return;
+        }
+
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int minX = chunk.getPos().getMinBlockX();
+        int minY = SectionPos.sectionToBlockCoord(sectionY);
+        int minZ = chunk.getPos().getMinBlockZ();
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    pos.set(minX + x, minY + y, minZ + z);
+                    if ((state.hasDynamicLightEmission()
+                            || state.getLightEmission(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
+                                    BlockPos.ZERO) != 0)
+                            && state.getLightEmission(chunk, pos) != 0) {
+                        consumer.accept(pos, state);
+                    }
+                }
+            }
+        }
     }
 
     /**

@@ -28,8 +28,12 @@ import net.minecraft.world.level.levelgen.RandomState;
  * <p>One instance per request, made on any thread and used by that thread only.</p>
  */
 public final class FarColumnSampler {
-    /** The tallest level the distant view takes over: Distant Horizons stores heights in 12 bits. */
+    /** The tallest level an unmodified Distant Horizons can hold: it stores heights in 12 bits. */
     public static final int MAX_HEIGHT = 4096;
+
+    /** A sampled column, and the surface sections it was declared with. */
+    public record Column(int[] surface, List<FarColumns.Segment> segments) {
+    }
 
     private final ServerLevel level;
     private final NoiseBasedChunkGenerator generator;
@@ -48,11 +52,14 @@ public final class FarColumnSampler {
         this.noise = settings.noiseSettings();
     }
 
-    /** Null when the level is not one MaxY manages with a noise generator, or is too tall. */
+    /**
+     * Null when the level is not one MaxY manages with a noise generator, or is too tall for the installed Distant
+     * Horizons ({@code paged}: it cuts tall levels into vertical pages).
+     */
     @Nullable
-    public static FarColumnSampler of(ServerLevel level) {
+    public static FarColumnSampler of(ServerLevel level, boolean paged) {
         return SectionWorldgenEntry.isManaged(level)
-                && level.getHeight() <= MAX_HEIGHT
+                && (paged || level.getHeight() <= MAX_HEIGHT)
                 && level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator noise
                 ? new FarColumnSampler(level, noise) : null;
     }
@@ -98,10 +105,11 @@ public final class FarColumnSampler {
      * @param lowest the default surface range's bottom height
      * @param highest the default surface range's top height
      */
-    public List<FarColumns.Segment> column(int x, int z, int lowest, int highest) {
+    public Column column(int x, int z, int lowest, int highest) {
         SectionRuntime.Declaration declared = SectionRuntime.declare(this.generator, this.randomState,
                 new ChunkPos(x >> 4, z >> 4), lowest, highest, this.level.getMinSection(), this.level.getMaxSection());
-        return FarColumns.segments(this.level.getMinBuildHeight(), this.level.getMaxBuildHeight(),
-                declared.surface(), declared.air(), y -> this.kind(x, y, z));
+        return new Column(declared.surface(), FarColumns.segments(
+                this.level.getMinBuildHeight(), this.level.getMaxBuildHeight(),
+                declared.surface(), declared.air(), y -> this.kind(x, y, z)));
     }
 }

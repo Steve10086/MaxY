@@ -1,6 +1,7 @@
 package com.maxy.mixin;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -22,6 +23,8 @@ import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
 import com.seibel.distanthorizons.api.objects.data.IDhApiFullDataSource;
 import com.seibel.distanthorizons.common.wrappers.block.BiomeWrapper;
 import com.seibel.distanthorizons.common.wrappers.block.BlockStateWrapper;
+import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
+import com.seibel.distanthorizons.core.pos.VerticalPages;
 import com.seibel.distanthorizons.core.wrapperInterfaces.block.IBlockStateWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IBiomeWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IServerLevelWrapper;
@@ -43,6 +46,11 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
     /** Blocks of the biome's surface block on top of the ground: a step this high still looks like the surface. */
     @Unique
     private static final int MAXY_SKIN = 4;
+
+    /** Whether the installed Distant Horizons cuts tall levels into vertical pages (our build; the official one does not). */
+    @Unique
+    private static final boolean MAXY_PAGES = DistantHorizonsRoughGeneratorMixin.class.getClassLoader()
+            .getResource("com/seibel/distanthorizons/core/pos/VerticalPages.class") != null;
 
     @Shadow
     @Final
@@ -70,7 +78,7 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
             IDhApiFullDataSource source, EDhApiDistantGeneratorMode mode, Consumer<IDhApiFullDataSource> consumer,
             CallbackInfo ci) {
         ServerLevel level = (ServerLevel) this.serverLevelWrapper.getWrappedMcObject();
-        FarColumnSampler sampler = FarColumnSampler.of(level);
+        FarColumnSampler sampler = FarColumnSampler.of(level, MAXY_PAGES);
         if (sampler == null) {
             return;
         }
@@ -78,24 +86,41 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
 
         int width = source.getWidthInDataColumns();
         int step = 1 << detailLevel;
-        // One column in four is sampled, as Distant Horizons does; the rest are blended from their neighbours.
+        boolean paged = level.getHeight() > FarColumnSampler.MAX_HEIGHT;
+        // One column in four is sampled, as Distant Horizons does; the rest are blended from their neighbours. A paged
+        // level also takes the heights one sample past the node's edges: a drop there must reach the pages it spans.
         int side = width / 2;
-        int[][] heights = new int[side * side][];
-        for (int x = 0; x < side; x++) {
-            for (int z = 0; z < side; z++) {
-                heights[x * side + z] = sampler.heights(
-                        chunkPosMinX * 16 + 2 * x * step, chunkPosMinZ * 16 + 2 * z * step);
+        int border = paged ? 1 : 0;
+        int wide = side + 2 * border;
+        int[][] heights = new int[wide * wide][];
+        for (int x = 0; x < wide; x++) {
+            for (int z = 0; z < wide; z++) {
+                heights[x * wide + z] = sampler.heights(
+                        chunkPosMinX * 16 + 2 * (x - border) * step, chunkPosMinZ * 16 + 2 * (z - border) * step);
             }
         }
-        int[][] ranges = FarColumns.around(heights, side);
+        int[][] ranges = FarColumns.around(heights, wide);
         List<List<FarColumns.Segment>> sampled = new ArrayList<>(side * side);
+        // Page 0 marks the section generated; the others are the pages a declared surface section is on.
+        BitSet pages = new BitSet();
+        pages.set(0);
         for (int x = 0; x < side; x++) {
             for (int z = 0; z < side; z++) {
-                int[] range = ranges[x * side + z];
-                sampled.add(sampler.column(
-                        chunkPosMinX * 16 + 2 * x * step, chunkPosMinZ * 16 + 2 * z * step, range[0], range[1]));
+                int[] range = ranges[(x + border) * wide + z + border];
+                FarColumnSampler.Column column = sampler.column(
+                        chunkPosMinX * 16 + 2 * x * step, chunkPosMinZ * 16 + 2 * z * step, range[0], range[1]);
+                sampled.add(column.segments());
+                if (paged) {
+                    for (int section : column.surface()) {
+                        int y = section * 16 - level.getMinBuildHeight();
+                        if (y >= 0 && y < level.getHeight()) {
+                            pages.set(y / VerticalPages.PAGE_HEIGHT);
+                        }
+                    }
+                }
             }
         }
+        List<List<DhApiTerrainDataPoint>> columns = new ArrayList<>(width * width);
         for (int x = 0; x < width; x++) {
             for (int z = 0; z < width; z++) {
                 int x0 = x & ~1;
@@ -110,11 +135,36 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                         FarColumns.blend(sampled.get(row0 + z0 / 2), sampled.get(row1 + z0 / 2), tx),
                         FarColumns.blend(sampled.get(row0 + z1 / 2), sampled.get(row1 + z1 / 2), tx),
                         tz);
-                source.setApiDataPointColumn(x, z, EDhApiWorldGenerationStep.SURFACE, this.maxy$points(
+                columns.add(this.maxy$points(
                         level, sampler, column, chunkPosMinX * 16 + x * step, chunkPosMinZ * 16 + z * step));
             }
         }
+        for (int page = pages.nextSetBit(0); page >= 0; page = pages.nextSetBit(page + 1)) {
+            IDhApiFullDataSource target = page == 0 ? source : ((FullDataSourceV2) source).addPage(page);
+            for (int x = 0; x < width; x++) {
+                for (int z = 0; z < width; z++) {
+                    List<DhApiTerrainDataPoint> points = columns.get(x * width + z);
+                    target.setApiDataPointColumn(x, z, EDhApiWorldGenerationStep.SURFACE,
+                            paged ? maxy$page(points, page * VerticalPages.PAGE_HEIGHT) : points);
+                }
+            }
+        }
         consumer.accept(source);
+    }
+
+    /** The part of a column on the page starting {@code base} blocks above the level's bottom, relative to it. */
+    @Unique
+    private static List<DhApiTerrainDataPoint> maxy$page(List<DhApiTerrainDataPoint> points, int base) {
+        List<DhApiTerrainDataPoint> page = new ArrayList<>(4);
+        for (DhApiTerrainDataPoint point : points) {
+            int bottom = Math.max(0, point.bottomYBlockPos - base);
+            int top = Math.min(VerticalPages.PAGE_HEIGHT, point.topYBlockPos - base);
+            if (top > bottom) {
+                page.add(DhApiTerrainDataPoint.create(point.detailLevel, point.blockLightLevel, point.skyLightLevel,
+                        bottom, top, point.blockStateWrapper, point.biomeWrapper));
+            }
+        }
+        return page;
     }
 
     @Unique

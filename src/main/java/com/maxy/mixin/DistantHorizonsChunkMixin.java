@@ -4,19 +4,35 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.maxy.section.ColumnSections;
+import com.maxy.section.SectionTable;
+import com.maxy.section.TakenSections;
 
+import java.util.function.BiConsumer;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
  * Distant Horizons finds a chunk's lowest and highest non-empty section by walking {@code getSections()}, which a
  * sparse chunk does not have (and which the column guard rejects). For a sparse chunk the two values are filled into
  * DH's own cache from the held sections before it looks, so it never asks for the array. Skipped when Distant Horizons
  * is not installed.
+ *
+ * <p>DH converts a chunk some time after taking it, and by then an unloaded sparse chunk has dropped its sections:
+ * its block and light source reads fall back to the sections held when the wrapper was made.</p>
+ *
+ * <p>Our build of DH also asks which sections the chunk holds, and keeps its stored blocks for the others.</p>
  */
 @Pseudo
 @Mixin(targets = "com.seibel.distanthorizons.common.wrappers.chunk.ChunkWrapper", remap = false)
@@ -31,24 +47,54 @@ public abstract class DistantHorizonsChunkMixin {
     @Shadow
     private int maxNonEmptyHeight;
 
+    /** Null for a dense chunk. */
+    @Unique
+    private TakenSections maxy$taken;
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void maxy$take(CallbackInfo callbackInfo) {
+        SectionTable table = ColumnSections.table(this.chunk);
+        if (table != null) {
+            this.maxy$taken = new TakenSections(table);
+        }
+    }
+
+    @WrapOperation(method = "getBlockState*", require = 2, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
+    private BlockState maxy$blockState(ChunkAccess accessed, BlockPos pos, Operation<BlockState> original) {
+        LevelChunkSection section = this.maxy$taken == null ? null : this.maxy$taken.get(pos.getY() >> 4);
+        return section == null ? original.call(accessed, pos)
+                : section.getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+    }
+
+    @WrapOperation(method = "getWorldBlockLightPosList", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/level/chunk/ChunkAccess;findBlockLightSources(Ljava/util/function/BiConsumer;)V"))
+    private void maxy$lightSources(ChunkAccess accessed, BiConsumer<BlockPos, BlockState> consumer,
+            Operation<Void> original) {
+        original.call(accessed, consumer);
+        if (this.maxy$taken != null) {
+            this.maxy$taken.forEachDropped(
+                    (sectionY, section) -> ColumnSections.lightSources(accessed, sectionY, section, consumer));
+        }
+    }
+
     /** DH's "not computed yet" is MIN_VALUE for the low end and MAX_VALUE for the high end. */
     @Inject(method = "getMinNonEmptyHeight", at = @At("HEAD"))
     private void maxy$min(CallbackInfoReturnable<Integer> cir) {
-        if (this.minNonEmptyHeight == Integer.MIN_VALUE) {
-            int[] range = ColumnSections.nonAirRange(this.chunk);
-            if (range != null) {
-                this.minNonEmptyHeight = range[0];
-            }
+        if (this.minNonEmptyHeight == Integer.MIN_VALUE && this.maxy$taken != null) {
+            this.minNonEmptyHeight = ColumnSections.nonAirRange(this.chunk, this.maxy$taken.all())[0];
         }
     }
 
     @Inject(method = "getMaxNonEmptyHeight", at = @At("HEAD"))
     private void maxy$max(CallbackInfoReturnable<Integer> cir) {
-        if (this.maxNonEmptyHeight == Integer.MAX_VALUE) {
-            int[] range = ColumnSections.nonAirRange(this.chunk);
-            if (range != null) {
-                this.maxNonEmptyHeight = range[1];
-            }
+        if (this.maxNonEmptyHeight == Integer.MAX_VALUE && this.maxy$taken != null) {
+            this.maxNonEmptyHeight = ColumnSections.nonAirRange(this.chunk, this.maxy$taken.all())[1];
         }
+    }
+
+    /** Implements {@code IChunkWrapper#getKnownSectionYs} of our DH build; the official build never calls it. */
+    public int[] getKnownSectionYs() {
+        return this.maxy$taken == null ? null : this.maxy$taken.all().ys();
     }
 }

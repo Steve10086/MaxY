@@ -41,6 +41,7 @@
     "ServerChunkCacheStopMixin",
     "ChunkAccessMixin",
     "ProtoChunkSparseMixin",
+    "ChunkGeneratorSparseMixin",
     "ChunkSkyLightSourcesMixin",
     "ChunkMapMixin",
     "ChunkSerializerMixin",
