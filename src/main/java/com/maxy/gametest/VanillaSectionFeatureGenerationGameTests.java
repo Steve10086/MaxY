@@ -919,6 +919,28 @@ public final class VanillaSectionFeatureGenerationGameTests {
         helper.succeed();
     }
 
+    /** A candidate planned on the ground stands on what this run has since placed there, as vanilla's heightmap does. */
+    @GameTest(template = "empty", timeoutTicks = 100)
+    public static void plannedSurfaceFollowsPlacedBlocks(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        NoiseBasedChunkGenerator generator = noiseGenerator(level);
+        ChunkPos chunkPos = new ChunkPos(1643, 1600);
+        ProtoChunk column = newColumn(level, chunkPos, level.getMinBuildHeight(), level.getHeight());
+        VanillaSectionFeatureRegion region = new VanillaSectionFeatureRegion(VanillaSectionGenerationSession.create(
+                level, column, 8, generator, randomState(level, generator)), 1, 1);
+        BlockPos ground = new BlockPos(chunkPos.getMinBlockX() + 3, 130, chunkPos.getMinBlockZ() + 4);
+        var surface = net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE;
+        helper.assertTrue(region.onLiveSurface(surface, ground.getY(), ground).equals(ground), "Nothing placed yet");
+        region.setBlock(ground.above(2), Blocks.OAK_LOG.defaultBlockState(), 2);
+        helper.assertTrue(region.onLiveSurface(surface, ground.getY(), ground).equals(ground.above(3)),
+                "Expected the candidate on top of the log");
+        helper.assertTrue(region.onLiveSurface(surface, ground.getY(), ground.east()).equals(ground.east()),
+                "Another column is untouched");
+        helper.assertTrue(region.onLiveSurface(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,
+                ground.getY(), ground).equals(ground), "The worldgen heightmap does not follow features");
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 600)
     public static void targetFeatureStageNeedsOnlyThreeByThreeFinalState(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();

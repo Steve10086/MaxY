@@ -73,6 +73,7 @@
     "NoiseChunkMixin",
     "CountOnEveryLayerAccessor",
     "HeightRangeAccessor",
+    "HeightmapPlacementAccessor",
     "InlineSectionNoiseFillMixin",
     "PlacedFeatureMixin",
     "PlacedFeatureTimingMixin",

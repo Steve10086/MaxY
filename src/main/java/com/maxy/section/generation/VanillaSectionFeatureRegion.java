@@ -203,7 +203,11 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         }
     }
 
+    /** The worldgen heightmaps ({@code *_WG}) stay as they were: vanilla stops updating them before features. */
     private int liveHeight(Heightmap.Types type, int x, int z, int height) {
+        if (!type.keepAfterWorldgen()) {
+            return height;
+        }
         java.util.List<ColumnWrite> writes = this.liveWrites.get(net.minecraft.world.level.ChunkPos.asLong(x, z));
         if (writes == null) {
             return height;
@@ -215,6 +219,16 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
             }
         }
         return height;
+    }
+
+    /**
+     * A planned candidate's position now. The column plan took its height from the heightmap before anything was placed
+     * (then {@code surfaceY}); vanilla asks when the candidate runs, so a second tree on a column finds the first one's
+     * top under it, not the ground.
+     */
+    public BlockPos onLiveSurface(Heightmap.Types type, int surfaceY, BlockPos planned) {
+        int top = this.liveHeight(type, planned.getX(), planned.getZ(), surfaceY);
+        return top == surfaceY ? planned : planned.above(top - surfaceY);
     }
 
     public void beginPlacement() {

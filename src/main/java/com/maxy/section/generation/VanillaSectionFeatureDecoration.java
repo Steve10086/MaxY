@@ -274,7 +274,9 @@ public final class VanillaSectionFeatureDecoration {
                     for (Job job : group) {
                         RandomSource random = candidateRandom(decorationSeed, job.candidate(), job.salt());
                         positions.clear();
-                        rest(placement, random, job.pos(), job.candidate().rest(), bandMin, bandMax, positions);
+                        BlockPos start = job.candidate().surface() == null ? job.pos()
+                                : this.region.onLiveSurface(job.candidate().surface(), job.candidate().surfaceY(), job.pos());
+                        rest(placement, random, start, job.candidate().rest(), bandMin, bandMax, positions);
                         for (BlockPos position : positions) {
                             if (job.bandOnly() && !everySection && (position.getY() < bandMin || position.getY() > bandMax)) {
                                 continue;

@@ -5,6 +5,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 
+import com.maxy.mixin.HeightmapPlacementAccessor;
 import com.maxy.world.DeepBands;
 import com.maxy.world.FeatureContexts;
 
@@ -20,6 +21,7 @@ import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
 import net.minecraft.world.level.levelgen.placement.FixedPlacement;
 import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
 import net.minecraft.world.level.levelgen.placement.InSquarePlacement;
 import net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement;
@@ -80,8 +82,15 @@ public final class ColumnFeaturePlan {
      * {@code index}: the candidate's number within its feature, the key of its own random. {@code
      * rest}: the first modifier the owning section still runs. {@code density}: only for a deep seed, the
      * share of the height range's attempts vanilla puts at one level of its bottom (DeepBands.bottomDensity).
+     * {@code surface}: the heightmap the height came from and {@code surfaceY} what it answered then, null for none: the
+     * section raises the candidate by what has been placed on that column since, as vanilla's heightmap would be.
      */
-    public record Candidate(int step, int feature, int index, PlacedFeature placed, BlockPos pos, int rest, double density) {
+    public record Candidate(int step, int feature, int index, PlacedFeature placed, BlockPos pos, int rest, double density,
+            @javax.annotation.Nullable Heightmap.Types surface, int surfaceY) {
+    }
+
+    /** The last heightmap a candidate's chain took its height from, and the position it gave. */
+    private record Surface(Heightmap.Types type, BlockPos pos) {
     }
 
     /** One feature's candidates. */
@@ -235,7 +244,7 @@ public final class ColumnFeaturePlan {
         long featureStart = System.nanoTime();
         DeepBands.lazily(() -> FeatureContexts.run(placed, this.generator, this.level.getMinBuildHeight(), this.origin, true,
                 start -> {
-                    builder.expand(context, random, start, 0, false);
+                    builder.expand(context, random, start, 0, false, null);
                     return null;
                 }));
         FeatureCosts.record(FeatureCosts.Path.PLAN, placed, featureStart);
@@ -261,9 +270,14 @@ public final class ColumnFeaturePlan {
         }
 
         /** Depth first, as vanilla's lazily flat-mapped stream consumes the feature random. */
-        void expand(PlacementContext context, WorldgenRandom random, BlockPos pos, int at, boolean anchored) {
+        void expand(PlacementContext context, WorldgenRandom random, BlockPos pos, int at, boolean anchored,
+                @javax.annotation.Nullable Surface surface) {
             if (at == this.modifiers.size() || !COLUMN_MODIFIERS.contains(this.modifiers.get(at).getClass())) {
-                Candidate candidate = new Candidate(this.step, this.feature, this.next++, this.placed, pos, at, 0D);
+                // Moved to another column after the heightmap: that column's later writes say nothing about this one.
+                Surface own = surface != null && surface.pos().getX() == pos.getX() && surface.pos().getZ() == pos.getZ()
+                        ? surface : null;
+                Candidate candidate = new Candidate(this.step, this.feature, this.next++, this.placed, pos, at, 0D,
+                        own == null ? null : own.type(), own == null ? 0 : own.pos().getY());
                 if (anchored) {
                     this.plan.anchored.computeIfAbsent(SectionPos.blockToSectionCoord(pos.getY()), ignored -> new ArrayList<>())
                             .add(candidate);
@@ -284,10 +298,17 @@ public final class ColumnFeaturePlan {
                     // so those keep vanilla's numbers.
                     double density = DeepBands.bottomDensity((HeightRangePlacement) modifier, context);
                     if (density > 0D) {
-                        this.plan.deep.add(new Candidate(this.step, this.feature, this.deepNext++, this.placed, position, at + 1, density));
+                        this.plan.deep.add(new Candidate(this.step, this.feature, this.deepNext++, this.placed, position, at + 1, density,
+                                null, 0));
                     }
                 }
-                this.expand(context, random, position, at + 1, height);
+                Surface next = surface;
+                if (modifier instanceof HeightmapPlacement heightmap) {
+                    next = new Surface(((HeightmapPlacementAccessor) heightmap).maxy$heightmap(), position);
+                } else if (HEIGHT_MODIFIERS.contains(modifier.getClass())) {
+                    next = null;
+                }
+                this.expand(context, random, position, at + 1, height, next);
             }
         }
     }
