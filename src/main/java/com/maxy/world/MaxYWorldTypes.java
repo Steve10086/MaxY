@@ -127,6 +127,7 @@ public final class MaxYWorldTypes {
             ABYSS_SETTINGS.add(settings);
             DEEP_SETTINGS.add(settings);
             com.maxy.api.MaxYApi.registerColumnNoiseWindow(ABYSS, abyssWindow(settings));
+            com.maxy.api.MaxYApi.registerFarSections(ABYSS, MaxYWorldTypes::abyssFarSections);
         });
         // The deep worlds: vanilla's overworld router moved down to their depth, no abysses. Their column window is vanilla's.
         for (var entry : noiseSettings.entrySet()) {
@@ -203,6 +204,18 @@ public final class MaxYWorldTypes {
             return range == null ? null
                     : new com.maxy.api.ColumnNoiseWindow.Range(Math.min(range.minY(), deepest - ABYSS_WINDOW_MARGIN), range.maxY());
         };
+    }
+
+    /**
+     * World 2's far sections: a pit's walls face it below the heightmap's surface. A chunk the pit (its own or
+     * a neighbour's, whose air may lie right past the border) can open to down to some depth declares every
+     * section from that depth up to its surface: the faces, not solid ground behind the pit's air.
+     */
+    static void abyssFarSections(net.minecraft.world.level.ChunkPos column,
+            net.minecraft.world.level.levelgen.RandomState randomState,
+            it.unimi.dsi.fastutil.ints.IntSet surface, it.unimi.dsi.fastutil.ints.IntSet air) {
+        Abyss abyss = Abyss.get();
+        com.maxy.section.FarRingSections.declareFaces(column.x, column.z, abyss::deepestOpening, ABYSS_WINDOW_MARGIN, surface, air);
     }
 
     /**

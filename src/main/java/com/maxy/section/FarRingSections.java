@@ -45,6 +45,29 @@ public final class FarRingSections {
         return lowest > highest ? new int[0] : IntStream.rangeClosed(lowest, highest).toArray();
     }
 
+    /**
+     * A pit's faces (World 2's far sections): when the pit of this column or of a neighbour (whose air may lie right
+     * past the border) opens down to {@code deepestOpening(chunkX, chunkZ)} (MAX_VALUE: none), every section from
+     * there, less {@code margin} blocks, up to the surface is surface and not air.
+     */
+    public static void declareFaces(int chunkX, int chunkZ, java.util.function.IntBinaryOperator deepestOpening, int margin,
+            it.unimi.dsi.fastutil.ints.IntSet surface, it.unimi.dsi.fastutil.ints.IntSet air) {
+        int deepest = Math.min(deepestOpening.applyAsInt(chunkX, chunkZ),
+                Math.min(Math.min(deepestOpening.applyAsInt(chunkX - 1, chunkZ), deepestOpening.applyAsInt(chunkX + 1, chunkZ)),
+                        Math.min(deepestOpening.applyAsInt(chunkX, chunkZ - 1), deepestOpening.applyAsInt(chunkX, chunkZ + 1))));
+        if (deepest == Integer.MAX_VALUE || surface.isEmpty()) {
+            return;
+        }
+        int top = Integer.MIN_VALUE;
+        for (it.unimi.dsi.fastutil.ints.IntIterator each = surface.iterator(); each.hasNext();) {
+            top = Math.max(top, each.nextInt());
+        }
+        for (int y = Math.floorDiv(deepest - margin, 16); y < top; y++) {
+            surface.add(y);
+            air.remove(y);
+        }
+    }
+
     /** The sections above the surface layer, up to the level's top: open air. */
     public static int[] airLayer(int highestHeight, int minSection, int maxSection) {
         return airSet(highestHeight, minSection, maxSection).toIntArray();
