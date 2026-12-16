@@ -20,7 +20,8 @@ public final class MaxYCommandRunner {
     private static final int TIMEOUT_TICKS = Integer.getInteger("maxy.command.timeoutTicks", 2400);
     private static final int START_DELAY_TICKS = Integer.getInteger("maxy.command.delayTicks", 60);
     private static final int RESULT_DELAY_TICKS = 40;
-    // "a|b|c" sends each command STEP_TICKS apart (e.g. teleport, report); "wait N" holds the next one N more ticks.
+    // "a|b|c" sends each command STEP_TICKS apart (e.g. teleport, report); "wait N" holds the next one N more ticks;
+    // "camwait" holds it until the camera move (CameraPathCommand) has ended.
     private static final String[] COMMANDS = COMMAND.split("[|;]");
     private static final int STEP_TICKS = Integer.getInteger("maxy.command.stepTicks", 20);
 
@@ -29,6 +30,7 @@ public final class MaxYCommandRunner {
     private static int sentCount;
     private static int nextAt = START_DELAY_TICKS;
     private static boolean done;
+    private static boolean camWait;
     private static int stopAtTick;
     private static String result = "TIMEOUT";
     private static final long HANG_NANOS = 120_000_000_000L;
@@ -91,11 +93,21 @@ public final class MaxYCommandRunner {
             }
             return;
         }
-        if (!sent && ticks >= nextAt) {
+        if (camWait) {
+            if (CameraPathCommand.busy()) {
+                nextAt = ticks + STEP_TICKS;
+            } else {
+                camWait = false;
+            }
+        }
+        if (!sent && !camWait && ticks >= nextAt) {
             String command = COMMANDS[sentCount].trim();
             sentCount++;
             sent = sentCount == COMMANDS.length;
-            if (command.startsWith("wait ")) {
+            if (command.equals("camwait")) {
+                camWait = true;
+                nextAt = ticks + STEP_TICKS;
+            } else if (command.startsWith("wait ")) {
                 nextAt = ticks + Integer.parseInt(command.substring(5).trim());
             } else {
                 nextAt = ticks + STEP_TICKS;

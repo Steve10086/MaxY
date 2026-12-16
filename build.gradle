@@ -26,6 +26,11 @@ sourceSets.main.resources {
     exclude("src/generated/**/.cache") // datagen cache files
 }
 
+// Trailer filming (/maxycam, its path and recorder) runs in dev clients only: not in the released jar.
+tasks.named('jar', Jar) {
+    exclude 'com/maxy/client/CameraPath*', 'com/maxy/client/CameraRecorder*'
+}
+
 repositories {
     // Add here additional repositories if required by some of the dependencies below.
 }
