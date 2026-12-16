@@ -78,11 +78,18 @@ public abstract class DistantHorizonsChunkMixin {
         }
     }
 
-    /** DH's "not computed yet" is MIN_VALUE for the low end and MAX_VALUE for the high end. */
+    /**
+     * DH's "not computed yet" is MIN_VALUE for the low end and MAX_VALUE for the high end. The low end is the lowest
+     * held section even when it is air: DH reads the chunk from there up, and every section it is told the chunk holds
+     * ({@link #getKnownSectionYs}) replaces the stored LOD, so a held air section below it would be left with no data.
+     */
     @Inject(method = "getMinNonEmptyHeight", at = @At("HEAD"))
     private void maxy$min(CallbackInfoReturnable<Integer> cir) {
         if (this.minNonEmptyHeight == Integer.MIN_VALUE && this.maxy$taken != null) {
-            this.minNonEmptyHeight = ColumnSections.nonAirRange(this.chunk, this.maxy$taken.all())[0];
+            SectionTable all = this.maxy$taken.all();
+            int[] ys = all.ys();
+            int nonAir = ColumnSections.nonAirRange(this.chunk, all)[0];
+            this.minNonEmptyHeight = ys.length == 0 ? nonAir : Math.min(nonAir, ys[0] * 16);
         }
     }
 
