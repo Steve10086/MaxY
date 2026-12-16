@@ -52,6 +52,8 @@ public final class FrontierFog {
     private static LongArrayList visibleGaps = new LongArrayList();
     private static boolean active;
     private static long lastUpdate = Long.MIN_VALUE / 2;
+    private static final boolean DISTANT_HORIZONS =
+            net.neoforged.fml.ModList.get().isLoaded("distanthorizons");
 
     private FrontierFog() {
     }
@@ -108,7 +110,8 @@ public final class FrontierFog {
 
     /** Once per frame (render thread). */
     static void frame(ClientLevel level, Camera camera, boolean levelChanged) {
-        boolean outer = com.maxy.ClientConfig.OUTER_FOG.get();
+        // Distant Horizons draws on past the loaded edge: the outer fog would whiten the seam between the two.
+        boolean outer = com.maxy.ClientConfig.OUTER_FOG.get() && !DISTANT_HORIZONS;
         boolean gaps = com.maxy.ClientConfig.GAP_FOG.get();
         active = VerticalViewPayload.clientSections >= 0 && !FogControl.shaderPackInUse() && (outer || gaps);
         long tick = level.getGameTime();

@@ -20,7 +20,7 @@ public final class ClientConfig {
             .defineEnum("abyssBackground", AbyssBackground.SURFACE);
 
     public static final ModConfigSpec.BooleanValue OUTER_FOG = BUILDER
-            .comment("MaxY's outer fog: terrain fog closing in on the edge of what has loaded (generation fronts).")
+            .comment("MaxY's outer fog: terrain fog closing in on the edge of what has loaded (generation fronts). Off while Distant Horizons is installed.")
             .define("outerFog", true);
 
     public static final ModConfigSpec.BooleanValue GAP_FOG = BUILDER
