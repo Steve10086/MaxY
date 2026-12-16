@@ -217,6 +217,44 @@ public final class SectionStorageGameTests {
         helper.succeed();
     }
 
+    /**
+     * Distant Horizons reads saved columns on threads it interrupts to cancel them. An interrupted read must not close
+     * the region file under the writer: the writes after it (the shutdown flush) still land.
+     */
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void interruptedColumnReadKeepsWritesWorking(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        Path temp = createTempDirectory(helper);
+        if (temp == null) {
+            return;
+        }
+        SectionStorage storage = new SectionStorage(temp, STORAGE_DIMENSION, biomes, level.registryAccess());
+        long first = SectionPos.asLong(2, 0, -3);
+        long second = SectionPos.asLong(3, 0, -3); // same region file
+        helper.assertTrue(storage.save(first, createData(first, Blocks.STONE, biomes)), "Expected the first save");
+        storage.flush();
+
+        java.util.List<?>[] read = new java.util.List<?>[1];
+        Thread reader = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            read[0] = storage.loadColumn(2, -3, 0, 1);
+        });
+        reader.start();
+        try {
+            reader.join();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+        helper.assertTrue(read[0] != null && read[0].size() == 1, "Expected the interrupted read to return the section");
+
+        helper.assertTrue(storage.save(second, createData(second, Blocks.DIRT, biomes)), "Expected the second save");
+        storage.flush();
+        helper.assertTrue(storage.isOnDisk(second), "The write after an interrupted read was lost");
+        storage.close();
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", timeoutTicks = 200)
     public static void storageReadsOnlyTargetSectionFile(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();

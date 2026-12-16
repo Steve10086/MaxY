@@ -147,7 +147,7 @@ public final class SectionStorage implements AutoCloseable {
      * thread. Requests run in the order they are made (nearest first, when the caller orders them).
      */
     public CompletableFuture<Optional<SectionData>> loadAsync(long sectionPos) {
-        return CompletableFuture.supplyAsync(() -> this.load(sectionPos), this.readers);
+        return CompletableFuture.supplyAsync(() -> this.closed ? Optional.<SectionData>empty() : this.load(sectionPos), this.readers);
     }
 
     /**
@@ -156,6 +156,20 @@ public final class SectionStorage implements AutoCloseable {
      */
     // ponytail: lists the layer folders on every call; keep the set of layers in memory if it shows in a profile.
     public List<SectionData> loadColumn(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
+        if (this.closed) {
+            return List.of();
+        }
+        // On a reader thread: an interrupt of the caller (Distant Horizons cancels its generation threads that way)
+        // would close the region files' channels under every other reader and writer. join() is not interruptible.
+        try {
+            return CompletableFuture.supplyAsync(
+                    () -> this.loadColumnHere(chunkX, chunkZ, minSectionY, endSectionY), this.readers).join();
+        } catch (java.util.concurrent.RejectedExecutionException exception) {
+            return List.of(); // closed meanwhile
+        }
+    }
+
+    private List<SectionData> loadColumnHere(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
         if (this.closed || !Files.isDirectory(this.dimensionRoot)) {
             return List.of();
         }
@@ -252,7 +266,16 @@ public final class SectionStorage implements AutoCloseable {
     @Override
     public void close() {
         this.closed = true;
-        this.readers.shutdownNow();
+        // Not shutdownNow(): interrupting a read closes the region files' channels and the writes below would fail.
+        // Queued reads see closed and return at once; one in progress finishes.
+        this.readers.shutdown();
+        try {
+            if (!this.readers.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                LOGGER.warn("MaxY section reads still running at close");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
         this.flush(0);
         try {
             this.regionFiles.close();
