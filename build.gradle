@@ -26,9 +26,20 @@ sourceSets.main.resources {
     exclude("src/generated/**/.cache") // datagen cache files
 }
 
-// Trailer filming (/maxycam, its path and recorder) runs in dev clients only: not in the released jar.
+// Isolate dev, test, benchmark, and trailer-filming code & test structures from the released jar.
 tasks.named('jar', Jar) {
-    exclude 'com/maxy/client/CameraPath*', 'com/maxy/client/CameraRecorder*'
+    exclude 'com/maxy/gametest/**'
+    exclude 'com/maxy/selftest/**'
+    exclude 'com/maxy/client/CameraPath*'
+    exclude 'com/maxy/client/CameraRecorder*'
+    exclude 'com/maxy/client/PlayDemoRecorder*'
+    exclude 'com/maxy/client/MaxYClientAutoTest*'
+    exclude 'com/maxy/client/MaxYCommandRunner*'
+    exclude 'com/maxy/client/MaxYMovementBenchmark*'
+    exclude 'com/maxy/client/CreateWorldProbe*'
+    exclude 'com/maxy/client/ClientSparseCommand*'
+    exclude 'com/maxy/client/MaxYClientLightCommand*'
+    exclude 'data/maxy/gameteststructures/**'
 }
 
 repositories {
@@ -285,8 +296,12 @@ dependencies {
     // Distant Horizons, compile only (the DH compat mixins). Needs our fork, not the official jar:
     // clone https://github.com/Steve10086/Distant-Horizons-MaxY to ../maxy-dh and run there
     // `gradlew neoforge:assemble -PmcVer=1.21.1`, or pass -PdhJar=<path> to a built jar.
-    compileOnly files(project.findProperty('dhJar')
-            ?: '../maxy-dh/neoforge/build/libs/DistantHorizons-neoforge-3.3.3-1.21.1.jar')
+    compileOnly project.hasProperty('dhJar')
+            ? files(project.property('dhJar'))
+            : fileTree('../maxy-dh/neoforge/build/libs') {
+                include 'DistantHorizons-neoforge-*.jar'
+                exclude '*-all.jar', '*-dev.jar', '*-sources.jar'
+            }
 
     testImplementation 'it.unimi.dsi:fastutil:8.5.12'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'

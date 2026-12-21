@@ -2,8 +2,6 @@ package com.maxy;
 
 import org.slf4j.Logger;
 
-import com.maxy.selftest.MaxYEntityLoadTest;
-import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.registries.Registries;
@@ -100,12 +98,6 @@ public class MaxYMod {
         // Note that this is necessary if and only if we want *this* class (maxy) to respond directly to events.
         // Do not add this line if there are no @SubscribeEvent-annotated functions in this class, like onServerStarting() below.
         NeoForge.EVENT_BUS.register(this);
-        NeoForge.EVENT_BUS.addListener(MaxYSelfTest::onServerTick);
-        NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYCarverTest::onServerTick);
-        NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYViewTest::onServerTick);
-        NeoForge.EVENT_BUS.addListener(com.maxy.selftest.MaxYRingOrder::onServerTick);
-        NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPre);
-        NeoForge.EVENT_BUS.addListener(MaxYEntityLoadTest::onServerTickPost);
 
         // Register the item to a creative tab
         modEventBus.addListener(this::addCreative);

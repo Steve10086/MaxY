@@ -7,11 +7,9 @@ import java.util.UUID;
 
 import com.maxy.MaxYMod;
 import com.maxy.section.SectionRuntime;
-import com.maxy.selftest.MaxYEntityLoadTest;
-import com.maxy.selftest.MaxYPersistTest;
-import com.maxy.selftest.MaxYSelfTest;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
@@ -36,7 +34,7 @@ public final class MaxYCommands {
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("maxy")
+        LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("maxy")
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.literal("sections")
                         .then(Commands.literal("status").executes(MaxYCommands::status))
@@ -90,162 +88,7 @@ public final class MaxYCommands {
                                 .executes(context -> LightScanCommand.execute(
                                         context.getSource(),
                                         IntegerArgumentType.getInteger(context, "radius")))))
-                .then(Commands.literal("selftest").executes(MaxYCommands::selftest))
-                .then(Commands.literal("loadtest")
-                        .executes(MaxYCommands::loadtest)
-                        .then(Commands.argument("count", IntegerArgumentType.integer())
-                                .executes(MaxYCommands::loadtestWithCount)))
-                .then(Commands.literal("benchmark").executes(MaxYCommands::benchmark))
                 .then(Commands.literal("save").executes(MaxYCommands::save))
-                .then(Commands.literal("fakeview")
-                        .then(Commands.literal("hold")
-                                .then(Commands.argument("x", IntegerArgumentType.integer())
-                                        .then(Commands.argument("z", IntegerArgumentType.integer())
-                                                .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
-                                                        .executes(context -> com.maxy.selftest.MaxYViewTest.hold(
-                                                                context.getSource(),
-                                                                IntegerArgumentType.getInteger(context, "x"),
-                                                                IntegerArgumentType.getInteger(context, "z"),
-                                                                IntegerArgumentType.getInteger(context, "viewDistance")))))))
-                        .then(Commands.literal("release")
-                                .executes(context -> com.maxy.selftest.MaxYViewTest.releaseHeld(context.getSource()))))
-                .then(Commands.literal("viewtest")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("z", IntegerArgumentType.integer())
-                                        .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
-                                                .executes(context -> com.maxy.selftest.MaxYViewTest.start(
-                                                        context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
-                                                        1, 0))
-                                                .then(Commands.argument("players", IntegerArgumentType.integer(1, 8))
-                                                        .then(Commands.argument("spacingBlocks", IntegerArgumentType.integer(0, 100000))
-                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.start(
-                                                                        context.getSource(),
-                                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
-                                                                        IntegerArgumentType.getInteger(context, "players"),
-                                                                        IntegerArgumentType.getInteger(context, "spacingBlocks")))))))))
-                .then(Commands.literal("viewwalk")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("z", IntegerArgumentType.integer())
-                                        .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
-                                                .then(Commands.argument("blocksPerSecond", IntegerArgumentType.integer(1, 200))
-                                                        .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 600))
-                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.walk(
-                                                                        context.getSource(),
-                                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
-                                                                        IntegerArgumentType.getInteger(context, "blocksPerSecond"),
-                                                                        IntegerArgumentType.getInteger(context, "seconds"), false))))))))
-                .then(Commands.literal("vanillawalk")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("z", IntegerArgumentType.integer())
-                                        .then(Commands.argument("viewDistance", IntegerArgumentType.integer(2, 32))
-                                                .then(Commands.argument("blocksPerSecond", IntegerArgumentType.integer(1, 200))
-                                                        .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 600))
-                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.walk(
-                                                                        context.getSource(),
-                                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                                        IntegerArgumentType.getInteger(context, "viewDistance"),
-                                                                        IntegerArgumentType.getInteger(context, "blocksPerSecond"),
-                                                                        IntegerArgumentType.getInteger(context, "seconds"), true))))))))
-                .then(Commands.literal("viewrings")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("z", IntegerArgumentType.integer())
-                                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
-                                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
-                                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
-                                                                .executes(context -> com.maxy.selftest.MaxYViewTest.startWithRings(
-                                                                        context.getSource(),
-                                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                                        IntegerArgumentType.getInteger(context, "inner"),
-                                                                        IntegerArgumentType.getInteger(context, "outer"),
-                                                                        IntegerArgumentType.getInteger(context, "far")))))))))
-                .then(Commands.literal("ringorder")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("y", IntegerArgumentType.integer())
-                                        .then(Commands.argument("z", IntegerArgumentType.integer())
-                                                .then(Commands.argument("boxRadius", IntegerArgumentType.integer(1, 8))
-                                                        .then(Commands.argument("stages", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
-                                                                .executes(context -> com.maxy.selftest.MaxYRingOrder.start(context.getSource(),
-                                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                                        IntegerArgumentType.getInteger(context, "y"),
-                                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                                        IntegerArgumentType.getInteger(context, "boxRadius"),
-                                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "stages")))))))))
-                .then(Commands.literal("carvertest")
-                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
-                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
-                                        .then(Commands.argument("sectionY", IntegerArgumentType.integer())
-                                                .executes(context -> com.maxy.selftest.MaxYCarverTest.start(
-                                                        context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "chunkX"),
-                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
-                                                        IntegerArgumentType.getInteger(context, "sectionY")))))))
-                .then(Commands.literal("persisttest")
-                        .executes(MaxYCommands::persistUsage)
-                        .then(Commands.literal("setup").executes(MaxYCommands::persistSetup))
-                        .then(Commands.literal("check").executes(MaxYCommands::persistCheck))
-                        .then(Commands.literal("clear").executes(MaxYCommands::persistClear)))
-                .then(Commands.literal("gendigest")
-                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
-                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
-                                        .then(Commands.argument("radius", IntegerArgumentType.integer(1, 8))
-                                                .then(Commands.argument("minSection", IntegerArgumentType.integer())
-                                                        .then(Commands.argument("maxSection", IntegerArgumentType.integer())
-                                                                .then(Commands.argument("order", com.mojang.brigadier.arguments.StringArgumentType.word())
-                                                                        .executes(context -> com.maxy.selftest.MaxYGenDigest.run(context.getSource(),
-                                                                                IntegerArgumentType.getInteger(context, "chunkX"),
-                                                                                IntegerArgumentType.getInteger(context, "chunkZ"),
-                                                                                IntegerArgumentType.getInteger(context, "radius"),
-                                                                                IntegerArgumentType.getInteger(context, "minSection"),
-                                                                                IntegerArgumentType.getInteger(context, "maxSection"),
-                                                                                com.mojang.brigadier.arguments.StringArgumentType.getString(context, "order"), 1L))
-                                                                        .then(Commands.argument("seed", com.mojang.brigadier.arguments.LongArgumentType.longArg())
-                                                                                .executes(context -> com.maxy.selftest.MaxYGenDigest.run(context.getSource(),
-                                                                                        IntegerArgumentType.getInteger(context, "chunkX"),
-                                                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
-                                                                                        IntegerArgumentType.getInteger(context, "radius"),
-                                                                                        IntegerArgumentType.getInteger(context, "minSection"),
-                                                                                        IntegerArgumentType.getInteger(context, "maxSection"),
-                                                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "order"),
-                                                                                        com.mojang.brigadier.arguments.LongArgumentType.getLong(context, "seed")))))))))))
-                .then(Commands.literal("farpersist")
-                        .then(Commands.literal("setup").executes(context -> com.maxy.selftest.MaxYFarPersistTest.setup(context.getSource())))
-                        .then(Commands.literal("check").executes(context -> com.maxy.selftest.MaxYFarPersistTest.check(context.getSource()))))
-                .then(Commands.literal("extremey").executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(), 0, 0, "all"))
-                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
-                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
-                                        .executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(),
-                                                IntegerArgumentType.getInteger(context, "chunkX"),
-                                                IntegerArgumentType.getInteger(context, "chunkZ"), "all"))
-                                        .then(Commands.argument("mode", com.mojang.brigadier.arguments.StringArgumentType.word())
-                                                .executes(context -> com.maxy.selftest.MaxYExtremeYTest.start(context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "chunkX"),
-                                                        IntegerArgumentType.getInteger(context, "chunkZ"),
-                                                        com.mojang.brigadier.arguments.StringArgumentType.getString(context, "mode")))))))
-                .then(Commands.literal("heightprobe")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("z", IntegerArgumentType.integer())
-                                        .then(Commands.argument("y", IntegerArgumentType.integer())
-                                                .executes(context -> com.maxy.selftest.MaxYHeightProbe.start(context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "x"),
-                                                        IntegerArgumentType.getInteger(context, "z"),
-                                                        IntegerArgumentType.getInteger(context, "y")))))))
-                .then(Commands.literal("hysteresis")
-                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
-                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
-                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
-                                                .executes(context -> com.maxy.selftest.MaxYHysteresisTest.start(context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "inner"),
-                                                        IntegerArgumentType.getInteger(context, "outer"),
-                                                        IntegerArgumentType.getInteger(context, "far")))))))
                 .then(Commands.literal("dim").executes(MaxYCommands::dim))
                 .then(Commands.literal("count")
                         .then(Commands.argument("block", net.minecraft.commands.arguments.ResourceLocationArgument.id())
@@ -256,24 +99,6 @@ public final class MaxYCommands {
                         .then(Commands.argument("from", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
                                 .then(Commands.argument("to", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
                                         .executes(MaxYCommands::dungeons))))
-                .then(Commands.literal("compat")
-                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
-                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
-                                        .then(Commands.argument("grid", IntegerArgumentType.integer(1, 16))
-                                                .then(Commands.argument("spacing", IntegerArgumentType.integer(1, 1000))
-                                                        .executes(context -> {
-                                                            List<String> lines = com.maxy.gametest.CompatProbe.run(
-                                                                    context.getSource().getLevel(),
-                                                                    IntegerArgumentType.getInteger(context, "chunkX"),
-                                                                    IntegerArgumentType.getInteger(context, "chunkZ"),
-                                                                    IntegerArgumentType.getInteger(context, "grid"),
-                                                                    IntegerArgumentType.getInteger(context, "spacing"));
-                                                            MaxYMod.LOGGER.info("MaxY compat: {}", String.join(" | ", lines));
-                                                            for (String line : lines) {
-                                                                context.getSource().sendSuccess(() -> Component.literal(line), false);
-                                                            }
-                                                            return 1;
-                                                        }))))))
                 .then(Commands.literal("probe")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("y", IntegerArgumentType.integer())
@@ -340,7 +165,18 @@ public final class MaxYCommands {
                                                 .then(Commands.argument("maxY", IntegerArgumentType.integer())
                                                         .executes(context -> column(context,
                                                                 IntegerArgumentType.getInteger(context, "minY"),
-                                                                IntegerArgumentType.getInteger(context, "maxY")))))))));
+                                                                IntegerArgumentType.getInteger(context, "maxY"))))))));
+        // Attach dev/self-test subcommands only when com.maxy.selftest is present (excluded from release jars).
+        try {
+            Class.forName("com.maxy.selftest.MaxYSelfTestBootstrap")
+                    .getMethod("registerCommands", LiteralArgumentBuilder.class)
+                    .invoke(null, root);
+        } catch (ClassNotFoundException ignored) {
+            // Release jar: selftest package intentionally absent.
+        } catch (ReflectiveOperationException exception) {
+            MaxYMod.LOGGER.warn("Failed to register MaxY selftest commands", exception);
+        }
+        dispatcher.register(root);
     }
 
     /** Dev: how many vanilla tickets the server holds, by type (purgeStaleTickets walks all of them each tick). */
@@ -1084,34 +920,6 @@ public final class MaxYCommands {
         return 0;
     }
 
-    private static int selftest(CommandContext<CommandSourceStack> context) {
-        CommandSourceStack source = context.getSource();
-        int result = MaxYSelfTest.start(source);
-        if (result > 0) {
-            source.sendSuccess(() -> Component.literal("MaxY selftest started; watch chat."), false);
-        }
-
-        return result;
-    }
-
-    private static int loadtest(CommandContext<CommandSourceStack> context) {
-        return MaxYEntityLoadTest.start(context.getSource(), MaxYEntityLoadTest.DEFAULT_COUNT);
-    }
-
-    private static int loadtestWithCount(CommandContext<CommandSourceStack> context) {
-        return MaxYEntityLoadTest.start(
-                context.getSource(),
-                IntegerArgumentType.getInteger(context, "count"));
-    }
-
-    private static int benchmark(CommandContext<CommandSourceStack> context) {
-        CommandSourceStack source = context.getSource();
-        String summary = MaxYSelfTest.benchmarkSummary(source.getLevel());
-        MaxYMod.LOGGER.info("MaxY benchmark: {}", summary);
-        source.sendSuccess(() -> Component.literal("MaxY benchmark: " + summary), false);
-        return 1;
-    }
-
     private static int save(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         try {
@@ -1129,24 +937,6 @@ public final class MaxYCommands {
             source.sendFailure(Component.literal("MaxY: save failed: " + describeThrowable(throwable)));
             return 0;
         }
-    }
-
-    private static int persistUsage(CommandContext<CommandSourceStack> context) {
-        context.getSource().sendFailure(Component.literal(
-                "MaxY: usage: /maxy persisttest setup|check|clear"));
-        return 0;
-    }
-
-    private static int persistSetup(CommandContext<CommandSourceStack> context) {
-        return MaxYPersistTest.setup(context.getSource());
-    }
-
-    private static int persistCheck(CommandContext<CommandSourceStack> context) {
-        return MaxYPersistTest.check(context.getSource());
-    }
-
-    private static int persistClear(CommandContext<CommandSourceStack> context) {
-        return MaxYPersistTest.clear(context.getSource());
     }
 
     private static int dim(CommandContext<CommandSourceStack> context) {

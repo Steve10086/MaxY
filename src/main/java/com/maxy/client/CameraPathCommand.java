@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import com.maxy.MaxYMod;
 import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -79,7 +80,7 @@ public final class CameraPathCommand {
 
     /** Whether a move is running (MaxYCommandRunner's {@code camwait}). */
     public static boolean busy() {
-        return move != null;
+        return move != null || PlayDemoRecorder.busy();
     }
 
     @SubscribeEvent
@@ -87,8 +88,27 @@ public final class CameraPathCommand {
         event.getDispatcher().register(Commands.literal("maxycam")
                 .then(Commands.literal("stop").executes(context -> {
                     stop();
+                    PlayDemoRecorder.stop();
                     return 1;
                 }))
+                .then(Commands.literal("playdemo")
+                        .then(Commands.argument("name", StringArgumentType.word())
+                                .then(Commands.argument("f3", BoolArgumentType.bool()).executes(context ->
+                                        PlayDemoRecorder.start(
+                                                StringArgumentType.getString(context, "name"),
+                                                BoolArgumentType.getBool(context, "f3"))))))
+                .then(Commands.literal("tp1m")
+                        .then(Commands.argument("x", DoubleArgumentType.doubleArg())
+                                .then(Commands.argument("y", DoubleArgumentType.doubleArg())
+                                        .then(Commands.argument("z", DoubleArgumentType.doubleArg())
+                                                .then(Commands.argument("yaw", FloatArgumentType.floatArg())
+                                                        .then(Commands.argument("pitch", FloatArgumentType.floatArg()).executes(context ->
+                                                                PlayDemoRecorder.teleportSky1m(
+                                                                        DoubleArgumentType.getDouble(context, "x"),
+                                                                        DoubleArgumentType.getDouble(context, "y"),
+                                                                        DoubleArgumentType.getDouble(context, "z"),
+                                                                        FloatArgumentType.getFloat(context, "yaw"),
+                                                                        FloatArgumentType.getFloat(context, "pitch")))))))))
                 .then(Commands.literal("record")
                         .then(Commands.argument("name", StringArgumentType.word()).executes(context -> {
                             recordNext = StringArgumentType.getString(context, "name");
