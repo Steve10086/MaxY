@@ -86,11 +86,17 @@ jobs:
         working-directory: maxY
         run: |
           chmod +x gradlew
-          DH_JAR="$(cd ../maxy-dh/neoforge/build/libs && ls DistantHorizons-neoforge-*.jar | grep -vE '-(all|dev|sources)\.jar$' | head -n 1)"
-          test -n "$DH_JAR" || { echo "Missing DH compileOnly jar"; exit 1; }
+          DH_JAR=""
+          for f in ../maxy-dh/neoforge/build/libs/*.jar; do
+            case "$f" in
+              *-all.jar|*-dev.jar|*-sources.jar) continue ;;
+              *.jar) DH_JAR="$f"; break ;;
+            esac
+          done
+          test -f "$DH_JAR" || { echo "Missing DH compileOnly jar"; ls -la ../maxy-dh/neoforge/build/libs; exit 1; }
           ./gradlew test jar \
             -Pmod_version="${{ steps.ver.outputs.version }}" \
-            -PdhJar="$(pwd)/../maxy-dh/neoforge/build/libs/${DH_JAR}" \
+            -PdhJar="$(realpath "$DH_JAR")" \
             --no-daemon
 
       - name: Verify test & dev code is excluded from release jar
