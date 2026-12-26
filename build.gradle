@@ -204,6 +204,15 @@ neoForge {
             if (project.hasProperty('maxyJfr')) {
                 jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
             }
+            if (project.hasProperty('maxyBenchProfileSpawn')) {
+                systemProperty 'maxy.bench.profileSpawn', project.property('maxyBenchProfileSpawn').toString()
+            }
+            if (project.hasProperty('maxyBenchSpawnLabel')) {
+                systemProperty 'maxy.bench.spawnLabel', project.property('maxyBenchSpawnLabel').toString()
+            }
+            if (project.hasProperty('maxyBenchDir')) {
+                systemProperty 'maxy.bench.dir', project.property('maxyBenchDir').toString()
+            }
         }
 
         // This run config launches GameTestServer and runs all registered gametests, then exits.
@@ -224,6 +233,15 @@ neoForge {
             }
             if (project.hasProperty('maxyJfr')) {
                 jvmArgument "-XX:StartFlightRecording=filename=${project.property('maxyJfr')},settings=profile,dumponexit=true"
+            }
+            if (project.hasProperty('maxyBenchProfileSpawn')) {
+                systemProperty 'maxy.bench.profileSpawn', project.property('maxyBenchProfileSpawn').toString()
+            }
+            if (project.hasProperty('maxyBenchSpawnLabel')) {
+                systemProperty 'maxy.bench.spawnLabel', project.property('maxyBenchSpawnLabel').toString()
+            }
+            if (project.hasProperty('maxyBenchDir')) {
+                systemProperty 'maxy.bench.dir', project.property('maxyBenchDir').toString()
             }
         }
 

@@ -28,6 +28,7 @@ public final class MaxYSelfTestBootstrap {
     @SubscribeEvent
     public static void onServerTickPre(ServerTickEvent.Pre event) {
         MaxYEntityLoadTest.onServerTickPre(event);
+        com.maxy.selftest.bench.MaxYBenchSuite.onServerTickPre(event);
     }
 
     @SubscribeEvent
@@ -37,6 +38,7 @@ public final class MaxYSelfTestBootstrap {
         MaxYViewTest.onServerTick(event);
         MaxYRingOrder.onServerTick(event);
         MaxYEntityLoadTest.onServerTickPost(event);
+        com.maxy.selftest.bench.MaxYBenchSuite.onServerTickPost(event);
     }
 
     public static void registerCommands(LiteralArgumentBuilder<CommandSourceStack> root) {
@@ -47,6 +49,78 @@ public final class MaxYSelfTestBootstrap {
                         .then(Commands.argument("count", IntegerArgumentType.integer())
                                 .executes(MaxYSelfTestBootstrap::loadtestWithCount)))
                 .then(Commands.literal("benchmark").executes(MaxYSelfTestBootstrap::benchmark))
+                .then(Commands.literal("bench")
+                        .then(Commands.literal("profile")
+                                .then(Commands.literal("start")
+                                        .then(Commands.argument("label", StringArgumentType.word())
+                                                .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.profileStart(
+                                                        context.getSource(), StringArgumentType.getString(context, "label")))))
+                                .then(Commands.literal("stop")
+                                        .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.profileStop(context.getSource()))))
+                        .then(Commands.literal("static")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
+                                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
+                                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
+                                                                .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.startStaticSpawn(
+                                                                        context.getSource(),
+                                                                        StringArgumentType.getString(context, "label"),
+                                                                        IntegerArgumentType.getInteger(context, "inner"),
+                                                                        IntegerArgumentType.getInteger(context, "outer"),
+                                                                        IntegerArgumentType.getInteger(context, "far"))))))))
+                        .then(Commands.literal("tp")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
+                                                                        .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
+                                                                                .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
+                                                                                        .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.startTeleport(
+                                                                                                context.getSource(),
+                                                                                                StringArgumentType.getString(context, "label"),
+                                                                                                IntegerArgumentType.getInteger(context, "x"),
+                                                                                                IntegerArgumentType.getInteger(context, "y"),
+                                                                                                IntegerArgumentType.getInteger(context, "z"),
+                                                                                                IntegerArgumentType.getInteger(context, "inner"),
+                                                                                                IntegerArgumentType.getInteger(context, "outer"),
+                                                                                                IntegerArgumentType.getInteger(context, "far")))))))))))
+                        .then(Commands.literal("move")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("axis", StringArgumentType.word())
+                                                                        .then(Commands.argument("speeds", StringArgumentType.string())
+                                                                                .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 300))
+                                                                                        .then(Commands.argument("inner", IntegerArgumentType.integer(2, 32))
+                                                                                                .then(Commands.argument("outer", IntegerArgumentType.integer(2, 32))
+                                                                                                        .then(Commands.argument("far", IntegerArgumentType.integer(2, 32))
+                                                                                                                .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.startMove(
+                                                                                                                        context.getSource(),
+                                                                                                                        StringArgumentType.getString(context, "label"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "x"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "y"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "z"),
+                                                                                                                        StringArgumentType.getString(context, "axis"),
+                                                                                                                        StringArgumentType.getString(context, "speeds"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "seconds"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "inner"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "outer"),
+                                                                                                                        IntegerArgumentType.getInteger(context, "far"))))))))))))))
+                        .then(Commands.literal("dh")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .then(Commands.argument("chunkX", IntegerArgumentType.integer())
+                                                .then(Commands.argument("chunkZ", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("grid", IntegerArgumentType.integer(1, 16))
+                                                                .then(Commands.argument("stepChunks", IntegerArgumentType.integer(1, 32))
+                                                                        .executes(context -> com.maxy.selftest.bench.MaxYBenchSuite.runDhVerify(
+                                                                                context.getSource(),
+                                                                                StringArgumentType.getString(context, "label"),
+                                                                                IntegerArgumentType.getInteger(context, "chunkX"),
+                                                                                IntegerArgumentType.getInteger(context, "chunkZ"),
+                                                                                IntegerArgumentType.getInteger(context, "grid"),
+                                                                                IntegerArgumentType.getInteger(context, "stepChunks"))))))))))
                 .then(Commands.literal("fakeview")
                         .then(Commands.literal("hold")
                                 .then(Commands.argument("x", IntegerArgumentType.integer())

@@ -146,4 +146,20 @@ public abstract class ServerLevelMixin {
     private void maxy$levelUnloadEnd(CallbackInfo callback) {
         com.maxy.section.MaxYMeasure.LEVEL_UNLOAD_NANOS.addAndGet(System.nanoTime() - this.maxy$levelUnloadStart);
     }
+
+    @Inject(method = "setDefaultSpawnPos(Lnet/minecraft/core/BlockPos;F)V", at = @At("TAIL"))
+    private void maxy$syncSpawnViewOnDefaultSpawnChange(BlockPos pos, float angle, CallbackInfo ci) {
+        if (!Config.p3Enabled()) {
+            return;
+        }
+        ServerLevel self = (ServerLevel) (Object) this;
+        if (!self.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)
+                || com.maxy.section.generation.SectionWorldgenEntry.isTestFixture(self)) {
+            return;
+        }
+        SectionRuntime runtime = SectionRuntime.get(self);
+        if (runtime != null) {
+            runtime.syncSpawnView(pos, self.getGameRules().getInt(net.minecraft.world.level.GameRules.RULE_SPAWN_CHUNK_RADIUS));
+        }
+    }
 }

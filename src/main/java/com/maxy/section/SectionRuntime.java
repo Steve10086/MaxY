@@ -114,6 +114,8 @@ public final class SectionRuntime {
      */
     private static final int NETWORK_MAX_DELAY_TICKS = 20;
     private static final long FORCED_VIEW_UUID_NAMESPACE = 0x4D41585900000000L;
+    private static final UUID SPAWN_VIEW_ID = new UUID(FORCED_VIEW_UUID_NAMESPACE - 1L, 0L);
+    private static final long SPAWN_PREGEN_STALL_NANOS = 60_000_000_000L;
     private static final ThreadLocal<Integer> BLOCK_ENTITY_MATERIALIZE_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Set<Long>> SECTION_MATERIALIZE_GUARD = ThreadLocal.withInitial(HashSet::new);
     private static final ThreadLocal<ColumnCaptureBatch> COLUMN_CAPTURE = new ThreadLocal<>();
@@ -128,6 +130,10 @@ public final class SectionRuntime {
     private final Map<UUID, SectionTrackingView> blockSimulationViews;
     private final Map<UUID, Integer> viewLevels;
     private final Map<Long, UUID> forcedViewIds;
+    private long spawnViewCenter = Long.MIN_VALUE;
+    private int spawnViewRadius = -1;
+    @Nullable
+    private SectionTrackingView spawnView;
     private final Map<Long, Set<UUID>> playerViewsBySection;
     private final Map<Long, Set<UUID>> simulationViewsBySection;
     private final Map<Long, Set<UUID>> blockSimulationViewsBySection;
@@ -3395,6 +3401,11 @@ public final class SectionRuntime {
             }
         }
         SectionTrackingView view = this.views.remove(viewId);
+        if (SPAWN_VIEW_ID.equals(viewId)) {
+            this.spawnView = null;
+            this.spawnViewCenter = Long.MIN_VALUE;
+            this.spawnViewRadius = -1;
+        }
         if (view == null) {
             return;
         }
@@ -3974,11 +3985,23 @@ public final class SectionRuntime {
     private static final String[] TICK_PHASES = {
         "views", "purgeAndRunUpdates", "generation", "materialize", "changedApply", "visibility", "admit", "unloads", "lightLifecycle", "pendingSky", "lifecycles", "network", "lightChanges"};
     private final long[] tickPhaseNanos = new long[TICK_PHASES.length];
+    private final long[] cumulativeTickPhaseNanos = new long[TICK_PHASES.length];
+
+    /** Read-only snapshot of cumulative tick phase nanoseconds (for profilers). */
+    public long[] copyTickPhaseNanos() {
+        return this.cumulativeTickPhaseNanos.clone();
+    }
+
+    public static String[] tickPhaseNames() {
+        return TICK_PHASES.clone();
+    }
 
     /** Adds the time since {@code mark} to a phase; returns now, the mark of the next phase. */
     private long phaseMark(int phase, long mark) {
         long now = System.nanoTime();
-        this.tickPhaseNanos[phase] += now - mark;
+        long delta = now - mark;
+        this.tickPhaseNanos[phase] += delta;
+        this.cumulativeTickPhaseNanos[phase] += delta;
         return now;
     }
 
@@ -5190,7 +5213,162 @@ public final class SectionRuntime {
         return true;
     }
 
+    /** Progress of the 3D spawn view aligned to vanilla's {@code spawnChunkRadius}. */
+    public record SpawnViewProgress(int loaded, int total) {
+        public boolean isComplete() {
+            return this.total <= 0 || this.loaded >= this.total;
+        }
+    }
+
+    /**
+     * Synchronises the 3D spawn view with vanilla's {@code spawnChunkRadius} around {@code spawnPos}:
+     * a 3D cube of horizontal and vertical radius {@code spawnChunkRadius} clamped to the level's
+     * vertical bounds, removed when {@code spawnChunkRadius <= 0}.
+     */
+    public void syncSpawnView(BlockPos spawnPos, int spawnChunkRadius) {
+        if (!Config.p3Enabled()) {
+            return;
+        }
+        int clampedRadius = Math.max(0, Math.min(32, spawnChunkRadius));
+        if (clampedRadius == 0) {
+            if (this.spawnView != null) {
+                this.removeView(SPAWN_VIEW_ID);
+            }
+            this.spawnViewRadius = 0;
+            return;
+        }
+        int sectionX = SectionPos.blockToSectionCoord(spawnPos.getX());
+        int sectionZ = SectionPos.blockToSectionCoord(spawnPos.getZ());
+        int sectionY = Mth.clamp(
+                SectionPos.blockToSectionCoord(spawnPos.getY()),
+                this.level.getMinSection(),
+                this.level.getMaxSection() - 1);
+        long center = SectionPos.asLong(sectionX, sectionY, sectionZ);
+        if (this.spawnView != null && this.spawnViewCenter == center && this.spawnViewRadius == clampedRadius) {
+            return;
+        }
+        int sectionSpan = this.level.getMaxSection() - this.level.getMinSection();
+        int vertRadius = SectionVerticalWindow.radiusY(sectionSpan, clampedRadius);
+        SectionTrackingView view = SectionTrackingView.of(center, clampedRadius, vertRadius);
+        this.spawnViewCenter = center;
+        this.spawnViewRadius = clampedRadius;
+        this.spawnView = view;
+        this.updateForcedView(SPAWN_VIEW_ID, view);
+    }
+
+    /** How many 3D spawn sections are currently loaded out of the clamped 3D spawn box. */
+    public SpawnViewProgress spawnViewProgress() {
+        SectionTrackingView view = this.spawnView;
+        if (view == null) {
+            return new SpawnViewProgress(0, 0);
+        }
+        int cx = SectionPosKey.x(view.center());
+        int cy = SectionPosKey.y(view.center());
+        int cz = SectionPosKey.z(view.center());
+        int rx = view.radiusXZ();
+        int ry = view.getRadiusY();
+        int loaded = 0;
+        int total = 0;
+        for (int x = cx - rx; x <= cx + rx; x++) {
+            for (int z = cz - rx; z <= cz + rx; z++) {
+                for (int y = cy - ry; y <= cy + ry; y++) {
+                    long pos = SectionPosKey.asLong(x, y, z);
+                    if (this.isSectionYInRange(pos)) {
+                        total++;
+                        if (this.isSectionLoaded(pos)) {
+                            loaded++;
+                        }
+                    }
+                }
+            }
+        }
+        return new SpawnViewProgress(loaded, total);
+    }
+
+    /**
+     * Synchronously drives 3D spawn-section generation/loading during {@code MinecraftServer.prepareLevels}
+     * until every section in the 3D spawn box aligned to {@code spawnChunkRadius} is loaded.
+     */
+    public SpawnViewProgress prepareSpawnSections(MinecraftServer server, BlockPos spawnPos, int spawnChunkRadius) {
+        this.syncSpawnView(spawnPos, spawnChunkRadius);
+        SpawnViewProgress progress = this.spawnViewProgress();
+        if (progress.isComplete()) {
+            return progress;
+        }
+
+        long startNanos = System.nanoTime();
+        long lastProgressNanos = startNanos;
+        long lastLogNanos = startNanos;
+        int lastLoaded = progress.loaded();
+        net.minecraft.server.level.ServerChunkCache chunks = this.level.getChunkSource();
+
+        while (!progress.isComplete() && !this.closing && !Thread.currentThread().isInterrupted()) {
+            this.tick();
+            int drained = 0;
+            while (drained < 64 && chunks.pollTask()) {
+                drained++;
+            }
+            if (drained == 0) {
+                java.util.concurrent.locks.LockSupport.parkNanos(500_000L);
+            }
+            progress = this.spawnViewProgress();
+            long now = System.nanoTime();
+            if (progress.loaded() != lastLoaded) {
+                lastLoaded = progress.loaded();
+                lastProgressNanos = now;
+            }
+            if (now - lastLogNanos >= 1_000_000_000L) {
+                lastLogNanos = now;
+                int pct = progress.total() == 0 ? 100 : (int) ((progress.loaded() * 100L) / progress.total());
+                MaxYMod.LOGGER.info(
+                        "[MaxYSpawnPregen] Preparing 3D spawn sections: {}/{} ({}%) radius={} elapsedMs={}",
+                        progress.loaded(),
+                        progress.total(),
+                        pct,
+                        spawnChunkRadius,
+                        (now - startNanos) / 1_000_000L);
+                notifyBenchSample();
+            }
+            if (now - lastProgressNanos >= SPAWN_PREGEN_STALL_NANOS) {
+                MaxYMod.LOGGER.warn(
+                        "[MaxYSpawnPregen] Timed out waiting for 3D spawn sections: {}/{} (radius={}, {})",
+                        progress.loaded(),
+                        progress.total(),
+                        spawnChunkRadius,
+                        this.generationProgress());
+                break;
+            }
+        }
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        MaxYMod.LOGGER.info(
+                "[MaxYSpawnPregen] Prepared 3D spawn sections: {}/{} in {} ms (radius={}, center={},{},{})",
+                progress.loaded(),
+                progress.total(),
+                elapsedMs,
+                spawnChunkRadius,
+                spawnPos.getX(),
+                spawnPos.getY(),
+                spawnPos.getZ());
+        return progress;
+    }
+
+    private static void notifyBenchSample() {
+        try {
+            Class.forName("com.maxy.selftest.bench.ServerBenchProfiler")
+                    .getMethod("sampleIfDue")
+                    .invoke(null);
+        } catch (ClassNotFoundException ignored) {
+            // Release jar: selftest package absent.
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
     private void syncForcedViews() {
+        if (!SectionWorldgenEntry.isTestFixture(this.level)
+                && this.level.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)) {
+            int spawnRadius = this.level.getGameRules().getInt(net.minecraft.world.level.GameRules.RULE_SPAWN_CHUNK_RADIUS);
+            this.syncSpawnView(this.level.getSharedSpawnPos(), spawnRadius);
+        }
         LongSet forcedChunks = this.level.getForcedChunks();
 
         LongIterator forcedIterator = forcedChunks.longIterator();

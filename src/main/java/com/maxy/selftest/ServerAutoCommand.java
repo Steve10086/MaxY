@@ -40,7 +40,9 @@ public final class ServerAutoCommand {
             for (String command : COMMAND.split("\\|\\|")) {
                 event.getServer().getCommands().performPrefixedCommand(event.getServer().createCommandSourceStack(), command.trim());
             }
-        } else if (ran && !MaxYViewTest.active() && !MaxYExtremeYTest.active() && !MaxYHysteresisTest.active() && !MaxYRingOrder.active()) {
+        } else if (ran && !MaxYViewTest.active() && !MaxYExtremeYTest.active()
+                && !MaxYHysteresisTest.active() && !MaxYRingOrder.active()
+                && !com.maxy.selftest.bench.MaxYBenchSuite.active()) {
             MaxYMod.LOGGER.info("SERVERCMD done, stopping");
             started = false;
             event.getServer().halt(false);
