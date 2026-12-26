@@ -34,6 +34,8 @@ param(
     [string]$CustomCommand = '',
     [string]$OutDir = '',
     [switch]$ReuseWorld,
+    [switch]$ForceVanilla,
+    [string]$LevelSeed = '',
     [switch]$ProfileJfr,
     [switch]$ProfileHeap,
     [int]$TimeoutSeconds = 900,
@@ -60,11 +62,13 @@ if (-not $effectiveReuse) {
         Remove-Item -LiteralPath $ServerDir -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $ServerDir 'config'), (Join-Path $ServerDir 'world') | Out-Null
-    $TemplatePath = Join-Path $RepoRoot "run\saves\$SaveTemplate"
-    if (-not (Test-Path -LiteralPath $TemplatePath)) {
-        throw "Save template not found: $TemplatePath"
+    if ($SaveTemplate -ne 'VANILLA') {
+        $TemplatePath = Join-Path $RepoRoot "run\saves\$SaveTemplate"
+        if (-not (Test-Path -LiteralPath $TemplatePath)) {
+            throw "Save template not found: $TemplatePath"
+        }
+        Copy-Item -Path (Join-Path $TemplatePath '*') -Destination (Join-Path $ServerDir 'world') -Recurse -Force
     }
-    Copy-Item -Path (Join-Path $TemplatePath '*') -Destination (Join-Path $ServerDir 'world') -Recurse -Force
 } else {
     if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'world'))) {
         throw "ReuseWorld requested but world does not exist at $ServerDir\world"
@@ -81,15 +85,19 @@ $baseProps = @()
 $basePropsFile = Join-Path $RepoRoot 'run\server.properties'
 if (Test-Path -LiteralPath $basePropsFile) {
     $baseProps = Get-Content -LiteralPath $basePropsFile |
-        Where-Object { $_ -notmatch '^(level-name|view-distance|online-mode|spawn-protection|max-tick-time)=' }
+        Where-Object { $_ -notmatch '^(level-name|view-distance|simulation-distance|level-seed|online-mode|spawn-protection|max-tick-time)=' }
 }
 $baseProps += @(
     'level-name=world',
     "view-distance=$far",
+    "simulation-distance=$inner",
     'online-mode=false',
     'spawn-protection=0',
     'max-tick-time=-1'
 )
+if (-not [string]::IsNullOrWhiteSpace($LevelSeed)) {
+    $baseProps += "level-seed=$LevelSeed"
+}
 Set-Content -LiteralPath (Join-Path $ServerDir 'server.properties') -Value $baseProps -Encoding ASCII
 
 $cmd = switch ($Scenario) {
@@ -119,6 +127,9 @@ $gradleArgs = @(
     "-PmaxyBenchSpawnLabel=${Label}_${Scenario}_prepare",
     '-PmaxyBenchProfileSpawn=true'
 )
+if ($ForceVanilla) {
+    $gradleArgs += '-PmaxyForceVanilla=true'
+}
 if ($ProfileJfr) {
     $gradleArgs += "-PmaxyJfr=$JfrFile"
 }

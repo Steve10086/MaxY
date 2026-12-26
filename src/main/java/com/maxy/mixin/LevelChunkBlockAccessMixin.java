@@ -189,7 +189,7 @@ public abstract class LevelChunkBlockAccessMixin {
             return null;
         }
 
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.p3Enabled()) {
             return null;
         }
 

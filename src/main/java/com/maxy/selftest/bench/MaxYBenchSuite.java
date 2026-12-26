@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import javax.annotation.Nullable;
 
+import com.maxy.Config;
 import com.maxy.MaxYMod;
 import com.maxy.mixin.ChunkMapDistanceManagerAccessor;
 import com.maxy.mixin.DistanceManagerTicketsAccessor;
@@ -80,7 +81,9 @@ public final class MaxYBenchSuite {
     private static Mode mode = Mode.IDLE;
     private static MinecraftServer server;
     private static ServerLevel level;
+    @Nullable
     private static SectionRuntime runtime;
+    private static boolean vanillaMode;
     private static CommandSourceStack feedback;
     private static FakePlayer player;
     private static String label = "";
@@ -160,9 +163,12 @@ public final class MaxYBenchSuite {
         spawnFakePlayer("maxy-bench-static", spawn.getX() + 0.5D, y, spawn.getZ() + 0.5D);
         mode = Mode.STATIC_SPAWN;
         beginTimedPhase(runLabel);
+        String spawnInfo = vanillaMode
+                ? "vanilla"
+                : runtime.spawnViewProgress().loaded() + "/" + runtime.spawnViewProgress().total();
         say("STATIC_START label=" + runLabel + " pos=" + spawn.getX() + "," + y + "," + spawn.getZ()
                 + " rings=" + inner + "/" + outer + "/" + far
-                + " spawnView=" + runtime.spawnViewProgress().loaded() + "/" + runtime.spawnViewProgress().total());
+                + " spawnView=" + spawnInfo);
         return 1;
     }
 
@@ -219,7 +225,7 @@ public final class MaxYBenchSuite {
         moveSpeedIndex = 0;
         moveSecondsPerSpeed = Math.max(5, secondsPerSpeed);
         moveX = x + 0.5D;
-        moveY = y;
+        moveY = Math.max(level.getMinBuildHeight() + 32.0D, Math.min(level.getMaxBuildHeight() - 32.0D, y));
         moveZ = z + 0.5D;
         spawnFakePlayer("maxy-bench-move", moveX, moveY, moveZ);
         moveSettling = true;
@@ -447,6 +453,32 @@ public final class MaxYBenchSuite {
         }
         lastProbeTick = nowTick;
 
+        if (vanillaMode) {
+            VanillaViewReport v = inspectVanillaView(player.chunkPosition());
+            trackVanillaMilestones(v);
+            if (isVanillaSettled(nowTick, v)) {
+                long settleMs = (lastChangeNanos - phaseStartNanos) / 1_000_000L;
+                Map<String, Object> extra = new LinkedHashMap<>();
+                extra.put("mode", "vanilla_static_spawn");
+                extra.put("rings", ringInner + "/" + ringOuter + "/" + ringFar);
+                extra.put("settleMs", settleMs);
+                extra.put("innerCompleteMs", innerCompleteMs);
+                extra.put("outerCompleteMs", outerCompleteMs);
+                extra.put("farCompleteMs", farCompleteMs);
+                extra.put("innerChunksLoaded", v.innerLoaded());
+                extra.put("innerChunksTotal", v.innerTotal());
+                extra.put("farChunksLoaded", v.farLoaded());
+                extra.put("farChunksTotal", v.farTotal());
+                extra.put("dimensionHeight", level.getHeight());
+                ServerBenchProfiler.stop(extra);
+                say("STATIC_DONE label=" + label + " mode=vanilla settleMs=" + settleMs
+                        + " innerMs=" + innerCompleteMs + " outerMs=" + outerCompleteMs + " farMs=" + farCompleteMs
+                        + " chunks=" + v.farLoaded() + "/" + v.farTotal());
+                cleanup();
+            }
+            return;
+        }
+
         SectionRuntime.ViewReport report = runtime.viewReport(player.getUUID());
         if (report == null) {
             abort("player lost view");
@@ -508,6 +540,33 @@ public final class MaxYBenchSuite {
         }
         lastProbeTick = nowTick;
 
+        if (vanillaMode) {
+            VanillaViewReport v = inspectVanillaView(player.chunkPosition());
+            trackVanillaMilestones(v);
+            if (isVanillaSettled(nowTick, v)) {
+                long settleMs = (lastChangeNanos - phaseStartNanos) / 1_000_000L;
+                Map<String, Object> extra = new LinkedHashMap<>();
+                extra.put("mode", "vanilla_teleport");
+                extra.put("target", Math.round(tpX) + "," + Math.round(tpY) + "," + Math.round(tpZ));
+                extra.put("rings", ringInner + "/" + ringOuter + "/" + ringFar);
+                extra.put("settleMs", settleMs);
+                extra.put("innerCompleteMs", innerCompleteMs);
+                extra.put("outerCompleteMs", outerCompleteMs);
+                extra.put("farCompleteMs", farCompleteMs);
+                extra.put("innerChunksLoaded", v.innerLoaded());
+                extra.put("innerChunksTotal", v.innerTotal());
+                extra.put("farChunksLoaded", v.farLoaded());
+                extra.put("farChunksTotal", v.farTotal());
+                extra.put("dimensionHeight", level.getHeight());
+                ServerBenchProfiler.stop(extra);
+                say("TP_DONE label=" + label + " mode=vanilla settleMs=" + settleMs
+                        + " innerMs=" + innerCompleteMs + " outerMs=" + outerCompleteMs + " farMs=" + farCompleteMs
+                        + " chunks=" + v.farLoaded() + "/" + v.farTotal());
+                cleanup();
+            }
+            return;
+        }
+
         SectionRuntime.ViewReport report = runtime.viewReport(player.getUUID());
         if (report == null) {
             abort("player lost view");
@@ -553,6 +612,14 @@ public final class MaxYBenchSuite {
                 return;
             }
             lastProbeTick = nowTick;
+            if (vanillaMode) {
+                VanillaViewReport v = inspectVanillaView(player.chunkPosition());
+                if (isVanillaSettled(nowTick, v)) {
+                    moveSettling = false;
+                    startNextMoveSpeed(nowTick);
+                }
+                return;
+            }
             SectionRuntime.ViewReport report = runtime.viewReport(player.getUUID());
             if (report == null) {
                 abort("player lost view before MOVE");
@@ -590,38 +657,54 @@ public final class MaxYBenchSuite {
         level.getChunkSource().move(player);
 
         if ((nowTick - moveSegmentStartTick) % 20L == 0L) {
-            SectionRuntime.FrontStats front = runtime.frontStats();
-            moveMissingInnerSum += front.missingInner();
-            moveMissingInnerMax = Math.max(moveMissingInnerMax, front.missingInner());
+            if (vanillaMode) {
+                VanillaViewReport v = inspectVanillaView(player.chunkPosition());
+                int missingChunks = v.innerTotal() - v.innerLoaded();
+                moveMissingInnerSum += missingChunks;
+                moveMissingInnerMax = Math.max(moveMissingInnerMax, missingChunks);
+            } else {
+                SectionRuntime.FrontStats front = runtime.frontStats();
+                moveMissingInnerSum += front.missingInner();
+                moveMissingInnerMax = Math.max(moveMissingInnerMax, front.missingInner());
+            }
             moveMissingInnerSamples++;
             movePostTeleportSeen += countPostTeleportTickets(level);
         }
 
         if (nowTick >= moveSegmentEndTick) {
-            long finished = runtime.finishedInViewCount() - moveFinishedAtStart;
+            long finished = vanillaMode ? 0L : (runtime.finishedInViewCount() - moveFinishedAtStart);
             double dist = Math.hypot(
                     Math.hypot(moveX - moveSegmentStartX, moveZ - moveSegmentStartZ),
                     moveY - moveSegmentStartY);
             double missingAvg = moveMissingInnerSamples == 0
                     ? 0.0D : moveMissingInnerSum / (double) moveMissingInnerSamples;
-            SectionRuntime.FrontStats endFront = runtime.frontStats();
 
             Map<String, Object> extra = new LinkedHashMap<>();
-            extra.put("mode", "move");
+            extra.put("mode", vanillaMode ? "vanilla_move" : "move");
             extra.put("axis", moveAxis);
             extra.put("speedBps", speed);
             extra.put("seconds", moveSecondsPerSpeed);
             extra.put("distanceBlocks", Math.round(dist));
             extra.put("rings", ringInner + "/" + ringOuter + "/" + ringFar);
-            extra.put("finishedInView", finished);
-            extra.put("finishedInViewPerSec", finished / (double) moveSecondsPerSpeed);
-            extra.put("missingInnerAvg", missingAvg);
-            extra.put("missingInnerMax", moveMissingInnerMax);
-            extra.put("missingInnerEnd", endFront.missingInner());
+            if (vanillaMode) {
+                VanillaViewReport endView = inspectVanillaView(player.chunkPosition());
+                extra.put("missingInnerChunksAvg", missingAvg);
+                extra.put("missingInnerChunksMax", moveMissingInnerMax);
+                extra.put("farChunksLoadedEnd", endView.farLoaded());
+                extra.put("farChunksTotal", endView.farTotal());
+                extra.put("dimensionHeight", level.getHeight());
+            } else {
+                SectionRuntime.FrontStats endFront = runtime.frontStats();
+                extra.put("finishedInView", finished);
+                extra.put("finishedInViewPerSec", finished / (double) moveSecondsPerSpeed);
+                extra.put("missingInnerAvg", missingAvg);
+                extra.put("missingInnerMax", moveMissingInnerMax);
+                extra.put("missingInnerEnd", endFront.missingInner());
+            }
             extra.put("postTeleportTicketsSeen", movePostTeleportSeen);
             ServerBenchProfiler.stop(extra);
             say(String.format(Locale.ROOT,
-                    "MOVE_SPEED_DONE label=%s speed=%dbps axis=%s dist=%d finished/s=%.1f missingAvg=%.0f missingMax=%d postTpTickets=%d",
+                    "MOVE_SPEED_DONE label=%s speed=%dbps axis=%s dist=%d finished/s=%.1f missingAvg=%.1f missingMax=%d postTpTickets=%d",
                     label + "_s" + speed, speed, moveAxis, Math.round(dist),
                     finished / (double) moveSecondsPerSpeed, missingAvg, moveMissingInnerMax, movePostTeleportSeen));
 
@@ -643,7 +726,7 @@ public final class MaxYBenchSuite {
         moveSegmentStartZ = moveZ;
         moveSegmentStartTick = nowTick;
         moveSegmentEndTick = nowTick + 20L * moveSecondsPerSpeed;
-        moveFinishedAtStart = runtime.finishedInViewCount();
+        moveFinishedAtStart = vanillaMode ? 0L : runtime.finishedInViewCount();
         moveMissingInnerSum = 0L;
         moveMissingInnerMax = 0;
         moveMissingInnerSamples = 0;
@@ -660,13 +743,11 @@ public final class MaxYBenchSuite {
         }
         ServerLevel targetLevel = source.getLevel();
         SectionRuntime targetRuntime = SectionRuntime.get(targetLevel);
-        if (targetRuntime == null) {
-            source.sendFailure(Component.literal("MAXYBENCH this level has no SectionRuntime"));
-            return false;
-        }
+        boolean isVanilla = !Config.p3Enabled() || targetRuntime == null;
         server = source.getServer();
         level = targetLevel;
-        runtime = targetRuntime;
+        vanillaMode = isVanilla;
+        runtime = isVanilla ? null : targetRuntime;
         feedback = source;
         label = runLabel;
         ringInner = inner;
@@ -684,7 +765,9 @@ public final class MaxYBenchSuite {
         fake.setDeltaMovement(Vec3.ZERO);
         fake.setPos(x, y, z);
         level.addNewPlayer(fake);
-        runtime.setClientViewRings(fake.getUUID(), ringInner, ringOuter, ringFar);
+        if (!vanillaMode && runtime != null) {
+            runtime.setClientViewRings(fake.getUUID(), ringInner, ringOuter, ringFar);
+        }
         player = fake;
     }
 
@@ -696,11 +779,83 @@ public final class MaxYBenchSuite {
         lastChangeTick = phaseStartTick;
         lastChangeNanos = phaseStartNanos;
         lastSignature = "";
-        installsAtStart = runtime.installCount();
+        installsAtStart = vanillaMode ? 0L : runtime.installCount();
         innerCompleteMs = -1L;
         outerCompleteMs = -1L;
         farCompleteMs = -1L;
         ServerBenchProfiler.begin(server, level, sessionLabel);
+    }
+
+    private record VanillaViewReport(
+            int innerLoaded, int innerTotal,
+            int outerLoaded, int outerTotal,
+            int farLoaded, int farTotal) {
+    }
+
+    private static VanillaViewReport inspectVanillaView(ChunkPos center) {
+        int innerLoaded = 0, innerTotal = 0;
+        int outerLoaded = 0, outerTotal = 0;
+        int farLoaded = 0, farTotal = 0;
+        var source = level.getChunkSource();
+        for (int dz = -ringFar; dz <= ringFar; dz++) {
+            for (int dx = -ringFar; dx <= ringFar; dx++) {
+                int cx = center.x + dx;
+                int cz = center.z + dz;
+                if (!net.minecraft.server.level.ChunkTrackingView.isWithinDistance(
+                        center.x, center.z, ringFar, cx, cz, false)) {
+                    continue;
+                }
+                boolean loaded = source.getChunkNow(cx, cz) != null;
+                farTotal++;
+                if (loaded) {
+                    farLoaded++;
+                }
+                if (net.minecraft.server.level.ChunkTrackingView.isWithinDistance(
+                        center.x, center.z, ringOuter, cx, cz, false)) {
+                    outerTotal++;
+                    if (loaded) {
+                        outerLoaded++;
+                    }
+                }
+                if (net.minecraft.server.level.ChunkTrackingView.isWithinDistance(
+                        center.x, center.z, ringInner, cx, cz, false)) {
+                    innerTotal++;
+                    if (loaded) {
+                        innerLoaded++;
+                    }
+                }
+            }
+        }
+        return new VanillaViewReport(innerLoaded, innerTotal, outerLoaded, outerTotal, farLoaded, farTotal);
+    }
+
+    private static void trackVanillaMilestones(VanillaViewReport report) {
+        long ms = (System.nanoTime() - phaseStartNanos) / 1_000_000L;
+        if (innerCompleteMs < 0L && report.innerTotal() > 0 && report.innerLoaded() == report.innerTotal()) {
+            innerCompleteMs = ms;
+            say("MILESTONE label=" + label + " innerCompleteMs=" + ms + " (" + report.innerLoaded() + "/" + report.innerTotal() + ")");
+        }
+        if (outerCompleteMs < 0L && report.outerTotal() > 0 && report.outerLoaded() == report.outerTotal()) {
+            outerCompleteMs = ms;
+            say("MILESTONE label=" + label + " outerCompleteMs=" + ms + " (" + report.outerLoaded() + "/" + report.outerTotal() + ")");
+        }
+        if (farCompleteMs < 0L && report.farTotal() > 0 && report.farLoaded() == report.farTotal()) {
+            farCompleteMs = ms;
+            say("MILESTONE label=" + label + " farCompleteMs=" + ms + " (" + report.farLoaded() + "/" + report.farTotal() + ")");
+        }
+    }
+
+    private static boolean isVanillaSettled(long nowTick, VanillaViewReport report) {
+        String sig = report.innerLoaded() + "/" + report.innerTotal()
+                + ";" + report.outerLoaded() + "/" + report.outerTotal()
+                + ";" + report.farLoaded() + "/" + report.farTotal();
+        if (!sig.equals(lastSignature)) {
+            lastSignature = sig;
+            lastChangeTick = nowTick;
+            lastChangeNanos = System.nanoTime();
+        }
+        boolean allLoaded = report.farTotal() > 0 && report.farLoaded() == report.farTotal();
+        return allLoaded && (nowTick - lastChangeTick >= STABLE_TICKS);
     }
 
     private static void trackRingMilestones(SectionRuntime.ViewReport report) {
@@ -776,11 +931,14 @@ public final class MaxYBenchSuite {
     }
 
     private static void cleanup() {
-        if (player != null && level != null && runtime != null) {
-            runtime.removeView(player.getUUID());
+        if (player != null && level != null) {
+            if (runtime != null) {
+                runtime.removeView(player.getUUID());
+            }
             level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
         }
         player = null;
+        vanillaMode = false;
         mode = Mode.IDLE;
     }
 
