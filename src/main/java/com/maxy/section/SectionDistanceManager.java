@@ -1,11 +1,11 @@
 package com.maxy.section;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectAVLTreeMap;
@@ -15,7 +15,12 @@ import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 public final class SectionDistanceManager {
-    private final Map<Long, TreeSet<SectionTicket<?>>> tickets = new HashMap<>();
+    /**
+     * Per-section ticket storage without boxing {@code long} keys or allocating a {@code TreeSet} for
+     * the common single-ticket case: each value is either a single {@link SectionTicket} directly or
+     * a small {@link ArrayList} when two or more tickets occupy the same section.
+     */
+    private final Long2ObjectOpenHashMap<Object> tickets = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<LongOpenHashSet> ticketPositionsByChunk = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap sourceLevels = new Long2IntOpenHashMap();
     // Propagated levels <= FULL_SECTION_LEVEL; absent means above it.
@@ -58,25 +63,56 @@ public final class SectionDistanceManager {
         return this.addTicket(type, pos, level, key, false);
     }
 
+    @SuppressWarnings("unchecked")
     public <T> boolean addTicket(SectionTicketType<T> type, long pos, int level, T key, boolean forceTicks) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(key, "key");
         int clamped = clampLevel(level);
-        SectionTicket<T> candidate = new SectionTicket<>(type, clamped, key, forceTicks);
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.computeIfAbsent(pos, ignored -> new TreeSet<>());
-        SectionTicket<?> existing = sectionTickets.ceiling(candidate);
-        if (existing != null && existing.compareTo(candidate) == 0) {
-            existing.refreshCreatedTick(this.currentTick);
-            return false;
+        Object entry = this.tickets.get(pos);
+        if (entry == null) {
+            SectionTicket<T> candidate = new SectionTicket<>(type, clamped, key, forceTicks);
+            candidate.refreshCreatedTick(this.currentTick);
+            this.tickets.put(pos, candidate);
+            this.indexTicketPosition(pos);
+            if (type.timeout() != 0L) {
+                this.scheduleExpiry(pos, this.currentTick + type.timeout() + 1L);
+            }
+            this.refreshSourceLevel(pos, clamped);
+            return true;
         }
 
+        SectionTicket<T> candidate = new SectionTicket<>(type, clamped, key, forceTicks);
+        if (entry instanceof SectionTicket<?> existing) {
+            if (existing.compareTo(candidate) == 0) {
+                existing.refreshCreatedTick(this.currentTick);
+                return false;
+            }
+            candidate.refreshCreatedTick(this.currentTick);
+            ArrayList<SectionTicket<?>> list = new ArrayList<>(2);
+            list.add(existing);
+            list.add(candidate);
+            this.tickets.put(pos, list);
+            if (type.timeout() != 0L) {
+                this.scheduleExpiry(pos, this.currentTick + type.timeout() + 1L);
+            }
+            this.refreshSourceLevel(pos, Math.min(existing.getTicketLevel(), clamped));
+            return true;
+        }
+
+        ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+        for (int i = 0; i < list.size(); i++) {
+            SectionTicket<?> existing = list.get(i);
+            if (existing.compareTo(candidate) == 0) {
+                existing.refreshCreatedTick(this.currentTick);
+                return false;
+            }
+        }
         candidate.refreshCreatedTick(this.currentTick);
-        sectionTickets.add(candidate);
-        this.indexTicketPosition(pos);
+        list.add(candidate);
         if (type.timeout() != 0L) {
             this.scheduleExpiry(pos, this.currentTick + type.timeout() + 1L);
         }
-        this.refreshSource(pos, sectionTickets);
+        this.refreshSourceLevel(pos, effectiveLevel(list));
         return true;
     }
 
@@ -84,47 +120,78 @@ public final class SectionDistanceManager {
         this.removeTicket(type, pos, level, key, false);
     }
 
+    @SuppressWarnings("unchecked")
     public <T> void removeTicket(SectionTicketType<T> type, long pos, int level, T key, boolean forceTicks) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(key, "key");
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        if (sectionTickets == null) {
+        Object entry = this.tickets.get(pos);
+        if (entry == null) {
             return;
         }
 
-        SectionTicket<T> candidate = new SectionTicket<>(type, clampLevel(level), key, forceTicks);
-        if (!sectionTickets.removeIf(ticket -> ticket.equals(candidate))) {
+        int clamped = clampLevel(level);
+        if (entry instanceof SectionTicket<?> single) {
+            if (!matchesTicket(single, type, clamped, key, forceTicks)) {
+                return;
+            }
+            this.clearSource(pos);
             return;
         }
 
-        this.refreshSource(pos, sectionTickets);
+        ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+        boolean removed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (matchesTicket(list.get(i), type, clamped, key, forceTicks)) {
+                list.remove(i);
+                removed = true;
+            }
+        }
+        if (!removed) {
+            return;
+        }
+        this.refreshAfterListMutation(pos, list);
     }
 
     public void addTicket(long pos, int level) {
         this.addTicket(SectionTicketType.ACTIVE, pos, level, pos);
     }
 
+    @SuppressWarnings("unchecked")
     public void removeTicket(long pos) {
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        if (sectionTickets == null) {
+        Object entry = this.tickets.get(pos);
+        if (entry == null) {
             return;
         }
 
-        Long key = pos;
-        boolean removed = sectionTickets.removeIf(ticket ->
-                ticket.getType() == SectionTicketType.ACTIVE && key.equals(ticket.getKey()));
+        if (entry instanceof SectionTicket<?> single) {
+            if (single.getType() == SectionTicketType.ACTIVE
+                    && single.getKey() instanceof Long keyLong
+                    && keyLong.longValue() == pos) {
+                this.clearSource(pos);
+            }
+            return;
+        }
+
+        ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+        boolean removed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            SectionTicket<?> ticket = list.get(i);
+            if (ticket.getType() == SectionTicketType.ACTIVE
+                    && ticket.getKey() instanceof Long keyLong
+                    && keyLong.longValue() == pos) {
+                list.remove(i);
+                removed = true;
+            }
+        }
         if (!removed) {
             return;
         }
-
-        this.refreshSource(pos, sectionTickets);
+        this.refreshAfterListMutation(pos, list);
     }
 
     public void removeAllTickets(long pos) {
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        if (sectionTickets != null) {
-            sectionTickets.clear();
-            this.refreshSource(pos, sectionTickets);
+        if (this.tickets.containsKey(pos)) {
+            this.clearSource(pos);
         }
     }
 
@@ -132,6 +199,7 @@ public final class SectionDistanceManager {
      * Removes all tickets of one type from a column using the per-chunk ticket index. This is the
      * column-unload path; it must not walk the configured height range.
      */
+    @SuppressWarnings("unchecked")
     public void removeTicketsForChunk(long chunkKey, SectionTicketType<?> type) {
         Objects.requireNonNull(type, "type");
         LongOpenHashSet positions = this.ticketPositionsByChunk.get(chunkKey);
@@ -142,40 +210,64 @@ public final class SectionDistanceManager {
         LongArrayList snapshot = new LongArrayList(positions);
         for (LongIterator iterator = snapshot.iterator(); iterator.hasNext();) {
             long pos = iterator.nextLong();
-            TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-            if (sectionTickets == null) {
+            Object entry = this.tickets.get(pos);
+            if (entry == null) {
                 this.unindexTicketPosition(pos);
                 continue;
             }
 
-            if (!sectionTickets.removeIf(ticket -> ticket.getType() == type)) {
+            if (entry instanceof SectionTicket<?> single) {
+                if (single.getType() == type) {
+                    this.clearSource(pos);
+                }
                 continue;
             }
 
-            this.refreshSource(pos, sectionTickets);
+            ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+            boolean removed = false;
+            for (int i = list.size() - 1; i >= 0; i--) {
+                if (list.get(i).getType() == type) {
+                    list.remove(i);
+                    removed = true;
+                }
+            }
+            if (removed) {
+                this.refreshAfterListMutation(pos, list);
+            }
         }
     }
 
-    /**
-     * Applies a change to the tickets of {@code pos}: stores the new source level and propagates
-     * the difference, as vanilla's {@code DistanceManager} does through its ticket tracker.
-     */
-    private void refreshSource(long pos, TreeSet<SectionTicket<?>> sectionTickets) {
+    private void clearSource(long pos) {
         int oldLevel = this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL);
-        int newLevel;
-        if (sectionTickets.isEmpty()) {
-            this.tickets.remove(pos);
-            this.sourceLevels.remove(pos);
-            this.unindexTicketPosition(pos);
-            newLevel = SectionLevel.MAX_LEVEL;
-        } else {
-            newLevel = effectiveLevel(sectionTickets);
-            this.sourceLevels.put(pos, newLevel);
+        this.tickets.remove(pos);
+        this.sourceLevels.remove(pos);
+        this.unindexTicketPosition(pos);
+        this.touched.add(pos);
+        if (SectionLevel.MAX_LEVEL != oldLevel) {
+            this.propagator.update(pos, SectionLevel.MAX_LEVEL, false);
         }
+    }
+
+    private void refreshSourceLevel(long pos, int newLevel) {
+        int oldLevel = this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL);
+        this.sourceLevels.put(pos, newLevel);
         // Holder creation depends on having a source, so re-evaluate even when the level is unchanged.
         this.touched.add(pos);
         if (newLevel != oldLevel) {
             this.propagator.update(pos, newLevel, newLevel < oldLevel);
+        }
+    }
+
+    private void refreshAfterListMutation(long pos, ArrayList<SectionTicket<?>> list) {
+        int size = list.size();
+        if (size == 0) {
+            this.clearSource(pos);
+        } else if (size == 1) {
+            SectionTicket<?> remaining = list.get(0);
+            this.tickets.put(pos, remaining);
+            this.refreshSourceLevel(pos, remaining.getTicketLevel());
+        } else {
+            this.refreshSourceLevel(pos, effectiveLevel(list));
         }
     }
 
@@ -207,19 +299,22 @@ public final class SectionDistanceManager {
         }
     }
 
+    @SuppressWarnings("unchecked")
     public boolean hasTicket(long pos, SectionTicketType<?> type) {
         Objects.requireNonNull(type, "type");
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        if (sectionTickets == null) {
+        Object entry = this.tickets.get(pos);
+        if (entry == null) {
             return false;
         }
-
-        for (SectionTicket<?> ticket : sectionTickets) {
-            if (ticket.getType() == type) {
+        if (entry instanceof SectionTicket<?> single) {
+            return single.getType() == type;
+        }
+        ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).getType() == type) {
                 return true;
             }
         }
-
         return false;
     }
 
@@ -227,9 +322,16 @@ public final class SectionDistanceManager {
         return this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL);
     }
 
+    @SuppressWarnings("unchecked")
     public int getTicketCount(long pos) {
-        TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-        return sectionTickets == null ? 0 : sectionTickets.size();
+        Object entry = this.tickets.get(pos);
+        if (entry == null) {
+            return 0;
+        }
+        if (entry instanceof SectionTicket<?>) {
+            return 1;
+        }
+        return ((ArrayList<SectionTicket<?>>) entry).size();
     }
 
     public int getLevel(long pos) {
@@ -240,22 +342,44 @@ public final class SectionDistanceManager {
         return this.sourceLevels.getOrDefault(pos, SectionLevel.MAX_LEVEL + 1);
     }
 
+    @SuppressWarnings("unchecked")
     public void purgeExpiredTickets(long currentTick) {
         this.currentTick = currentTick;
         while (!this.expiries.isEmpty() && this.expiries.firstLongKey() <= currentTick) {
             LongArrayList positions = this.expiries.remove(this.expiries.firstLongKey());
             for (int index = 0; index < positions.size(); index++) {
                 long pos = positions.getLong(index);
-                TreeSet<SectionTicket<?>> sectionTickets = this.tickets.get(pos);
-                if (sectionTickets == null) {
+                Object entry = this.tickets.get(pos);
+                if (entry == null) {
                     continue;
                 }
-                if (sectionTickets.removeIf(ticket -> ticket.timedOut(currentTick))) {
-                    this.refreshSource(pos, sectionTickets);
+                if (entry instanceof SectionTicket<?> single) {
+                    if (single.timedOut(currentTick)) {
+                        this.clearSource(pos);
+                    } else {
+                        long timeout = single.getType().timeout();
+                        if (timeout != 0L) {
+                            this.scheduleExpiry(pos, Math.max(single.getCreatedTick() + timeout + 1L, currentTick + 1L));
+                        }
+                    }
+                    continue;
+                }
+
+                ArrayList<SectionTicket<?>> list = (ArrayList<SectionTicket<?>>) entry;
+                boolean removed = false;
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    if (list.get(i).timedOut(currentTick)) {
+                        list.remove(i);
+                        removed = true;
+                    }
+                }
+                if (removed) {
+                    this.refreshAfterListMutation(pos, list);
                 }
                 // Refreshed timed tickets: come back when the earliest of them can expire.
                 long next = Long.MAX_VALUE;
-                for (SectionTicket<?> ticket : sectionTickets) {
+                for (int i = 0; i < list.size(); i++) {
+                    SectionTicket<?> ticket = list.get(i);
                     long timeout = ticket.getType().timeout();
                     if (timeout != 0L) {
                         next = Math.min(next, ticket.getCreatedTick() + timeout + 1L);
@@ -316,15 +440,28 @@ public final class SectionDistanceManager {
         return this.tickets.size();
     }
 
+    private static boolean matchesTicket(
+            SectionTicket<?> ticket,
+            SectionTicketType<?> type,
+            int clampedLevel,
+            Object key,
+            boolean forceTicks) {
+        return ticket.getTicketLevel() == clampedLevel
+                && ticket.isForceTicks() == forceTicks
+                && Objects.equals(ticket.getType(), type)
+                && Objects.equals(ticket.getKey(), key);
+    }
+
     private static int clampLevel(int level) {
         return Math.max(0, Math.min(level, SectionLevel.MAX_LEVEL));
     }
 
-    private static int effectiveLevel(TreeSet<SectionTicket<?>> tickets) {
+    private static int effectiveLevel(ArrayList<SectionTicket<?>> tickets) {
         int level = SectionLevel.MAX_LEVEL;
-        for (SectionTicket<?> ticket : tickets) {
-            if (ticket.getTicketLevel() < level) {
-                level = ticket.getTicketLevel();
+        for (int i = 0; i < tickets.size(); i++) {
+            int ticketLevel = tickets.get(i).getTicketLevel();
+            if (ticketLevel < level) {
+                level = ticketLevel;
             }
         }
 

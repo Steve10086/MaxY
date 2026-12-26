@@ -58,17 +58,19 @@ public final class SectionTicks {
 
         LevelChunkTicks<Block> blockTicks = blockTicks(chunk);
         if (blockTicks != null) {
-            blockTicks.removeIf(tick -> {
-                long sectionPos = SectionPos.asLong(tick.pos());
-                if (!sectionPositions.contains(sectionPos)) {
-                    return false;
-                }
+            if (blockTicks.count() > 0) {
+                blockTicks.removeIf(tick -> {
+                    long sectionPos = SectionPos.asLong(tick.pos());
+                    if (!sectionPositions.contains(sectionPos)) {
+                        return false;
+                    }
 
-                blockBySection
-                        .computeIfAbsent(sectionPos, ignored -> new java.util.ArrayList<>())
-                        .add(SavedTick.saveTick(tick, BLOCK_ID, gameTime));
-                return true;
-            });
+                    blockBySection
+                            .computeIfAbsent(sectionPos, ignored -> new java.util.ArrayList<>())
+                            .add(SavedTick.saveTick(tick, BLOCK_ID, gameTime));
+                    return true;
+                });
+            }
         } else {
             MaxYMod.LOGGER.debug(
                     "Skipping block tick capture for {} sections: chunk ticks are not a LevelChunkTicks",
@@ -77,17 +79,19 @@ public final class SectionTicks {
 
         LevelChunkTicks<Fluid> fluidTicks = fluidTicks(chunk);
         if (fluidTicks != null) {
-            fluidTicks.removeIf(tick -> {
-                long sectionPos = SectionPos.asLong(tick.pos());
-                if (!sectionPositions.contains(sectionPos)) {
-                    return false;
-                }
+            if (fluidTicks.count() > 0) {
+                fluidTicks.removeIf(tick -> {
+                    long sectionPos = SectionPos.asLong(tick.pos());
+                    if (!sectionPositions.contains(sectionPos)) {
+                        return false;
+                    }
 
-                fluidBySection
-                        .computeIfAbsent(sectionPos, ignored -> new java.util.ArrayList<>())
-                        .add(SavedTick.saveTick(tick, FLUID_ID, gameTime));
-                return true;
-            });
+                    fluidBySection
+                            .computeIfAbsent(sectionPos, ignored -> new java.util.ArrayList<>())
+                            .add(SavedTick.saveTick(tick, FLUID_ID, gameTime));
+                    return true;
+                });
+            }
         } else {
             MaxYMod.LOGGER.debug(
                     "Skipping fluid tick capture for {} sections: chunk ticks are not a LevelChunkTicks",
@@ -96,24 +100,63 @@ public final class SectionTicks {
 
         Map<Long, CapturedTicks> captured = new HashMap<>(sectionPositions.size());
         for (long sectionPos : sectionPositions) {
+            List<CompoundTag> blocks = blockBySection.get(sectionPos);
+            List<CompoundTag> fluids = fluidBySection.get(sectionPos);
             captured.put(
                     sectionPos,
-                    new CapturedTicks(
-                            List.copyOf(blockBySection.getOrDefault(sectionPos, List.of())),
-                            List.copyOf(fluidBySection.getOrDefault(sectionPos, List.of()))));
+                    (blocks == null && fluids == null)
+                            ? CapturedTicks.empty()
+                            : new CapturedTicks(
+                                    blocks == null ? List.of() : List.copyOf(blocks),
+                                    fluids == null ? List.of() : List.copyOf(fluids)));
         }
         return captured;
     }
 
     public static void capture(ServerLevel level, LevelChunk chunk, long sectionPos, SectionData data) {
-        LongSet target = new LongOpenHashSet();
-        target.add(sectionPos);
-        CapturedTicks captured = captureColumn(level, chunk, target).get(sectionPos);
-        if (captured == null) {
-            captured = CapturedTicks.empty();
+        LevelChunkTicks<Block> blockTicks = blockTicks(chunk);
+        LevelChunkTicks<Fluid> fluidTicks = fluidTicks(chunk);
+        boolean hasBlockTicks = blockTicks != null && blockTicks.count() > 0;
+        boolean hasFluidTicks = fluidTicks != null && fluidTicks.count() > 0;
+        if (!hasBlockTicks && !hasFluidTicks) {
+            data.setBlockTicks(List.of());
+            data.setFluidTicks(List.of());
+            return;
         }
-        data.setBlockTicks(captured.blockTicks());
-        data.setFluidTicks(captured.fluidTicks());
+
+        long gameTime = level.getGameTime();
+        List<CompoundTag> capturedBlocks = null;
+        if (hasBlockTicks) {
+            java.util.ArrayList<CompoundTag> list = new java.util.ArrayList<>();
+            blockTicks.removeIf(tick -> {
+                if (SectionPos.asLong(tick.pos()) != sectionPos) {
+                    return false;
+                }
+                list.add(SavedTick.saveTick(tick, BLOCK_ID, gameTime));
+                return true;
+            });
+            if (!list.isEmpty()) {
+                capturedBlocks = List.copyOf(list);
+            }
+        }
+
+        List<CompoundTag> capturedFluids = null;
+        if (hasFluidTicks) {
+            java.util.ArrayList<CompoundTag> list = new java.util.ArrayList<>();
+            fluidTicks.removeIf(tick -> {
+                if (SectionPos.asLong(tick.pos()) != sectionPos) {
+                    return false;
+                }
+                list.add(SavedTick.saveTick(tick, FLUID_ID, gameTime));
+                return true;
+            });
+            if (!list.isEmpty()) {
+                capturedFluids = List.copyOf(list);
+            }
+        }
+
+        data.setBlockTicks(capturedBlocks == null ? List.of() : capturedBlocks);
+        data.setFluidTicks(capturedFluids == null ? List.of() : capturedFluids);
     }
 
     public static void restore(

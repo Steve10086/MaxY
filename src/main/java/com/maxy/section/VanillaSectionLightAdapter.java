@@ -1,5 +1,7 @@
 package com.maxy.section;
 
+import java.util.function.Predicate;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
@@ -12,6 +14,8 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 
 public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
     private static final int SECTION_SIZE = 16;
+    private static final Predicate<BlockState> MAY_EMIT_LIGHT =
+            state -> state.getLightEmission() > 0 || state.hasDynamicLightEmission();
 
     private final ServerLevel level;
     private final LevelLightEngine lightEngine;
@@ -61,7 +65,7 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
     }
 
     private void checkBlockSources(long pos, LevelChunkSection section) {
-        if (section == null || section.hasOnlyAir()) {
+        if (section == null || section.hasOnlyAir() || !section.maybeHas(MAY_EMIT_LIGHT)) {
             return;
         }
 
@@ -86,7 +90,7 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
     }
 
     private void checkNeighborBoundaries(SectionPos sectionPos, DataLayer layer) {
-        if (layer == null) {
+        if (layer == null || layer.isEmpty()) {
             return;
         }
 
@@ -94,36 +98,45 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
         int baseY = sectionPos.minBlockY();
         int baseZ = sectionPos.minBlockZ();
         int maxLocal = SECTION_SIZE - 1;
+
+        // X = 0 and X = 15 faces
         for (int y = 0; y < SECTION_SIZE; y++) {
+            int wy = baseY + y;
             for (int z = 0; z < SECTION_SIZE; z++) {
-                for (int x = 0; x < SECTION_SIZE; x++) {
-                    if (layer.get(x, y, z) <= 0) {
-                        continue;
-                    }
+                int wz = baseZ + z;
+                if (layer.get(0, y, z) > 0) {
+                    this.checkBlock(baseX - 1, wy, wz);
+                }
+                if (layer.get(maxLocal, y, z) > 0) {
+                    this.checkBlock(baseX + SECTION_SIZE, wy, wz);
+                }
+            }
+        }
 
-                    if (x == 0) {
-                        this.checkBlock(baseX - 1, baseY + y, baseZ + z);
-                    }
+        // Y = 0 and Y = 15 faces
+        for (int z = 0; z < SECTION_SIZE; z++) {
+            int wz = baseZ + z;
+            for (int x = 0; x < SECTION_SIZE; x++) {
+                int wx = baseX + x;
+                if (layer.get(x, 0, z) > 0) {
+                    this.checkBlock(wx, baseY - 1, wz);
+                }
+                if (layer.get(x, maxLocal, z) > 0) {
+                    this.checkBlock(wx, baseY + SECTION_SIZE, wz);
+                }
+            }
+        }
 
-                    if (x == maxLocal) {
-                        this.checkBlock(baseX + SECTION_SIZE, baseY + y, baseZ + z);
-                    }
-
-                    if (y == 0) {
-                        this.checkBlock(baseX + x, baseY - 1, baseZ + z);
-                    }
-
-                    if (y == maxLocal) {
-                        this.checkBlock(baseX + x, baseY + SECTION_SIZE, baseZ + z);
-                    }
-
-                    if (z == 0) {
-                        this.checkBlock(baseX + x, baseY + y, baseZ - 1);
-                    }
-
-                    if (z == maxLocal) {
-                        this.checkBlock(baseX + x, baseY + y, baseZ + SECTION_SIZE);
-                    }
+        // Z = 0 and Z = 15 faces
+        for (int y = 0; y < SECTION_SIZE; y++) {
+            int wy = baseY + y;
+            for (int x = 0; x < SECTION_SIZE; x++) {
+                int wx = baseX + x;
+                if (layer.get(x, y, 0) > 0) {
+                    this.checkBlock(wx, wy, baseZ - 1);
+                }
+                if (layer.get(x, y, maxLocal) > 0) {
+                    this.checkBlock(wx, wy, baseZ + SECTION_SIZE);
                 }
             }
         }

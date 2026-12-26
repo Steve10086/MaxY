@@ -165,6 +165,18 @@ public final class VanillaSectionDeferredWriteBus {
 
         /** Replaces the section's record; null or empty deletes it. */
         void write(long sectionKey, @Nullable List<DeferredWrite> writes) throws java.io.IOException;
+
+        /**
+         * Merges {@code newer} writes on top of any already spilled writes for {@code sectionKey}.
+         * Implementations backed by async I/O can queue the merge off the calling thread.
+         */
+        default void mergeWrite(long sectionKey, List<DeferredWrite> newer) throws java.io.IOException {
+            if (newer == null || newer.isEmpty()) {
+                return;
+            }
+            List<DeferredWrite> merged = mergeLists(newer, this.read(sectionKey), sectionKey);
+            this.write(sectionKey, merged);
+        }
     }
 
     public synchronized void setSpill(@Nullable Spill spill) {
@@ -200,10 +212,8 @@ public final class VanillaSectionDeferredWriteBus {
                 continue;
             }
             try {
-                SectionWrites merged = writes.copy();
-                mergeStored(merged, target.read(sectionKey), sectionKey);
-                merged.sortBySequence();
-                target.write(sectionKey, merged.snapshot());
+                writes.sortBySequence();
+                target.mergeWrite(sectionKey, writes.snapshot());
             } catch (java.io.IOException | RuntimeException failure) {
                 LOGGER.warn("MaxY: could not spill the pending writes of section {}; kept in memory", sectionKey, failure);
                 continue;
@@ -236,6 +246,26 @@ public final class VanillaSectionDeferredWriteBus {
                 target.put(posKey, old);
             }
         }
+    }
+
+    /** Merges {@code newer} and {@code older} deferred write lists for {@code sectionKey} in deterministic order. */
+    public static List<DeferredWrite> mergeLists(
+            List<DeferredWrite> newer,
+            List<DeferredWrite> older,
+            long sectionKey) {
+        if (older.isEmpty()) {
+            return newer;
+        }
+        if (newer.isEmpty()) {
+            return older;
+        }
+        SectionWrites merged = new SectionWrites();
+        for (DeferredWrite write : newer) {
+            merged.put(write.pos().asLong(), write);
+        }
+        mergeStored(merged, older, sectionKey);
+        merged.sortBySequence();
+        return merged.snapshot();
     }
 
     /**

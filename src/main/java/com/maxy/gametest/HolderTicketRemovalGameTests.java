@@ -489,8 +489,8 @@ public final class HolderTicketRemovalGameTests {
         ServerLevel level = helper.getLevel();
         DistanceManager distance = ((ChunkMapDistanceManagerAccessor) level.getChunkSource()).maxy$distanceManager();
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
-        int centerX = SectionPos.blockToSectionCoord(origin.getX()) + 9950;
-        int centerZ = SectionPos.blockToSectionCoord(origin.getZ()) + 9950;
+        int centerX = SectionPos.blockToSectionCoord(origin.getX()) + 10150;
+        int centerZ = SectionPos.blockToSectionCoord(origin.getZ()) + 10150;
         java.util.Random random = new java.util.Random(20261128L);
         java.util.Set<ChunkPos> held = new java.util.HashSet<>();
 

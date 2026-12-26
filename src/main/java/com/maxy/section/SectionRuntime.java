@@ -2539,7 +2539,11 @@ public final class SectionRuntime {
                 return true;
             }
 
-            if (this.installKnownEmptySection(pos)) {
+            if (trigger == GenerationTrigger.ACTIVE_VIEW && !SectionWorldgenEntry.isTestFixture(this.level)) {
+                if (this.installKnownEmptySectionAsync(pos)) {
+                    return true;
+                }
+            } else if (this.installKnownEmptySection(pos)) {
                 return true;
             }
 
@@ -2595,6 +2599,59 @@ public final class SectionRuntime {
      * structure steps and the stages' bookkeeping. Writes that wait for it (pending) keep the section out of this: it
      * generates normally. Returns whether the section was installed.
      */
+    /**
+     * Async variant of {@link #installKnownEmptySection} for active view loads: runs the 64-point
+     * biome noise sampling off the server thread on {@link Util#backgroundExecutor()} while holding a
+     * reserved window slot until completion retains it.
+     */
+    private boolean installKnownEmptySectionAsync(long pos) {
+        if (!this.deferredWriteBus.isKnownEmpty(pos)) {
+            return false;
+        }
+        net.minecraft.world.level.chunk.ChunkGenerator generator = this.level.getChunkSource().getGenerator();
+        VanillaSectionGeneratorKind kind = VanillaSectionGeneratorKind.of(generator);
+        if (kind == VanillaSectionGeneratorKind.DEBUG || kind == VanillaSectionGeneratorKind.UNSUPPORTED) {
+            return false;
+        }
+        long[] reservedSlot = new long[] {pos};
+        if (!this.generatedSections.tryReserve(reservedSlot)) {
+            return false;
+        }
+        net.minecraft.core.Registry<net.minecraft.world.level.biome.Biome> biomes =
+                this.level.registryAccess().registryOrThrow(Registries.BIOME);
+        RandomState randomState = this.level.getChunkSource().randomState();
+        net.minecraft.world.level.biome.BiomeSource biomeSource = generator.getBiomeSource();
+        SectionPos section = SectionPos.of(pos);
+        CompletableFuture<SectionGenerationScheduler.RequestResult> future = CompletableFuture.supplyAsync(
+                Util.wrapThreadWithTaskName("maxy_empty_biomes", () -> {
+                    if (this.closing) {
+                        throw new CancellationException("level closing");
+                    }
+                    LevelChunkSection carvers = new LevelChunkSection(biomes);
+                    carvers.fillBiomesFromNoise(biomeSource, randomState.sampler(),
+                            section.x() * 4, section.y() * 4, section.z() * 4);
+                    LevelChunkSection features = copySection(carvers);
+                    if (!this.generatedSections.publish(section, carvers, SectionStatus.CARVERS)
+                            || !this.generatedSections.publish(section, features, SectionStatus.FEATURES)) {
+                        return new SectionGenerationScheduler.RequestResult(
+                                pos, SectionStatus.FEATURES, null, null, false, null, 0);
+                    }
+                    return new SectionGenerationScheduler.RequestResult(
+                            pos, SectionStatus.FEATURES, SectionStatus.FEATURES, null, false, null, 0);
+                }),
+                Util.backgroundExecutor());
+        this.knownEmptyInstalls++;
+        this.pendingGeneratedAccess.put(pos, future);
+        future.whenComplete((result, error) -> {
+            try {
+                this.onGeneratedAccessRequestCompleted(pos, result, error);
+            } finally {
+                this.generatedSections.unreserve(reservedSlot);
+            }
+        });
+        return true;
+    }
+
     private boolean installKnownEmptySection(long pos) {
         if (!this.deferredWriteBus.isKnownEmpty(pos)) {
             return false;
@@ -3766,17 +3823,14 @@ public final class SectionRuntime {
         }
     }
 
+    private static final UUID VIEW_TICKET_KEY = new UUID(0x4D415859L, 0x56494557L);
+
     private void addViewTicket(SectionTicketType<UUID> type, long pos, int level) {
-        this.distanceManager.addTicket(type, pos, level, viewTicketKey(type, pos));
+        this.distanceManager.addTicket(type, pos, level, VIEW_TICKET_KEY);
     }
 
     private void removeViewTicket(SectionTicketType<UUID> type, long pos, int level) {
-        this.distanceManager.removeTicket(type, pos, level, viewTicketKey(type, pos));
-    }
-
-    private static UUID viewTicketKey(SectionTicketType<?> type, long pos) {
-        return UUID.nameUUIDFromBytes(
-                ("maxy:" + type.name() + ":" + pos).getBytes(StandardCharsets.UTF_8));
+        this.distanceManager.removeTicket(type, pos, level, VIEW_TICKET_KEY);
     }
 
     /**
@@ -3886,12 +3940,7 @@ public final class SectionRuntime {
 
         Set<Long> changed = this.sectionMap.drainChanged();
         if (!changed.isEmpty()) {
-            // Nearest first: applyChangedLevel issues the generation requests, and the scheduler
-            // is FIFO, so hash/insertion order made the sections next to the player wait behind
-            // the far edge of the view.
-            for (long pos : this.nearestPlayerFirst(changed)) {
-                this.applyChangedLevel(pos);
-            }
+            this.applyChangedBatch(changed);
             this.scheduleUnloads(changed);
         }
         mark = this.phaseMark(4, mark);
@@ -4120,6 +4169,8 @@ public final class SectionRuntime {
      * when this is set: design 4.4, with no dirty input there is no full search.
      */
     private boolean visibilityDirty;
+    /** Reusable dense BFS scratch buffers for {@link #refreshVisibility()}. */
+    private final VisibilityOrder.Scratch visibilityScratch = new VisibilityOrder.Scratch();
     /** The tick the earliest outer-ring grace expires: the search runs then even if nothing else changed. */
     private long visibilityExpiryTick = Long.MAX_VALUE;
     /** Visibility searches run so far (see {@link #visibilitySearchCount()}). */
@@ -4423,16 +4474,28 @@ public final class SectionRuntime {
         return union;
     }
 
+    private boolean hasPendingFarColumns() {
+        if (this.ringHoldings.size() != this.viewRingStates.size()) {
+            return true;
+        }
+        for (RingHoldings holdings : this.ringHoldings.values()) {
+            if (holdings.pendingColumns() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void refreshVisibility() {
         // The one time input: an outer section that was not seen for OUTER_GRACE_TICKS leaves the ring.
         if (this.tickCount >= this.visibilityExpiryTick) {
             this.markVisibilityDirty();
         }
-        // Every VISIBILITY_SEARCH_TICKS: a search is a flood fill over the outer ring plus a far-ring pass, so input
-        // changes (markVisibilityDirty) wait for the next search instead of each starting one. A search reaches only
-        // through installed sections, so each search reaches one layer further than the last.
+        // Every VISIBILITY_SEARCH_TICKS when an input changed (or far-ring metadata is still pending):
+        // a search is a flood fill over the outer ring plus a far-ring pass, so input changes wait for
+        // the next search instead of each starting one, and an idle view runs no searches.
         boolean due = this.tickCount - this.visibilityRefreshTick >= VISIBILITY_SEARCH_TICKS;
-        if (this.viewRingStates.isEmpty() || !due) {
+        if (this.viewRingStates.isEmpty() || !due || (!this.visibilityDirty && !this.hasPendingFarColumns())) {
             return;
         }
         this.visibilityRefreshTick = this.tickCount;
@@ -4463,7 +4526,8 @@ public final class SectionRuntime {
             ViewRingState state = entry.getValue();
             ViewRings rings = state.rings();
             it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap depths = VisibilityOrder.depths(
-                    state.center(), rings.outer(), verticalRadius(rings.outer(), sectionsCount), world);
+                    state.center(), rings.outer(), verticalRadius(rings.outer(), sectionsCount), world,
+                    this.visibilityScratch);
             if (single) {
                 depths.defaultReturnValue(Integer.MAX_VALUE);
                 merged = depths;
@@ -4630,16 +4694,21 @@ public final class SectionRuntime {
             long rank = depth == 0 ? 0L : depth == Integer.MAX_VALUE ? 2L : 1L;
             keys[index] = rank << 32 | Math.min((long) (best * 16.0), 0xFFFFFFFFL);
         }
-        Integer[] indices = new Integer[order.length];
-        for (int index = 0; index < indices.length; index++) {
-            indices[index] = index;
+        if (order.length > 1) {
+            it.unimi.dsi.fastutil.Arrays.quickSort(
+                    0,
+                    order.length,
+                    (first, second) -> Long.compare(keys[first], keys[second]),
+                    (first, second) -> {
+                        long tmpPos = order[first];
+                        order[first] = order[second];
+                        order[second] = tmpPos;
+                        long tmpKey = keys[first];
+                        keys[first] = keys[second];
+                        keys[second] = tmpKey;
+                    });
         }
-        java.util.Arrays.sort(indices, (first, second) -> Long.compare(keys[first], keys[second]));
-        long[] sorted = new long[order.length];
-        for (int index = 0; index < indices.length; index++) {
-            sorted[index] = order[indices[index]];
-        }
-        return sorted;
+        return order;
     }
 
     private boolean isGenerationPending(long pos) {
@@ -4723,6 +4792,93 @@ public final class SectionRuntime {
                     distances[right] = distance;
                 });
         return ordered;
+    }
+
+    /**
+     * Applies a tick's section level transitions. Multi-section dematerializations in the same column
+     * are grouped so tick/block-entity captures scan each column's containers at most once, while
+     * preserving nearest-player-first ordering for loads and generation requests.
+     */
+    private void applyChangedBatch(Set<Long> changed) {
+        long[] ordered = this.nearestPlayerFirst(changed);
+        Long2ObjectOpenHashMap<LongOpenHashSet> dematsByChunk = null;
+        for (long pos : ordered) {
+            SectionHolder holder = this.sectionMap.getSection(pos);
+            if (holder == null || holder.getTicketLevel() <= SectionLevel.FULL_SECTION_LEVEL) {
+                continue;
+            }
+            long chunkKey = SectionPosKey.chunkKey(pos);
+            ColumnStore column = this.columns.get(chunkKey);
+            if (column == null || !this.isSectionMaterialized(pos, column)) {
+                continue;
+            }
+            if (dematsByChunk == null) {
+                dematsByChunk = new Long2ObjectOpenHashMap<>();
+            }
+            dematsByChunk.computeIfAbsent(chunkKey, ignored -> new LongOpenHashSet()).add(pos);
+        }
+
+        if (dematsByChunk == null) {
+            for (long pos : ordered) {
+                this.applyChangedLevel(pos);
+            }
+            return;
+        }
+
+        // Batch-capture columns that have 2+ dematerializing sections AND non-empty tick/BE state.
+        Long2ObjectOpenHashMap<ColumnCaptureBatch> batches = null;
+        for (Long2ObjectMap.Entry<LongOpenHashSet> entry : dematsByChunk.long2ObjectEntrySet()) {
+            LongOpenHashSet sections = entry.getValue();
+            if (sections.size() < 2) {
+                continue;
+            }
+            ColumnStore column = this.columns.get(entry.getLongKey());
+            if (column == null) {
+                continue;
+            }
+            LevelChunk chunk = column.getChunk();
+            if (chunk.getBlockTicks().count() == 0
+                    && chunk.getFluidTicks().count() == 0
+                    && chunk.getBlockEntities().isEmpty()
+                    && ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().isEmpty()) {
+                continue;
+            }
+            ColumnCaptureBatch batch = this.captureColumnBatch(chunk, sections);
+            if (batch != null) {
+                if (batches == null) {
+                    batches = new Long2ObjectOpenHashMap<>();
+                }
+                batches.put(entry.getLongKey(), batch);
+            }
+        }
+
+        if (batches == null) {
+            for (long pos : ordered) {
+                this.applyChangedLevel(pos);
+            }
+            return;
+        }
+
+        ColumnCaptureBatch previous = COLUMN_CAPTURE.get();
+        try {
+            for (long pos : ordered) {
+                ColumnCaptureBatch batch = batches.get(SectionPosKey.chunkKey(pos));
+                if (batch != null) {
+                    COLUMN_CAPTURE.set(batch);
+                } else if (previous == null) {
+                    COLUMN_CAPTURE.remove();
+                } else {
+                    COLUMN_CAPTURE.set(previous);
+                }
+                this.applyChangedLevel(pos);
+            }
+        } finally {
+            if (previous == null) {
+                COLUMN_CAPTURE.remove();
+            } else {
+                COLUMN_CAPTURE.set(previous);
+            }
+        }
     }
 
     private void applyChangedLevel(long pos) {
@@ -6135,11 +6291,9 @@ public final class SectionRuntime {
             return true;
         }
 
-        if (this.level.getLightEngine() instanceof SectionLightEngineAccess access
-                && access.maxy$hasPendingWork()) {
-            return false;
-        }
-
+        // Section-local light readiness (matching isNetworkLightReady): do not stall unrelated
+        // sections on a global light-engine backlog once this column's sky flush ran and this
+        // section's own sky DataLayer is present.
         LayerLightEventListener skyLight = this.level.getLightEngine().getLayerListener(LightLayer.SKY);
         if (skyLight == null) {
             return true;
@@ -7818,9 +7972,9 @@ public final class SectionRuntime {
     }
 
     private void extractBlockEntities(LevelChunk chunk, long sectionPos, SectionData data) {
-        List<BlockPos> extracted = new ArrayList<>();
         LongOpenHashSet indexed = this.blockEntitiesBySection.get(sectionPos);
-        if (indexed != null) {
+        if (indexed != null && !indexed.isEmpty()) {
+            List<BlockPos> extracted = null;
             for (long packedPos : indexed) {
                 BlockPos blockPos = BlockPos.of(packedPos);
                 BlockEntity blockEntity = ((ChunkAccessAccessor) chunk)
@@ -7830,20 +7984,29 @@ public final class SectionRuntime {
                     continue;
                 }
 
+                BlockPos immutablePos = blockPos.immutable();
                 data.putBlockEntity(
-                        blockPos.immutable(),
+                        immutablePos,
                         blockEntity.saveWithFullMetadata(this.level.registryAccess()));
-                extracted.add(blockPos.immutable());
+                if (extracted == null) {
+                    extracted = new ArrayList<>();
+                }
+                extracted.add(immutablePos);
+            }
+
+            if (extracted != null) {
+                for (BlockPos blockPos : extracted) {
+                    chunk.removeBlockEntity(blockPos);
+                    this.unindexBlockEntity(blockPos);
+                }
             }
         }
 
-        for (BlockPos blockPos : extracted) {
-            chunk.removeBlockEntity(blockPos);
-            this.unindexBlockEntity(blockPos);
+        Map<BlockPos, CompoundTag> pending = ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities();
+        if (pending.isEmpty()) {
+            return;
         }
-
-        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
-                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator = pending.entrySet().iterator();
         while (iterator.hasNext()) {
             Map.Entry<BlockPos, CompoundTag> entry = iterator.next();
             BlockPos blockPos = entry.getKey();
@@ -7860,8 +8023,11 @@ public final class SectionRuntime {
     }
 
     private void discardPendingBlockEntities(LevelChunk chunk, long sectionPos) {
-        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator =
-                ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities().entrySet().iterator();
+        Map<BlockPos, CompoundTag> pending = ((ChunkAccessAccessor) chunk).maxy$getPendingBlockEntities();
+        if (pending.isEmpty()) {
+            return;
+        }
+        Iterator<Map.Entry<BlockPos, CompoundTag>> iterator = pending.entrySet().iterator();
         while (iterator.hasNext()) {
             BlockPos blockPos = iterator.next().getKey();
             if (SectionPos.asLong(blockPos) == sectionPos) {
