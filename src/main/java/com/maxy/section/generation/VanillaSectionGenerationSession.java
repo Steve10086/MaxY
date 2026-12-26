@@ -1195,6 +1195,10 @@ public final class VanillaSectionGenerationSession {
     // from NOISE or later): only then biomeAtQuart reads them instead of sampling.
     private boolean targetBiomesFilled;
 
+    boolean targetBiomesFilled() {
+        return this.targetBiomesFilled;
+    }
+
     public void fillTargetSectionBiomes() {
         this.targetBiomesFilled = true;
         int quartX = SectionPos.x(this.sectionPos) * 4;

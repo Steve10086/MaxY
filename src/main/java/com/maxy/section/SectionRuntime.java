@@ -2807,6 +2807,11 @@ public final class SectionRuntime {
         return column != null && this.isSectionMaterialized(pos, column);
     }
 
+    public boolean isSectionMaterialized(LevelChunk chunk, long pos) {
+        ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
+        return index != null && index.isMaterialized(pos);
+    }
+
     public BitSet snapshotLoadedSections(LevelChunk chunk) {
         ColumnSectionIndex index = this.columnSections.get(chunk.getPos().toLong());
         return index == null ? new BitSet() : index.materializedIndexes(chunk);
@@ -8322,22 +8327,18 @@ public final class SectionRuntime {
             return false;
         }
 
-        BitSet loadedSections = this.snapshotLoadedSections(chunk);
-        for (int index = loadedSections.nextSetBit(0);
-                index >= 0;
-                index = loadedSections.nextSetBit(index + 1)) {
-            LevelChunkSection section = chunk.getSection(index);
-            if (section == null || section.hasOnlyAir()) {
-                continue;
-            }
-
-            int sectionY = chunk.getSectionYFromSectionIndex(index);
-            if (skyLight.getDataLayerData(SectionPos.of(chunk.getPos(), sectionY)) == null) {
-                return true;
-            }
+        ColumnSectionIndex columnIndex = this.columnSections.get(chunk.getPos().toLong());
+        if (columnIndex == null || columnIndex.materializedSize() == 0) {
+            return false;
         }
 
-        return false;
+        return columnIndex.anyMaterialized(pos -> {
+            int sectionY = SectionPos.y(pos);
+            LevelChunkSection section = ColumnSections.peek(chunk, sectionY);
+            return section != null
+                    && !section.hasOnlyAir()
+                    && skyLight.getDataLayerData(SectionPos.of(chunk.getPos(), sectionY)) == null;
+        });
     }
 
     private static int sectionIndex(ChunkAccess chunk, int sectionY) {

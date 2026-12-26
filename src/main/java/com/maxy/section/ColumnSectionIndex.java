@@ -74,6 +74,16 @@ public final class ColumnSectionIndex {
         }
     }
 
+    public boolean anyMaterialized(java.util.function.LongPredicate predicate) {
+        LongIterator iterator = this.materialized.iterator();
+        while (iterator.hasNext()) {
+            if (predicate.test(iterator.nextLong())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public BitSet materializedIndexes(ChunkAccess chunk) {
         BitSet indexes = new BitSet();
         LongIterator iterator = this.materialized.iterator();

@@ -203,11 +203,12 @@ public final class DeepBands {
      * instead), so the deepened layers above the bottom carry no lava lakes.
      */
     public static Aquifer.FluidPicker fluid(int seaLevel, Aquifer.FluidStatus sea, int worldBottom) {
+        Aquifer.FluidStatus bottomLava = new Aquifer.FluidStatus(worldBottom + LAVA, Blocks.LAVA.defaultBlockState());
         return (x, y, z) -> {
             if (y < 0 && y < seaLevel) {
                 int bandBottom = Math.floorDiv(y, BAND) * BAND;
                 if (bandBottom == worldBottom && y < bandBottom + LAVA) {
-                    return new Aquifer.FluidStatus(bandBottom + LAVA, Blocks.LAVA.defaultBlockState());
+                    return bottomLava;
                 }
             }
             return sea;

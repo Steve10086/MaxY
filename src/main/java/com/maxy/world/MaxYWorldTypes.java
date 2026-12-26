@@ -1,7 +1,9 @@
 package com.maxy.world;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 
 import javax.annotation.Nullable;
 
@@ -93,11 +95,24 @@ public final class MaxYWorldTypes {
             DeferredRegister.create(Registries.BIOME_SOURCE, MaxYMod.MODID);
     private static final DeferredRegister<MapCodec<? extends DensityFunction>> DENSITY_FUNCTION_TYPES =
             DeferredRegister.create(Registries.DENSITY_FUNCTION_TYPE, MaxYMod.MODID);
-    private static final Map<NoiseGeneratorSettings, Tiers> BY_SETTINGS = new ConcurrentHashMap<>();
-    /** World 2's settings: abysses (pits, mountain rings, their aquifer and carver rules). */
-    private static final java.util.Set<NoiseGeneratorSettings> ABYSS_SETTINGS = ConcurrentHashMap.newKeySet();
-    /** Settings generated with the deep bands: World 2's and every deep world's ({@code maxy:deep_*}). */
-    private static final java.util.Set<NoiseGeneratorSettings> DEEP_SETTINGS = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Identity-keyed snapshot of the bound settings instances: {@link NoiseGeneratorSettings} is a
+     * record containing the entire {@code NoiseRouter} and {@code SurfaceRules} trees, so structural
+     * {@code hashCode()} in a normal {@code HashMap}/{@code ConcurrentHashMap} recursively hashes
+     * thousands of AST nodes on every lookup. Rebuilt once at server start in {@link #bind}.
+     */
+    private record SettingsBindings(
+            IdentityHashMap<NoiseGeneratorSettings, Tiers> tiersBySettings,
+            Set<NoiseGeneratorSettings> abyssSettings,
+            Set<NoiseGeneratorSettings> deepSettings) {
+        static final SettingsBindings EMPTY = new SettingsBindings(
+                new IdentityHashMap<>(),
+                Collections.newSetFromMap(new IdentityHashMap<>()),
+                Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static volatile SettingsBindings bindings = SettingsBindings.EMPTY;
 
     static {
         BIOME_SOURCES.register("tiered", () -> TieredBiomeSource.CODEC);
@@ -118,14 +133,14 @@ public final class MaxYWorldTypes {
      * the world seed, and World 2's column window.
      */
     public static void bind(RegistryAccess registries, long seed) {
-        BY_SETTINGS.clear();
-        ABYSS_SETTINGS.clear();
-        DEEP_SETTINGS.clear();
+        IdentityHashMap<NoiseGeneratorSettings, Tiers> bySettings = new IdentityHashMap<>();
+        Set<NoiseGeneratorSettings> abyssSettings = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<NoiseGeneratorSettings> deepSettings = Collections.newSetFromMap(new IdentityHashMap<>());
         var noiseSettings = registries.registryOrThrow(Registries.NOISE_SETTINGS);
-        noiseSettings.getOptional(LAYERED).ifPresent(settings -> BY_SETTINGS.put(settings, LAYERED_TIERS));
+        noiseSettings.getOptional(LAYERED).ifPresent(settings -> bySettings.put(settings, LAYERED_TIERS));
         noiseSettings.getOptional(ABYSS).ifPresent(settings -> {
-            ABYSS_SETTINGS.add(settings);
-            DEEP_SETTINGS.add(settings);
+            abyssSettings.add(settings);
+            deepSettings.add(settings);
             com.maxy.api.MaxYApi.registerColumnNoiseWindow(ABYSS, abyssWindow(settings));
             com.maxy.api.MaxYApi.registerFarSections(ABYSS, MaxYWorldTypes::abyssFarSections);
         });
@@ -133,11 +148,12 @@ public final class MaxYWorldTypes {
         for (var entry : noiseSettings.entrySet()) {
             ResourceLocation id = entry.getKey().location();
             if (MaxYMod.MODID.equals(id.getNamespace()) && id.getPath().startsWith(DEEP_PREFIX)) {
-                DEEP_SETTINGS.add(entry.getValue());
+                deepSettings.add(entry.getValue());
                 com.maxy.api.MaxYApi.registerColumnNoiseWindow(entry.getKey(),
                         com.maxy.section.generation.VanillaColumnWindows.overworldLike(entry.getValue()));
             }
         }
+        bindings = new SettingsBindings(bySettings, abyssSettings, deepSettings);
         Abyss.bind(seed);
     }
 
@@ -146,12 +162,12 @@ public final class MaxYWorldTypes {
 
     /** Whether {@code settings} are World 2's (its abysses apply). */
     public static boolean isAbyss(NoiseGeneratorSettings settings) {
-        return ABYSS_SETTINGS.contains(settings);
+        return settings != null && bindings.abyssSettings().contains(settings);
     }
 
     /** Whether {@code settings} generate the deep bands below vanilla's minimum (World 2, or a deep world). */
     public static boolean isDeep(NoiseGeneratorSettings settings) {
-        return DEEP_SETTINGS.contains(settings);
+        return settings != null && bindings.deepSettings().contains(settings);
     }
 
     /** Whether {@code level} is World 2, by its dimension type id (both sides, any LevelReader). */
@@ -263,7 +279,7 @@ public final class MaxYWorldTypes {
 
     @Nullable
     public static Tiers tiers(NoiseGeneratorSettings settings) {
-        return BY_SETTINGS.get(settings);
+        return settings == null ? null : bindings.tiersBySettings().get(settings);
     }
 
     /**

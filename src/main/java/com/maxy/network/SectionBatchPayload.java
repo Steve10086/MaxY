@@ -1,6 +1,6 @@
 package com.maxy.network;
 
-import java.util.BitSet;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +11,8 @@ import com.maxy.section.SectionRuntime;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -120,34 +122,43 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
 
     private static byte[] encodeColumn(ServerLevel level, SectionRuntime runtime, LevelChunk chunk, Set<Long> changed) {
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
-        buffer.writeVarInt(chunk.getPos().x);
-        buffer.writeVarInt(chunk.getPos().z);
+        int chunkX = chunk.getPos().x;
+        int chunkZ = chunk.getPos().z;
+        int sectionsCount = chunk.getSectionsCount();
+        buffer.writeVarInt(chunkX);
+        buffer.writeVarInt(chunkZ);
 
-        var heightmaps = chunk.getHeightmaps().stream()
-                .filter(entry -> entry.getKey().sendToClient())
-                .toList();
+        List<Map.Entry<Heightmap.Types, Heightmap>> heightmaps = new ArrayList<>(4);
+        for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
+            if (entry.getKey().sendToClient()) {
+                heightmaps.add(entry);
+            }
+        }
         buffer.writeVarInt(heightmaps.size());
-        for (Map.Entry<Heightmap.Types, Heightmap> entry : heightmaps) {
+        for (int i = 0; i < heightmaps.size(); i++) {
+            Map.Entry<Heightmap.Types, Heightmap> entry = heightmaps.get(i);
             buffer.writeVarInt(entry.getKey().ordinal());
             buffer.writeLongArray(entry.getValue().getRawData());
         }
 
-        BitSet loaded = runtime.snapshotLoadedSections(chunk);
         LayerLightEventListener sky = level.getLightEngine().getLayerListener(LightLayer.SKY);
         LayerLightEventListener block = level.getLightEngine().getLayerListener(LightLayer.BLOCK);
-        List<Long> positions = changed.stream()
-                .filter(pos -> SectionPos.x(pos) == chunk.getPos().x && SectionPos.z(pos) == chunk.getPos().z)
-                .filter(pos -> {
-                    int index = chunk.getSectionIndexFromSectionY(SectionPos.y(pos));
-                    return index >= 0 && index < chunk.getSectionsCount();
-                })
-                .toList();
+        LongArrayList positions = new LongArrayList(changed.size());
+        for (long pos : changed) {
+            if (SectionPos.x(pos) == chunkX && SectionPos.z(pos) == chunkZ) {
+                int index = chunk.getSectionIndexFromSectionY(SectionPos.y(pos));
+                if (index >= 0 && index < sectionsCount) {
+                    positions.add(pos);
+                }
+            }
+        }
         buffer.writeVarInt(positions.size());
-        for (long pos : positions) {
+        FriendlyByteBuf sectionScratch = null;
+        for (int i = 0; i < positions.size(); i++) {
+            long pos = positions.getLong(i);
             int sectionY = SectionPos.y(pos);
-            int index = chunk.getSectionIndexFromSectionY(sectionY);
             LevelChunkSection held = com.maxy.section.ColumnSections.peek(chunk, sectionY);
-            boolean isLoaded = loaded.get(index) && held != null;
+            boolean isLoaded = held != null && runtime.isSectionMaterialized(chunk, pos);
             SectionPos sectionPos = SectionPos.of(pos);
             DataLayer skyLayer = isLoaded && sky != null ? sky.getDataLayerData(sectionPos) : null;
             DataLayer blockLayer = isLoaded && block != null ? block.getDataLayerData(sectionPos) : null;
@@ -157,10 +168,14 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
             buffer.writeVarInt(sectionY);
             buffer.writeByte(flags);
             if (isLoaded) {
-                FriendlyByteBuf sectionBytes = new FriendlyByteBuf(Unpooled.buffer());
-                held.write(sectionBytes);
-                buffer.writeVarInt(sectionBytes.readableBytes());
-                buffer.writeBytes(sectionBytes);
+                if (sectionScratch == null) {
+                    sectionScratch = new FriendlyByteBuf(Unpooled.buffer(256));
+                } else {
+                    sectionScratch.clear();
+                }
+                held.write(sectionScratch);
+                buffer.writeVarInt(sectionScratch.readableBytes());
+                buffer.writeBytes(sectionScratch);
             }
             if ((flags & SKY) != 0) {
                 buffer.writeBytes(skyLayer.getData());
@@ -170,16 +185,30 @@ public record SectionBatchPayload(byte[] data) implements CustomPacketPayload {
             }
         }
 
-        List<BlockEntity> blockEntities = chunk.getBlockEntities().values().stream()
-                .filter(entity -> positions.contains(SectionPos.asLong(entity.getBlockPos())))
-                .toList();
-        buffer.writeVarInt(blockEntities.size());
-        for (BlockEntity entity : blockEntities) {
-            BlockPos pos = entity.getBlockPos();
-            buffer.writeLong(pos.asLong());
-            buffer.writeVarInt(BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(entity.getType()));
-            CompoundTag tag = entity.getUpdateTag(level.registryAccess());
-            buffer.writeNbt(tag);
+        Map<BlockPos, BlockEntity> allBlockEntities = chunk.getBlockEntities();
+        if (allBlockEntities.isEmpty() || positions.isEmpty()) {
+            buffer.writeVarInt(0);
+        } else {
+            LongOpenHashSet positionSet = positions.size() > 4 ? new LongOpenHashSet(positions) : null;
+            List<BlockEntity> blockEntities = new ArrayList<>();
+            for (BlockEntity entity : allBlockEntities.values()) {
+                long beSection = SectionPos.asLong(entity.getBlockPos());
+                boolean match = positionSet != null
+                        ? positionSet.contains(beSection)
+                        : positions.contains(beSection);
+                if (match) {
+                    blockEntities.add(entity);
+                }
+            }
+            buffer.writeVarInt(blockEntities.size());
+            for (int i = 0; i < blockEntities.size(); i++) {
+                BlockEntity entity = blockEntities.get(i);
+                BlockPos pos = entity.getBlockPos();
+                buffer.writeLong(pos.asLong());
+                buffer.writeVarInt(BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(entity.getType()));
+                CompoundTag tag = entity.getUpdateTag(level.registryAccess());
+                buffer.writeNbt(tag);
+            }
         }
 
         byte[] bytes = new byte[buffer.readableBytes()];

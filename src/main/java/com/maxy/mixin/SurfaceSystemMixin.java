@@ -1,6 +1,11 @@
 package com.maxy.mixin;
 
+import java.lang.reflect.RecordComponent;
+import java.util.IdentityHashMap;
+import java.util.List;
+
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
@@ -100,12 +105,89 @@ public abstract class SurfaceSystemMixin {
         return chunk instanceof VanillaSectionTargetChunkAccess target ? target.seededWaterHeight(value) : value;
     }
 
+    @Unique
+    private static final String MAXY$VANILLA_RULES_PREFIX = "net.minecraft.world.level.levelgen.SurfaceRules$";
+    @Unique
+    private static final IdentityHashMap<SurfaceRules.RuleSource, Boolean> MAXY$PURE_VANILLA_RULES =
+            new IdentityHashMap<>();
+    @Unique
+    private static volatile SurfaceRules.RuleSource maxy$lastPureVanillaRule;
+
+    /**
+     * Checks once per {@link SurfaceRules.RuleSource} instance (by identity, never calling
+     * structural {@code hashCode()}) whether the entire rule/condition tree consists strictly of
+     * vanilla {@code SurfaceRules} types. Pure-vanilla surface rules touch {@code noiseChunk} only
+     * through {@code preliminarySurfaceLevel}, which {@link SurfaceContextSharedNoiseMixin} already
+     * synchronizes, so sections of the same column can run {@code buildSurface} in parallel.
+     * Any modded rule or condition (e.g. Lithostitched's {@code SampleDensityCondition}) falls back
+     * to the column-wide {@code synchronized (noiseChunk)} monitor.
+     */
+    @Unique
+    private static boolean maxy$isPureVanillaRules(SurfaceRules.RuleSource ruleSource) {
+        if (ruleSource == maxy$lastPureVanillaRule) {
+            return true;
+        }
+        synchronized (MAXY$PURE_VANILLA_RULES) {
+            Boolean cached = MAXY$PURE_VANILLA_RULES.get(ruleSource);
+            if (cached != null) {
+                if (cached) {
+                    maxy$lastPureVanillaRule = ruleSource;
+                }
+                return cached;
+            }
+            boolean pure = maxy$checkPureVanillaNode(ruleSource);
+            MAXY$PURE_VANILLA_RULES.put(ruleSource, pure);
+            if (pure) {
+                maxy$lastPureVanillaRule = ruleSource;
+            }
+            return pure;
+        }
+    }
+
+    @Unique
+    private static boolean maxy$checkPureVanillaNode(Object node) {
+        if (node == null) {
+            return true;
+        }
+        if (node instanceof List<?> list) {
+            for (int i = 0; i < list.size(); i++) {
+                if (!maxy$checkPureVanillaNode(list.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!(node instanceof SurfaceRules.RuleSource) && !(node instanceof SurfaceRules.ConditionSource)) {
+            return true;
+        }
+        Class<?> cls = node.getClass();
+        if (!cls.getName().startsWith(MAXY$VANILLA_RULES_PREFIX)) {
+            return false;
+        }
+        if (cls.isRecord()) {
+            for (RecordComponent component : cls.getRecordComponents()) {
+                try {
+                    java.lang.reflect.Method accessor = component.getAccessor();
+                    accessor.setAccessible(true);
+                    Object child = accessor.invoke(node);
+                    if (!maxy$checkPureVanillaNode(child)) {
+                        return false;
+                    }
+                } catch (ReflectiveOperationException exception) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /**
      * The section SURFACE passes of one column share its NoiseChunk and run on different worker
-     * threads. Surface rule conditions can sample density functions on it (Lithostitched's
-     * SampleDensityCondition), whose caches are not thread-safe, so the whole pass holds the chunk's
-     * monitor. Columns stay parallel; only the passes of one column wait for each other.
-     * ponytail: column-wide lock; per-density-function locks if SURFACE throughput matters.
+     * threads. Vanilla surface rules only touch the shared NoiseChunk in
+     * {@code preliminarySurfaceLevel} (synchronized by {@link SurfaceContextSharedNoiseMixin}), so
+     * they run concurrently across sections of the same column. Modded surface rule conditions can
+     * sample density functions on the shared NoiseChunk (e.g. Lithostitched's
+     * {@code SampleDensityCondition}) and therefore take the column-wide monitor.
      */
     @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "buildSurface")
     private void maxy$serialiseSharedNoise(
@@ -118,6 +200,10 @@ public abstract class SurfaceSystemMixin {
             NoiseChunk noiseChunk,
             SurfaceRules.RuleSource ruleSource,
             Operation<Void> original) {
+        if (maxy$isPureVanillaRules(ruleSource)) {
+            original.call(randomState, biomeManager, biomes, useLegacyRandomSource, context, chunk, noiseChunk, ruleSource);
+            return;
+        }
         synchronized (noiseChunk) {
             original.call(randomState, biomeManager, biomes, useLegacyRandomSource, context, chunk, noiseChunk, ruleSource);
         }

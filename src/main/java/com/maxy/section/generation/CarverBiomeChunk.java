@@ -36,6 +36,8 @@ final class CarverBiomeChunk extends ProtoChunk {
 
     private final Map<Long, BiomeGenerationSettings> cache;
     private long selectedChunk;
+    private long lastChunk = Long.MIN_VALUE;
+    private BiomeGenerationSettings lastSettings;
 
     CarverBiomeChunk(ChunkPos pos, Registry<Biome> biomes, RandomState randomState) {
         super(
@@ -54,9 +56,15 @@ final class CarverBiomeChunk extends ProtoChunk {
 
     @Override
     public BiomeGenerationSettings carverBiome(Supplier<BiomeGenerationSettings> supplier) {
+        long chunk = this.selectedChunk;
+        if (chunk == this.lastChunk && this.lastSettings != null) {
+            return this.lastSettings;
+        }
         // Lock-free: 24 workers hit this 289 times per section; a synchronized LRU serialized them.
-        BiomeGenerationSettings cached = this.cache.get(this.selectedChunk);
+        BiomeGenerationSettings cached = this.cache.get(chunk);
         if (cached != null) {
+            this.lastChunk = chunk;
+            this.lastSettings = cached;
             return cached;
         }
         BiomeGenerationSettings settings = supplier.get();
@@ -64,7 +72,9 @@ final class CarverBiomeChunk extends ProtoChunk {
             // ponytail: wholesale clear instead of LRU; values are cheap to recompute.
             this.cache.clear();
         }
-        this.cache.put(this.selectedChunk, settings);
+        this.cache.put(chunk, settings);
+        this.lastChunk = chunk;
+        this.lastSettings = settings;
         return settings;
     }
 }

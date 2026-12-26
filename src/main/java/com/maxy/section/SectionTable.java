@@ -18,7 +18,25 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * the set changes through the snapshot.</p>
  */
 public final class SectionTable {
-    private record Snapshot(int[] ys, LevelChunkSection[] sections) {
+    private static final class Snapshot {
+        final int[] ys;
+        final LevelChunkSection[] sections;
+        final int baseY;
+        final boolean contiguous;
+
+        Snapshot(int[] ys, LevelChunkSection[] sections) {
+            this.ys = ys;
+            this.sections = sections;
+            int len = ys.length;
+            if (len > 0) {
+                this.baseY = ys[0];
+                // Strictly sorted unique Ys are contiguous iff last - first == length - 1.
+                this.contiguous = (ys[len - 1] - this.baseY) == (len - 1);
+            } else {
+                this.baseY = 0;
+                this.contiguous = false;
+            }
+        }
     }
 
     private static final Snapshot EMPTY = new Snapshot(new int[0], new LevelChunkSection[0]);
@@ -29,6 +47,10 @@ public final class SectionTable {
     @Nullable
     public LevelChunkSection get(int sectionY) {
         Snapshot current = this.snapshot;
+        if (current.contiguous) {
+            int slot = sectionY - current.baseY;
+            return slot >= 0 && slot < current.sections.length ? current.sections[slot] : null;
+        }
         int slot = Arrays.binarySearch(current.ys, sectionY);
         return slot >= 0 ? current.sections[slot] : null;
     }

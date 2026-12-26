@@ -67,6 +67,10 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 public final class VanillaSectionFeatureDecoration {
     private static final Map<ChunkGenerator, List<FeatureSorter.StepFeatureData>> FEATURES_PER_STEP =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Registry<Structure>, Map<Integer, List<Structure>>> STRUCTURES_BY_STEP =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<ChunkGenerator, Map<Holder<Biome>, Set<PlacedFeature>>> BIOME_FEATURES =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private static final int CHUNK_BIOME_CACHE_SIZE = 4096;
     private static final Map<ChunkBiomeKey, Set<Holder<Biome>>> CHUNK_BIOMES =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -99,8 +103,7 @@ public final class VanillaSectionFeatureDecoration {
         Registry<Structure> structureRegistry = this.session.level()
                 .registryAccess()
                 .registryOrThrow(Registries.STRUCTURE);
-        Map<Integer, List<Structure>> structuresByStep = structureRegistry.stream()
-                .collect(Collectors.groupingBy(structure -> structure.step().ordinal()));
+        Map<Integer, List<Structure>> structuresByStep = structuresByStep(structureRegistry);
 
         // Section-band pass: features place only positions inside this section, structures are
         // clipped to it, afterPlace runs once per column (see SectionDecorationContext).
@@ -304,15 +307,44 @@ public final class VanillaSectionFeatureDecoration {
 
     /** The placed features of the biomes around this section's band (decorationBiomes), every step. */
     private Set<PlacedFeature> bandFeatures() {
+        Set<Holder<Biome>> biomes = this.decorationBiomes(this.session.chunk().getPos());
+        if (biomes.isEmpty()) {
+            return Set.of();
+        }
+        Map<Holder<Biome>, Set<PlacedFeature>> perBiome = biomeFeatures(this.session.generator());
+        if (biomes.size() == 1) {
+            Holder<Biome> only = biomes.iterator().next();
+            return perBiome.computeIfAbsent(only, biome -> computeBiomeFeatures(this.session.generator(), biome));
+        }
         Set<PlacedFeature> features = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Holder<Biome> biome : this.decorationBiomes(this.session.chunk().getPos())) {
-            for (var step : this.session.generator().getBiomeGenerationSettings(biome).features()) {
-                for (Holder<PlacedFeature> feature : step) {
-                    features.add(feature.value());
-                }
+        for (Holder<Biome> biome : biomes) {
+            features.addAll(perBiome.computeIfAbsent(biome, b -> computeBiomeFeatures(this.session.generator(), b)));
+        }
+        return features;
+    }
+
+    private static Map<Holder<Biome>, Set<PlacedFeature>> biomeFeatures(ChunkGenerator generator) {
+        synchronized (BIOME_FEATURES) {
+            return BIOME_FEATURES.computeIfAbsent(generator, ignored -> new java.util.concurrent.ConcurrentHashMap<>());
+        }
+    }
+
+    private static Set<PlacedFeature> computeBiomeFeatures(ChunkGenerator generator, Holder<Biome> biome) {
+        Set<PlacedFeature> features = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var step : generator.getBiomeGenerationSettings(biome).features()) {
+            for (Holder<PlacedFeature> feature : step) {
+                features.add(feature.value());
             }
         }
         return features;
+    }
+
+    private static Map<Integer, List<Structure>> structuresByStep(Registry<Structure> registry) {
+        synchronized (STRUCTURES_BY_STEP) {
+            return STRUCTURES_BY_STEP.computeIfAbsent(
+                    registry,
+                    key -> key.stream().collect(Collectors.groupingBy(structure -> structure.step().ordinal())));
+        }
     }
 
     /** The column's feature plan, started by the first section of the column that asks (see ColumnFeaturePlan#request). */
@@ -428,18 +460,51 @@ public final class VanillaSectionFeatureDecoration {
         if (!(this.session.generator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator)) {
             return this.sampleDecorationBiomes(targetChunk);
         }
-        int bandMinQuart = QuartPos.fromBlock(SectionPos.sectionToBlockCoord(this.session.sectionY())) - 1;
-        int bandMaxQuart = bandMinQuart + 4 + 1;
+        int sectionY = this.session.sectionY();
+        int bandMinQuart = (sectionY << 2) - 1;
+        int bandMaxQuart = bandMinQuart + 5;
         int[] noiseRange = this.decorationQuartRange();
         int minQuartY = Math.max(bandMinQuart, noiseRange[0]);
         int maxQuartY = Math.min(bandMaxQuart, noiseRange[1]);
         Set<Holder<Biome>> biomes = new ObjectArraySet<>();
-        int minQuartX = QuartPos.fromBlock(targetChunk.getMinBlockX()) - 4;
-        int minQuartZ = QuartPos.fromBlock(targetChunk.getMinBlockZ()) - 4;
-        for (int quartY = minQuartY; quartY <= maxQuartY; quartY++) {
-            for (int quartZ = minQuartZ; quartZ < minQuartZ + 12; quartZ++) {
-                for (int quartX = minQuartX; quartX < minQuartX + 12; quartX++) {
-                    biomes.add(this.region.getNoiseBiome(quartX, quartY, quartZ));
+        int targetX = targetChunk.x;
+        int targetZ = targetChunk.z;
+        int minSectionY = minQuartY >> 2;
+        int maxSectionY = maxQuartY >> 2;
+        for (int sy = minSectionY; sy <= maxSectionY; sy++) {
+            int qyStart = Math.max(minQuartY, sy << 2);
+            int qyEnd = Math.min(maxQuartY, (sy << 2) + 3);
+            boolean fullSectionY = (qyStart == (sy << 2)) && (qyEnd == (sy << 2) + 3);
+            for (int dz = -1; dz <= 1; dz++) {
+                int sz = targetZ + dz;
+                int baseQz = sz << 2;
+                for (int dx = -1; dx <= 1; dx++) {
+                    int sx = targetX + dx;
+                    net.minecraft.world.level.chunk.LevelChunkSection section =
+                            this.region.peekBiomeSection(sx, sy, sz);
+                    if (section != null) {
+                        if (fullSectionY) {
+                            section.getBiomes().getAll(biomes::add);
+                        } else {
+                            for (int qy = qyStart; qy <= qyEnd; qy++) {
+                                int ly = qy & 3;
+                                for (int lz = 0; lz < 4; lz++) {
+                                    for (int lx = 0; lx < 4; lx++) {
+                                        biomes.add(section.getNoiseBiome(lx, ly, lz));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        int baseQx = sx << 2;
+                        for (int qy = qyStart; qy <= qyEnd; qy++) {
+                            for (int lz = 0; lz < 4; lz++) {
+                                for (int lx = 0; lx < 4; lx++) {
+                                    biomes.add(this.session.biomeAtQuart(baseQx + lx, qy, baseQz + lz));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

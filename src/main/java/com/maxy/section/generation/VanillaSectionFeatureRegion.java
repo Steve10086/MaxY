@@ -494,26 +494,34 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         return this.reader.worldMaxY() - this.reader.worldMinY();
     }
 
-    @Override
-    public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
-        // Inside the 3x3x3 window the CARVERS snapshots hold these biomes already (filled from the
-        // same source at NOISE): reading them spares sampling the climate for every biome check.
-        int sectionX = quartX >> 2;
-        int sectionY = quartY >> 2;
-        int sectionZ = quartZ >> 2;
+    @Nullable
+    LevelChunkSection peekBiomeSection(int sectionX, int sectionY, int sectionZ) {
+        if (sectionX == this.targetPos.x && sectionZ == this.targetPos.z && sectionY == this.targetSectionY) {
+            return this.session.targetBiomesFilled() ? this.session.targetSection() : null;
+        }
         if (this.finalStateSource.providesSections()
-                && Math.abs(sectionX - this.targetPos.x) <= 1 && Math.abs(sectionZ - this.targetPos.z) <= 1
-                && Math.abs(sectionY - this.targetSectionY) <= 1
-                && (sectionX != this.targetPos.x || sectionZ != this.targetPos.z || sectionY != this.targetSectionY)) {
+                && Math.abs(sectionX - this.targetPos.x) <= 1
+                && Math.abs(sectionZ - this.targetPos.z) <= 1
+                && Math.abs(sectionY - this.targetSectionY) <= 1) {
             long key = SectionPos.asLong(sectionX, sectionY, sectionZ);
             LevelChunkSection section = this.neighbourSections.get(key);
             if (section == null && !this.neighbourSections.containsKey(key)) {
                 section = this.finalStateSource.section(SectionPos.of(key));
                 this.neighbourSections.put(key, section);
             }
-            if (section != null) {
-                return section.getNoiseBiome(quartX & 3, quartY & 3, quartZ & 3);
-            }
+            return section;
+        }
+        return null;
+    }
+
+    @Override
+    public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+        // Inside the 3x3x3 window the target section and CARVERS snapshots hold these biomes
+        // already (filled from the same source at NOISE): reading them spares sampling the climate
+        // for every biome check.
+        LevelChunkSection section = this.peekBiomeSection(quartX >> 2, quartY >> 2, quartZ >> 2);
+        if (section != null) {
+            return section.getNoiseBiome(quartX & 3, quartY & 3, quartZ & 3);
         }
         return this.session.biomeAtQuart(quartX, quartY, quartZ);
     }

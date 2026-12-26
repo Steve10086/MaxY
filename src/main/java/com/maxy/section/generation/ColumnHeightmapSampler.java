@@ -102,25 +102,42 @@ final class ColumnHeightmapSampler {
         PreliminarySurfaceLevels.install(noiseChunk, randomState, generator, heightAccessor);
         NoiseChunkAccessor accessor = (NoiseChunkAccessor) noiseChunk;
 
+        int typeCount = HEIGHTMAP_TYPES.length;
         Map<Heightmap.Types, int[]> heights = new EnumMap<>(Heightmap.Types.class);
-        for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+        int[][] heightArrays = new int[typeCount][];
+        @SuppressWarnings("unchecked")
+        java.util.function.Predicate<BlockState>[] opaquePredicates = new java.util.function.Predicate[typeCount];
+        for (int t = 0; t < typeCount; t++) {
+            Heightmap.Types type = HEIGHTMAP_TYPES[t];
             int[] values = new int[ColumnMetadata.SURFACE_VALUE_COUNT];
             java.util.Arrays.fill(values, level.getMinBuildHeight());
             heights.put(type, values);
+            heightArrays[t] = values;
+            opaquePredicates[t] = type.isOpaque();
         }
 
         // Height bands (stacked terrains): heightmaps of the blocks below each band top.
         int[] bandTops = com.maxy.world.MaxYWorldTypes.heightBands(settings);
         Map<Integer, Map<Heightmap.Types, int[]>> bandHeights = new java.util.HashMap<>();
-        for (int top : bandTops) {
+        int[][][] bandArrays = bandTops.length == 0 ? null : new int[bandTops.length][typeCount][];
+        for (int b = 0; b < bandTops.length; b++) {
+            int top = bandTops[b];
             Map<Heightmap.Types, int[]> band = new EnumMap<>(Heightmap.Types.class);
-            for (Heightmap.Types type : HEIGHTMAP_TYPES) {
+            for (int t = 0; t < typeCount; t++) {
                 int[] values = new int[ColumnMetadata.SURFACE_VALUE_COUNT];
                 java.util.Arrays.fill(values, level.getMinBuildHeight());
-                band.put(type, values);
+                band.put(HEIGHTMAP_TYPES[t], values);
+                bandArrays[b][t] = values;
             }
             bandHeights.put(top, band);
         }
+
+        // Top-down scan seals each heightmap type on its first opaque hit per (localX, localZ)
+        // column, skipping all 6 predicate tests for the remaining underground blocks.
+        int allTypesMask = (1 << typeCount) - 1;
+        byte[] openHeightmaps = new byte[ColumnMetadata.SURFACE_VALUE_COUNT];
+        java.util.Arrays.fill(openHeightmaps, (byte) allTypesMask);
+        boolean hasBands = bandTops.length > 0;
 
         BlockState defaultBlock = settings.defaultBlock();
         ColumnNoiseProfile.Builder profile = new ColumnNoiseProfile.Builder(fullRange.minY(), evaluatedTop);
@@ -167,16 +184,33 @@ final class ColumnHeightmapSampler {
                                 }
 
                                 int index = localZ * ColumnMetadata.COLUMN_WIDTH + localX;
-                                for (Heightmap.Types type : HEIGHTMAP_TYPES) {
-                                    if (type.isOpaque().test(state)) {
-                                        int[] values = heights.get(type);
-                                        if (blockY + 1 > values[index]) {
-                                            values[index] = blockY + 1;
+                                if (!hasBands) {
+                                    int openMask = openHeightmaps[index] & 0xFF;
+                                    if (openMask != 0) {
+                                        int rem = openMask;
+                                        while (rem != 0) {
+                                            int t = Integer.numberOfTrailingZeros(rem);
+                                            rem &= rem - 1;
+                                            if (opaquePredicates[t].test(state)) {
+                                                heightArrays[t][index] = blockY + 1;
+                                                openMask &= ~(1 << t);
+                                            }
                                         }
-                                        for (int top : bandTops) {
-                                            int[] band = bandHeights.get(top).get(type);
-                                            if (blockY < top && blockY + 1 > band[index]) {
-                                                band[index] = blockY + 1;
+                                        openHeightmaps[index] = (byte) openMask;
+                                    }
+                                } else {
+                                    int topY = blockY + 1;
+                                    for (int t = 0; t < typeCount; t++) {
+                                        if (opaquePredicates[t].test(state)) {
+                                            int[] values = heightArrays[t];
+                                            if (topY > values[index]) {
+                                                values[index] = topY;
+                                            }
+                                            for (int b = 0; b < bandTops.length; b++) {
+                                                int[] band = bandArrays[b][t];
+                                                if (blockY < bandTops[b] && topY > band[index]) {
+                                                    band[index] = topY;
+                                                }
                                             }
                                         }
                                     }
@@ -193,6 +227,9 @@ final class ColumnHeightmapSampler {
     }
 
     static byte category(BlockState state, BlockState defaultBlock) {
+        if (state == defaultBlock) {
+            return ColumnNoiseProfile.DEFAULT_SOLID;
+        }
         if (state.isAir()) {
             return ColumnNoiseProfile.AIR;
         }
@@ -201,7 +238,7 @@ final class ColumnHeightmapSampler {
                     ? ColumnNoiseProfile.LAVA
                     : ColumnNoiseProfile.WATER;
         }
-        return state == defaultBlock ? ColumnNoiseProfile.DEFAULT_SOLID : ColumnNoiseProfile.OTHER_SOLID;
+        return ColumnNoiseProfile.OTHER_SOLID;
     }
 
     static Aquifer.FluidPicker fluidPicker(NoiseGeneratorSettings settings) {
