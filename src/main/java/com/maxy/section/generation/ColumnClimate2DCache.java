@@ -38,7 +38,7 @@ final class ColumnClimate2DCache {
     private static final Map<Climate.Sampler, SamplerPlan> PLANS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
-    private record SamplerPlan(
+    record SamplerPlan(
             boolean supported,
             @Nullable DensityFunction depthYPart,
             @Nullable DensityFunction depth2DPart) {
@@ -142,7 +142,7 @@ final class ColumnClimate2DCache {
         }
     }
 
-    private static SamplerPlan planFor(Climate.Sampler sampler) {
+    static SamplerPlan planFor(Climate.Sampler sampler) {
         SamplerPlan cached = PLANS.get(sampler);
         if (cached != null) {
             return cached;

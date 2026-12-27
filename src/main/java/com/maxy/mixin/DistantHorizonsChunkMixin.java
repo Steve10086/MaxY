@@ -87,16 +87,25 @@ public abstract class DistantHorizonsChunkMixin {
     private void maxy$min(CallbackInfoReturnable<Integer> cir) {
         if (this.minNonEmptyHeight == Integer.MIN_VALUE && this.maxy$taken != null) {
             SectionTable all = this.maxy$taken.all();
-            int[] ys = all.ys();
-            int nonAir = ColumnSections.nonAirRange(this.chunk, all)[0];
-            this.minNonEmptyHeight = ys.length == 0 ? nonAir : Math.min(nonAir, ys[0] * 16);
+            int[] ys = all.rawYs();
+            int[] range = ColumnSections.nonAirRange(this.chunk, all);
+            this.minNonEmptyHeight = ys.length == 0 ? range[0] : Math.min(range[0], ys[0] * 16);
+            if (this.maxNonEmptyHeight == Integer.MAX_VALUE) {
+                this.maxNonEmptyHeight = range[1];
+            }
         }
     }
 
     @Inject(method = "getMaxNonEmptyHeight", at = @At("HEAD"))
     private void maxy$max(CallbackInfoReturnable<Integer> cir) {
         if (this.maxNonEmptyHeight == Integer.MAX_VALUE && this.maxy$taken != null) {
-            this.maxNonEmptyHeight = ColumnSections.nonAirRange(this.chunk, this.maxy$taken.all())[1];
+            SectionTable all = this.maxy$taken.all();
+            int[] range = ColumnSections.nonAirRange(this.chunk, all);
+            this.maxNonEmptyHeight = range[1];
+            if (this.minNonEmptyHeight == Integer.MIN_VALUE) {
+                int[] ys = all.rawYs();
+                this.minNonEmptyHeight = ys.length == 0 ? range[0] : Math.min(range[0], ys[0] * 16);
+            }
         }
     }
 

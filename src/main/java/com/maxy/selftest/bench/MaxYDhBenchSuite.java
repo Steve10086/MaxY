@@ -454,8 +454,8 @@ public final class MaxYDhBenchSuite {
             FarColumns.Segment segment = column.get(i);
             FarColumns.Segment above = i + 1 < column.size() ? column.get(i + 1) : null;
             boolean open = above == null || above.kind() == FarColumns.Kind.AIR;
-            Holder<Biome> biome = SectionWorldgenEntry.noiseBiome(
-                    level, QuartPos.fromBlock(x), QuartPos.fromBlock(segment.top() - 1), QuartPos.fromBlock(z));
+            Holder<Biome> biome = sampler.noiseBiome(
+                    QuartPos.fromBlock(x), QuartPos.fromBlock(segment.top() - 1), QuartPos.fromBlock(z));
             int biomeId = biomeRegistry.getId(biome.value());
             boolean cold = biome.value().getBaseTemperature() < 0.15F;
             int bottom = segment.bottom() - minY;

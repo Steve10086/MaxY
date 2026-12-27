@@ -26,6 +26,9 @@ public final class TakenSections {
 
     /** Every section held when taken or now. */
     public SectionTable all() {
+        if (this.taken.sameSnapshot(this.live) || this.live.size() == 0) {
+            return this.taken;
+        }
         SectionTable all = this.taken.copy();
         all.putAll(this.live);
         return all;
@@ -33,6 +36,9 @@ public final class TakenSections {
 
     /** Visits the sections the chunk has dropped since it was taken. */
     public void forEachDropped(SectionTable.SectionConsumer consumer) {
+        if (this.taken.sameSnapshot(this.live)) {
+            return;
+        }
         this.taken.forEach((sectionY, section) -> {
             if (this.live.get(sectionY) == null) {
                 consumer.accept(sectionY, section);

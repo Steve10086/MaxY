@@ -113,6 +113,11 @@ public final class SectionTable {
         return copy;
     }
 
+    /** True when {@code other} currently shares the exact same immutable snapshot (zero-copy fast path). */
+    boolean sameSnapshot(SectionTable other) {
+        return this.snapshot == other.snapshot;
+    }
+
     /** Adds every section of {@code other} (this table takes the sections, it does not copy them). */
     public void putAll(SectionTable other) {
         Snapshot source = other.snapshot;

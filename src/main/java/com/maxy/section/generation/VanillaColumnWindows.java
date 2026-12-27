@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+import javax.annotation.Nullable;
+
 import com.maxy.MaxYMod;
 import com.maxy.api.ColumnNoiseWindow;
 import com.maxy.api.MaxYApi;
@@ -75,6 +77,13 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     private final int airFrom;
     private final Map<RandomState, Map<Long, Range>> cache = Collections.synchronizedMap(new WeakHashMap<>());
     private volatile Map.Entry<RandomState, Map<Long, Range>> lastWindows;
+    private final ThreadLocal<ThreadInitialCache> initialCache = ThreadLocal.withInitial(ThreadInitialCache::new);
+
+    private static final class ThreadInitialCache {
+        RandomState randomState;
+        DensityFunction initialDensity;
+        final ColumnClimate2DCache.MutableContext ctx = new ColumnClimate2DCache.MutableContext();
+    }
 
     private VanillaColumnWindows(ResourceKey<NoiseGeneratorSettings> key, NoiseGeneratorSettings settings, boolean amplified) {
         this.key = key;
@@ -106,6 +115,66 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
                 MaxYMod.LOGGER.info("MaxY: noise settings {} are not vanilla's; no column window for them", key.location());
             }
         }
+    }
+
+    /** Returns the already-cached chunk range if present, or null without triggering computation. */
+    @Nullable
+    Range peekCached(ChunkPos column, RandomState randomState) {
+        Boolean vanilla = this.vanilla;
+        if (vanilla == null) {
+            vanilla = this.verify();
+        }
+        if (!vanilla) {
+            return new Range(this.noise.minY(), this.noise.minY() + this.noise.height() - 1);
+        }
+        Map.Entry<RandomState, Map<Long, Range>> last = this.lastWindows;
+        Map<Long, Range> windows;
+        if (last != null && last.getKey() == randomState) {
+            windows = last.getValue();
+        } else {
+            windows = this.cache.get(randomState);
+            if (windows == null) {
+                return null;
+            }
+            this.lastWindows = Map.entry(randomState, windows);
+        }
+        return windows.get(column.toLong());
+    }
+
+    /** True once live settings are verified to equal vanilla's built-in settings. */
+    boolean isVanillaVerified() {
+        Boolean v = this.vanilla;
+        if (v == null) {
+            v = this.verify();
+        }
+        return v;
+    }
+
+    /** First Y at which vanilla's slide guarantees every block is air or fluid. */
+    int airFrom() {
+        return this.airFrom;
+    }
+
+    /** Lowest possible {@code surfaceDepth} offset for {@code randomState}. */
+    int minSurfaceDepth(RandomState randomState) {
+        return (int) (-randomState.getOrCreateNoise(Noises.SURFACE).maxValue() * 2.75 + 3.0);
+    }
+
+    /**
+     * Single-column preliminary surface level using a caller-supplied (DAG-cached) {@code initialDensity}
+     * and reusable {@code ctx}, matching {@link #preliminarySurface(DensityFunction, int, int, int)} exactly.
+     */
+    int preliminarySurfaceColumn(
+            DensityFunction initialDensity,
+            ColumnClimate2DCache.MutableContext ctx,
+            int x,
+            int z) {
+        return this.preliminarySurface(initialDensity, ctx, x, z, this.noise.minY() + this.noise.height());
+    }
+
+    /** Lower bound margin applied below the lowest preliminary surface to form {@link Range#minY()}. */
+    static int surfaceLowerMargin(int minSurfaceDepth) {
+        return Math.min(0, minSurfaceDepth) - 8 - CEILING_MARGIN;
     }
 
     @Override
@@ -170,7 +239,13 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     }
 
     private Range compute(ChunkPos column, RandomState randomState) {
-        DensityFunction initialDensity = cachePerColumn(randomState.router().initialDensityWithoutJaggedness());
+        ThreadInitialCache tls = this.initialCache.get();
+        if (tls.randomState != randomState) {
+            tls.initialDensity = cachePerColumn(randomState.router().initialDensityWithoutJaggedness());
+            tls.randomState = randomState;
+        }
+        DensityFunction initialDensity = tls.initialDensity;
+        ColumnClimate2DCache.MutableContext ctx = tls.ctx;
         int top = this.noise.minY() + this.noise.height();
         int lowest = Integer.MAX_VALUE;
         // The column's own quart columns (aquifers) and the four chunk corners (surface rules).
@@ -180,26 +255,265 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
                     continue;
                 }
                 lowest = Math.min(lowest, this.preliminarySurface(
-                        initialDensity, column.getMinBlockX() + dx, column.getMinBlockZ() + dz, top));
+                        initialDensity, ctx, column.getMinBlockX() + dx, column.getMinBlockZ() + dz, top));
             }
         }
         if (lowest == Integer.MAX_VALUE) {
             return new Range(this.noise.minY(), this.airFrom - 1);
         }
         // getSurfaceDepth = (int) (noise * 2.75 + 3 + random * 0.25), noise >= -maxValue.
-        int minSurfaceDepth = (int) (-randomState.getOrCreateNoise(Noises.SURFACE).maxValue() * 2.75 + 3.0);
-        return new Range(lowest + Math.min(0, minSurfaceDepth) - 8 - CEILING_MARGIN, this.airFrom - 1);
+        int minSurfaceDepth = this.minSurfaceDepth(randomState);
+        return new Range(lowest + surfaceLowerMargin(minSurfaceDepth), this.airFrom - 1);
     }
 
     /**
      * {@code function} for walking block columns point by point: a raw router recomputes its cache_2d / flat_cache parts
-     * (every 2D spline) at each Y; NoiseChunk caches them per column, and so does this. Not thread safe.
+     * (every 2D spline) at each Y; NoiseChunk caches them per column, and so does this. Memoizes the DAG by input node
+     * identity so shared 2D subgraphs share one cache instance and {@code mapAll} visits each node once. Not thread safe.
      */
     public static DensityFunction cachePerColumn(DensityFunction function) {
-        return function.mapAll(part ->
-                part instanceof DensityFunctions.MarkerOrMarked marker && is2DCache(marker)
-                        ? new LastColumnCache(marker.wrapped())
-                        : part);
+        java.util.IdentityHashMap<DensityFunction, LastColumnCache> byWrapped = new java.util.IdentityHashMap<>(32);
+        return function.mapAll(new NoiseRouterDagMemo.MemoVisitor(part -> {
+            if (part instanceof DensityFunctions.MarkerOrMarked marker && is2DCache(marker)) {
+                return byWrapped.computeIfAbsent(marker.wrapped(), LastColumnCache::new);
+            }
+            return part;
+        }));
+    }
+
+    /**
+     * Shared multi-column 2D cache bank for walking a batch of columns across multiple passes (such as
+     * {@link FarColumnSampler}'s {@code heights()} followed by {@code column()}): wraps one or more density functions
+     * from the same {@link RandomState} with a shared DAG memo so every unique 2D marker is evaluated at most once per
+     * {@code (x, z)} across all wrapped functions and passes. Not thread safe.
+     */
+    static final class Column2DBank {
+        private final NoiseRouterDagMemo.MemoVisitor memo;
+        private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<ColumnEntry> entries =
+                new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(1536);
+        private int slotCount;
+        private int currentX = Integer.MIN_VALUE;
+        private int currentZ = Integer.MIN_VALUE;
+        @Nullable
+        private ColumnEntry currentEntry;
+
+        private static final class ColumnEntry {
+            double[] values;
+            long validMask0;
+            @Nullable
+            long[] validExtra;
+
+            ColumnEntry(int slots) {
+                this.values = new double[slots];
+                if (slots > 64) {
+                    this.validExtra = new long[(slots + 63) >>> 6];
+                }
+            }
+
+            void ensureCapacity(int slots) {
+                if (this.values.length < slots) {
+                    this.values = java.util.Arrays.copyOf(this.values, slots);
+                }
+                if (slots > 64) {
+                    int words = (slots + 63) >>> 6;
+                    if (this.validExtra == null) {
+                        this.validExtra = new long[words];
+                        this.validExtra[0] = this.validMask0;
+                    } else if (this.validExtra.length < words) {
+                        this.validExtra = java.util.Arrays.copyOf(this.validExtra, words);
+                    }
+                }
+            }
+
+            boolean isValid(int slot) {
+                if (slot < 64) {
+                    return (this.validMask0 & (1L << slot)) != 0L;
+                }
+                int word = slot >>> 6;
+                return this.validExtra != null && word < this.validExtra.length
+                        && (this.validExtra[word] & (1L << (slot & 63))) != 0L;
+            }
+
+            double get(int slot) {
+                return this.values[slot];
+            }
+
+            void set(int slot, double value) {
+                if (slot >= this.values.length) {
+                    this.ensureCapacity(slot + 1);
+                }
+                this.values[slot] = value;
+                if (slot < 64) {
+                    this.validMask0 |= (1L << slot);
+                } else {
+                    int word = slot >>> 6;
+                    if (this.validExtra == null || word >= this.validExtra.length) {
+                        this.ensureCapacity(slot + 1);
+                    }
+                    this.validExtra[word] |= (1L << (slot & 63));
+                }
+            }
+        }
+
+        private final java.util.IdentityHashMap<DensityFunction, BankedColumnCache> byWrapped =
+                new java.util.IdentityHashMap<>(32);
+        private final java.util.IdentityHashMap<DensityFunction, Point3DCache> byWrappedOnce =
+                new java.util.IdentityHashMap<>(32);
+
+        Column2DBank() {
+            this.memo = new NoiseRouterDagMemo.MemoVisitor(part -> {
+                if (part instanceof DensityFunctions.MarkerOrMarked marker) {
+                    String type = String.valueOf((Object) marker.type());
+                    if (type.equals("Cache2D") || type.equals("FlatCache")) {
+                        return this.byWrapped.computeIfAbsent(
+                                marker.wrapped(), w -> new BankedColumnCache(this, this.slotCount++, w));
+                    }
+                    if (type.equals("CacheOnce") || type.equals("CacheAllInCell")) {
+                        return this.byWrappedOnce.computeIfAbsent(marker.wrapped(), Point3DCache::new);
+                    }
+                    if (type.equals("Interpolated")) {
+                        return marker.wrapped();
+                    }
+                }
+                return part;
+            });
+        }
+
+        DensityFunction wrap(DensityFunction function) {
+            return function.mapAll(this.memo);
+        }
+
+        void selectColumn(int x, int z) {
+            if (x == this.currentX && z == this.currentZ && this.currentEntry != null) {
+                return;
+            }
+            this.currentX = x;
+            this.currentZ = z;
+            long key = (((long) x) << 32) | (z & 0xFFFFFFFFL);
+            ColumnEntry entry = this.entries.get(key);
+            if (entry == null) {
+                entry = new ColumnEntry(Math.max(16, this.slotCount));
+                this.entries.put(key, entry);
+            }
+            this.currentEntry = entry;
+        }
+    }
+
+    private static final class BankedColumnCache implements DensityFunction {
+        private final Column2DBank bank;
+        private final int slot;
+        private final DensityFunction wrapped;
+        private int fallbackX = Integer.MIN_VALUE;
+        private int fallbackZ = Integer.MIN_VALUE;
+        private double fallbackValue;
+
+        private BankedColumnCache(Column2DBank bank, int slot, DensityFunction wrapped) {
+            this.bank = bank;
+            this.slot = slot;
+            this.wrapped = wrapped;
+        }
+
+        @Override
+        public double compute(FunctionContext context) {
+            int x = context.blockX();
+            int z = context.blockZ();
+            Column2DBank.ColumnEntry entry = this.bank.currentEntry;
+            if (entry != null && x == this.bank.currentX && z == this.bank.currentZ) {
+                if (entry.isValid(this.slot)) {
+                    return entry.get(this.slot);
+                }
+                double value = this.wrapped.compute(context);
+                entry.set(this.slot, value);
+                return value;
+            }
+            if (x != this.fallbackX || z != this.fallbackZ) {
+                this.fallbackValue = this.wrapped.compute(context);
+                this.fallbackX = x;
+                this.fallbackZ = z;
+            }
+            return this.fallbackValue;
+        }
+
+        @Override
+        public void fillArray(double[] array, ContextProvider provider) {
+            provider.fillAllDirectly(array, this);
+        }
+
+        @Override
+        public DensityFunction mapAll(Visitor visitor) {
+            return visitor.apply(this);
+        }
+
+        @Override
+        public double minValue() {
+            return this.wrapped.minValue();
+        }
+
+        @Override
+        public double maxValue() {
+            return this.wrapped.maxValue();
+        }
+
+        @Override
+        public net.minecraft.util.KeyDispatchDataCodec<? extends DensityFunction> codec() {
+            return this.wrapped.codec();
+        }
+    }
+
+    /** Caches a 3D {@code CacheOnce}/{@code CacheAllInCell} node for the last point (x, y, z) it was asked about. */
+    static final class Point3DCache implements DensityFunction {
+        private final DensityFunction wrapped;
+        private int lastX = Integer.MIN_VALUE;
+        private int lastY = Integer.MIN_VALUE;
+        private int lastZ = Integer.MIN_VALUE;
+        private double lastValue;
+
+        Point3DCache(DensityFunction wrapped) {
+            this.wrapped = wrapped;
+        }
+
+        DensityFunction wrapped() {
+            return this.wrapped;
+        }
+
+        @Override
+        public double compute(FunctionContext context) {
+            int x = context.blockX();
+            int y = context.blockY();
+            int z = context.blockZ();
+            if (x != this.lastX || y != this.lastY || z != this.lastZ) {
+                this.lastValue = this.wrapped.compute(context);
+                this.lastX = x;
+                this.lastY = y;
+                this.lastZ = z;
+            }
+            return this.lastValue;
+        }
+
+        @Override
+        public void fillArray(double[] array, ContextProvider provider) {
+            provider.fillAllDirectly(array, this);
+        }
+
+        @Override
+        public DensityFunction mapAll(Visitor visitor) {
+            return visitor.apply(this);
+        }
+
+        @Override
+        public double minValue() {
+            return this.wrapped.minValue();
+        }
+
+        @Override
+        public double maxValue() {
+            return this.wrapped.maxValue();
+        }
+
+        @Override
+        public net.minecraft.util.KeyDispatchDataCodec<? extends DensityFunction> codec() {
+            return this.wrapped.codec();
+        }
     }
 
     private static boolean is2DCache(DensityFunctions.MarkerOrMarked marker) {
@@ -255,9 +569,22 @@ public final class VanillaColumnWindows implements ColumnNoiseWindow {
     }
 
     /** {@code NoiseChunk.computePreliminarySurfaceLevel} over the full noise range. */
-    private int preliminarySurface(DensityFunction initialDensity, int x, int z, int top) {
-        for (int y = top; y >= this.noise.minY(); y -= this.noise.getCellHeight()) {
-            if (initialDensity.compute(new DensityFunction.SinglePointContext(x, y, z)) > PRELIMINARY_SURFACE_DENSITY) {
+    private int preliminarySurface(
+            DensityFunction initialDensity,
+            ColumnClimate2DCache.MutableContext ctx,
+            int x,
+            int z,
+            int top) {
+        int cellHeight = this.noise.getCellHeight();
+        int startY = top;
+        if (this.airFrom < top) {
+            // Vanilla's slideOverworld forces density <= -0.078125 (< 0.390625) at and above airFrom.
+            int skip = (top - this.airFrom) / cellHeight;
+            startY = top - skip * cellHeight;
+        }
+        for (int y = startY; y >= this.noise.minY(); y -= cellHeight) {
+            ctx.set(x, y, z);
+            if (initialDensity.compute(ctx) > PRELIMINARY_SURFACE_DENSITY) {
                 return y;
             }
         }

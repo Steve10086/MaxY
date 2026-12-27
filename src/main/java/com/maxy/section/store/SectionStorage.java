@@ -62,6 +62,13 @@ public final class SectionStorage implements AutoCloseable {
      * startup and updated on writes so absent-layer loads and DH column scans avoid directory listings.
      */
     private final Set<Integer> knownLayers = ConcurrentHashMap.newKeySet();
+    /**
+     * Per-region ({@code ChunkPos.asLong(rx, rz)}) set of section-Y layers that have a region file on
+     * disk or pending writes. Lets {@link #loadColumn} / {@link #loadColumnSections} skip absent regions
+     * in O(1) without touching the reader pool or probing unrelated Y layers.
+     */
+    private final Map<Long, Set<Integer>> regionLayers = new ConcurrentHashMap<>();
+    private final Map<Integer, String> layerNames = new ConcurrentHashMap<>();
     private final ProcessorMailbox<Runnable> io;
     /** Reads and parses sections for {@link #loadAsync}, off the server thread. */
     private final ExecutorService readers;
@@ -103,13 +110,49 @@ public final class SectionStorage implements AutoCloseable {
         try (DirectoryStream<Path> layers = Files.newDirectoryStream(this.dimensionRoot)) {
             for (Path layer : layers) {
                 try {
-                    this.knownLayers.add(Integer.parseInt(layer.getFileName().toString()));
+                    int sectionY = Integer.parseInt(layer.getFileName().toString());
+                    this.knownLayers.add(sectionY);
+                    this.layerNames.put(sectionY, Integer.toString(sectionY));
+                    this.scanLayerRegions(layer, sectionY);
                 } catch (NumberFormatException ignored) {
                 }
             }
         } catch (IOException exception) {
             LOGGER.error("Failed to list MaxY section layers", exception);
         }
+    }
+
+    private void scanLayerRegions(Path layerDir, int sectionY) {
+        if (!Files.isDirectory(layerDir)) {
+            return;
+        }
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(layerDir, "r.*.*.mca")) {
+            for (Path file : files) {
+                String name = file.getFileName().toString();
+                // Format: r.<rx>.<rz>.mca
+                int dot1 = name.indexOf('.', 2);
+                int dot2 = dot1 > 0 ? name.indexOf('.', dot1 + 1) : -1;
+                if (dot1 > 2 && dot2 > dot1 + 1) {
+                    try {
+                        int rx = Integer.parseInt(name.substring(2, dot1));
+                        int rz = Integer.parseInt(name.substring(dot1 + 1, dot2));
+                        this.recordRegionLayer(rx, rz, sectionY);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } catch (IOException exception) {
+            LOGGER.warn("Failed to list region files in MaxY layer {}", layerDir, exception);
+        }
+    }
+
+    private void recordRegionLayer(int rx, int rz, int sectionY) {
+        long regionKey = net.minecraft.world.level.ChunkPos.asLong(rx, rz);
+        this.regionLayers.computeIfAbsent(regionKey, ignored -> ConcurrentHashMap.newKeySet()).add(sectionY);
+    }
+
+    private String layerName(int sectionY) {
+        return this.layerNames.computeIfAbsent(sectionY, y -> Integer.toString(y));
     }
 
     public SectionStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
@@ -155,7 +198,7 @@ public final class SectionStorage implements AutoCloseable {
                 return Optional.empty();
             }
             try {
-                tag = this.regionFiles.read(Integer.toString(sectionY), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
+                tag = this.regionFiles.read(this.layerName(sectionY), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
             } catch (IOException exception) {
                 LOGGER.error("Failed to read MaxY section {}", formatPos(sectionPos), exception);
                 return Optional.empty();
@@ -190,29 +233,97 @@ public final class SectionStorage implements AutoCloseable {
      * The saved sections of a column with {@code minSectionY <= y < endSectionY}, for readers of the world outside the
      * runtime (a far view). Reads the files: not for the server thread. Writes still queued under a new Y are missed.
      */
-    // ponytail: lists the layer folders on every call; keep the set of layers in memory if it shows in a profile.
     public List<SectionData> loadColumn(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
         if (this.closed) {
+            return List.of();
+        }
+        Set<Integer> layers = this.regionLayers.get(net.minecraft.world.level.ChunkPos.asLong(chunkX >> 5, chunkZ >> 5));
+        if (layers == null || layers.isEmpty()) {
             return List.of();
         }
         // On a reader thread: an interrupt of the caller (Distant Horizons cancels its generation threads that way)
         // would close the region files' channels under every other reader and writer. join() is not interruptible.
         try {
             return CompletableFuture.supplyAsync(
-                    () -> this.loadColumnHere(chunkX, chunkZ, minSectionY, endSectionY), this.readers).join();
+                    () -> this.loadColumnHere(chunkX, chunkZ, minSectionY, endSectionY, layers), this.readers).join();
         } catch (java.util.concurrent.RejectedExecutionException exception) {
             return List.of(); // closed meanwhile
         }
     }
 
-    private List<SectionData> loadColumnHere(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
-        if (this.closed || this.knownLayers.isEmpty()) {
+    private List<SectionData> loadColumnHere(
+            int chunkX, int chunkZ, int minSectionY, int endSectionY, Set<Integer> layers) {
+        if (this.closed || layers.isEmpty()) {
             return List.of();
         }
         List<SectionData> sections = new ArrayList<>();
-        for (int sectionY : this.knownLayers) {
+        for (int sectionY : layers) {
             if (sectionY >= minSectionY && sectionY < endSectionY) {
                 this.load(SectionPosKey.asLong(chunkX, sectionY, chunkZ)).ifPresent(sections::add);
+            }
+        }
+        return sections;
+    }
+
+    /**
+     * Fast path for restoring saved {@code FULL} sections into a far-view chunk ({@code ColumnSections.restoreSaved}):
+     * skips absent regions without hopping threads, probes only Y layers present in the target region, and decodes
+     * only the block/biome {@link net.minecraft.world.level.chunk.LevelChunkSection} payload (skipping entities,
+     * ticks, light arrays, and attachments).
+     */
+    public record RestoredSection(int sectionY, net.minecraft.world.level.chunk.LevelChunkSection section) {
+    }
+
+    public List<RestoredSection> loadColumnSections(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
+        if (this.closed) {
+            return List.of();
+        }
+        Set<Integer> layers = this.regionLayers.get(net.minecraft.world.level.ChunkPos.asLong(chunkX >> 5, chunkZ >> 5));
+        if (layers == null || layers.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return CompletableFuture.supplyAsync(
+                    () -> this.loadColumnSectionsHere(chunkX, chunkZ, minSectionY, endSectionY, layers), this.readers).join();
+        } catch (java.util.concurrent.RejectedExecutionException exception) {
+            return List.of();
+        }
+    }
+
+    private List<RestoredSection> loadColumnSectionsHere(
+            int chunkX, int chunkZ, int minSectionY, int endSectionY, Set<Integer> layers) {
+        if (this.closed || layers.isEmpty()) {
+            return List.of();
+        }
+        List<RestoredSection> sections = new ArrayList<>();
+        for (int sectionY : layers) {
+            if (sectionY < minSectionY || sectionY >= endSectionY) {
+                continue;
+            }
+            long sectionPos = SectionPosKey.asLong(chunkX, sectionY, chunkZ);
+            PendingWrite write = this.pending.get(sectionPos);
+            CompoundTag tag;
+            if (write != null) {
+                tag = write.tag();
+            } else {
+                try {
+                    tag = this.regionFiles.read(this.layerName(sectionY), chunkX, chunkZ);
+                } catch (IOException exception) {
+                    LOGGER.error("Failed to read MaxY section {}", formatPos(sectionPos), exception);
+                    continue;
+                }
+            }
+            if (tag == null) {
+                continue;
+            }
+            try {
+                net.minecraft.world.level.chunk.LevelChunkSection decoded =
+                        SectionSerializer.loadFullSectionOnly(tag, this.biomes);
+                if (decoded != null) {
+                    sections.add(new RestoredSection(sectionY, decoded));
+                }
+            } catch (Exception exception) {
+                LOGGER.error("Failed to decode MaxY section {}", formatPos(sectionPos), exception);
             }
         }
         return sections;
@@ -335,7 +446,9 @@ public final class SectionStorage implements AutoCloseable {
 
     private void enqueue(long sectionPos, PendingWrite write) {
         if (write.tag() != null) {
-            this.knownLayers.add(SectionPosKey.y(sectionPos));
+            int sectionY = SectionPosKey.y(sectionPos);
+            this.knownLayers.add(sectionY);
+            this.recordRegionLayer(SectionPosKey.x(sectionPos) >> 5, SectionPosKey.z(sectionPos) >> 5, sectionY);
         }
         this.pending.put(sectionPos, write);
         this.io.tell(() -> this.writePending(sectionPos));

@@ -93,17 +93,19 @@ public final class ColumnSections {
      * Puts a column's saved sections over a freshly generated sparse chunk (a far-view generator's): what was built or
      * dug there is in them, the rest of the column is not saved and stays as generated.
      */
+    private static final java.util.function.Predicate<BlockState> MAY_EMIT_LIGHT =
+            state -> state.hasDynamicLightEmission()
+                    || state.getLightEmission(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO) != 0;
+
     public static void restoreSaved(ChunkAccess chunk, SectionStorage storage) {
         SectionTable table = table(chunk);
         if (table == null) {
             return;
         }
         ChunkPos pos = chunk.getPos();
-        for (SectionData data : storage.loadColumn(pos.x, pos.z, chunk.getMinSection(), chunk.getMaxSection())) {
-            // An unfinished section is generation state; one without blocks holds only entities.
-            if (data.getStatus() == SectionStatus.FULL && data.getSection() != null) {
-                table.put(SectionPosKey.y(data.getPos()), data.getSection());
-            }
+        for (SectionStorage.RestoredSection restored
+                : storage.loadColumnSections(pos.x, pos.z, chunk.getMinSection(), chunk.getMaxSection())) {
+            table.put(restored.sectionY(), restored.section());
         }
     }
 
@@ -242,7 +244,7 @@ public final class ColumnSections {
     /** The light sources of one section of a sparse chunk; the test per block is the same as vanilla's. */
     public static void lightSources(ChunkAccess chunk, int sectionY, LevelChunkSection section,
             java.util.function.BiConsumer<BlockPos, BlockState> consumer) {
-        if (section.hasOnlyAir()) {
+        if (section.hasOnlyAir() || !section.maybeHas(MAY_EMIT_LIGHT)) {
             return;
         }
 

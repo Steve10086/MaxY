@@ -226,6 +226,27 @@ public final class SectionSerializer {
         return data;
     }
 
+    /**
+     * Decodes only the {@link LevelChunkSection} payload when {@code tag} represents a {@link SectionStatus#FULL}
+     * section with block data, skipping block entities, entities, ticks, light layers, post-processing, and attachments.
+     * Returns {@code null} for non-FULL or sectionless tags.
+     */
+    @javax.annotation.Nullable
+    public static LevelChunkSection loadFullSectionOnly(CompoundTag tag, Registry<Biome> biomes) {
+        SectionStatus status = SectionStatus.byName(tag.getString(STATUS_TAG));
+        if (status != null && status != SectionStatus.FULL) {
+            return null;
+        }
+        if (!tag.contains(SECTION_TAG, Tag.TAG_BYTE_ARRAY)) {
+            return null;
+        }
+        byte[] encoded = tag.getByteArray(SECTION_TAG);
+        if (encoded.length == 0) {
+            return null;
+        }
+        return decodeSection(encoded, biomes);
+    }
+
     public static byte[] encodeSection(LevelChunkSection section) {
         Objects.requireNonNull(section, "section");
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());

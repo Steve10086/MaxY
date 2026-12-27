@@ -120,6 +120,7 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                 }
             }
         }
+        IBlockStateWrapper groundBlock = BlockStateWrapper.fromBlockState(sampler.ground(), this.serverLevelWrapper);
         List<List<DhApiTerrainDataPoint>> columns = new ArrayList<>(width * width);
         for (int x = 0; x < width; x++) {
             for (int z = 0; z < width; z++) {
@@ -136,7 +137,7 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                         FarColumns.blend(sampled.get(row0 + z1 / 2), sampled.get(row1 + z1 / 2), tx),
                         tz);
                 columns.add(this.maxy$points(
-                        level, sampler, column, chunkPosMinX * 16 + x * step, chunkPosMinZ * 16 + z * step));
+                        level, sampler, groundBlock, column, chunkPosMinX * 16 + x * step, chunkPosMinZ * 16 + z * step));
             }
         }
         for (int page = pages.nextSetBit(0); page >= 0; page = pages.nextSetBit(page + 1)) {
@@ -169,14 +170,15 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
 
     @Unique
     private List<DhApiTerrainDataPoint> maxy$points(
-            ServerLevel level, FarColumnSampler sampler, List<FarColumns.Segment> column, int x, int z) {
+            ServerLevel level, FarColumnSampler sampler, IBlockStateWrapper groundBlock,
+            List<FarColumns.Segment> column, int x, int z) {
         int minY = level.getMinBuildHeight();
         List<DhApiTerrainDataPoint> points = new ArrayList<>(column.size() + 1);
         for (int i = 0; i < column.size(); i++) {
             FarColumns.Segment segment = column.get(i);
             FarColumns.Segment above = i + 1 < column.size() ? column.get(i + 1) : null;
             boolean open = above == null || above.kind() == FarColumns.Kind.AIR;
-            IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(SectionWorldgenEntry.noiseBiome(level,
+            IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(sampler.noiseBiome(
                     QuartPos.fromBlock(x), QuartPos.fromBlock(segment.top() - 1), QuartPos.fromBlock(z)),
                     this.serverLevelWrapper);
             int bottom = segment.bottom() - minY;
@@ -207,7 +209,7 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                     int skin = Math.max(bottom, top - MAXY_SKIN);
                     if (skin > bottom) {
                         points.add(DhApiTerrainDataPoint.create((byte) 0, 0, light, bottom, skin,
-                                BlockStateWrapper.fromBlockState(sampler.ground(), this.serverLevelWrapper), biome));
+                                groundBlock, biome));
                     }
                     points.add(DhApiTerrainDataPoint.create(
                             (byte) 0, block.getLightEmission(), light, skin, top, block, biome));

@@ -1,10 +1,8 @@
 package com.maxy.section;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import it.unimi.dsi.fastutil.ints.IntRBTreeSet;
 
 /**
  * One block column of a distant view, built from what the column declares to the far ring (see
@@ -41,23 +39,63 @@ public final class FarColumns {
     public static List<Segment> segments(int minY, int maxY, int[] surface, SectionRangeSet air, Sampler sampler) {
         int minSection = minY >> 4;
         int maxSection = maxY >> 4;
-        IntOpenHashSet held = new IntOpenHashSet(surface);
-        // The sections at which the declaration can change; between two of them it is one thing.
-        IntRBTreeSet changes = new IntRBTreeSet();
-        changes.add(minSection);
-        changes.add(maxSection);
-        for (int y : surface) {
-            changes.add(y);
-            changes.add(y + 1);
-        }
-        air.boundaries(changes::add);
 
-        List<Segment> segments = new ArrayList<>();
+        // Collect all boundary section Ys into a tiny primitive int[] instead of allocating IntOpenHashSet + IntRBTreeSet.
+        int[] changes = new int[Math.max(16, surface.length * 2 + 8)];
+        int count = 0;
+        changes[count++] = minSection;
+        changes[count++] = maxSection;
+        for (int y : surface) {
+            if (count + 2 > changes.length) {
+                changes = Arrays.copyOf(changes, changes.length * 2);
+            }
+            changes[count++] = y;
+            changes[count++] = y + 1;
+        }
+        final int[][] changesRef = {changes};
+        final int[] countRef = {count};
+        air.boundaries(b -> {
+            int c = countRef[0];
+            int[] arr = changesRef[0];
+            if (c == arr.length) {
+                arr = Arrays.copyOf(arr, arr.length * 2);
+                changesRef[0] = arr;
+            }
+            arr[c] = b;
+            countRef[0] = c + 1;
+        });
+        changes = changesRef[0];
+        count = countRef[0];
+        Arrays.sort(changes, 0, count);
+
+        // Sort a small copy of surface only if needed for binary search (> 8 elements); small arrays scan linearly in cache.
+        int[] sortedSurface = null;
+        if (surface.length > 8) {
+            sortedSurface = surface.clone();
+            Arrays.sort(sortedSurface);
+        }
+
+        List<Segment> segments = new ArrayList<>(Math.max(4, surface.length + 2));
         int section = minSection;
-        for (it.unimi.dsi.fastutil.ints.IntBidirectionalIterator each = changes.iterator(minSection); each.hasNext()
-                && section < maxSection;) {
-            int next = Math.min(maxSection, each.nextInt());
-            if (held.contains(section)) {
+        for (int i = 0; i < count && section < maxSection; i++) {
+            int rawNext = changes[i];
+            if (rawNext <= section) {
+                continue;
+            }
+            int next = Math.min(maxSection, rawNext);
+            boolean isSurface;
+            if (sortedSurface != null) {
+                isSurface = Arrays.binarySearch(sortedSurface, section) >= 0;
+            } else {
+                isSurface = false;
+                for (int sy : surface) {
+                    if (sy == section) {
+                        isSurface = true;
+                        break;
+                    }
+                }
+            }
+            if (isSurface) {
                 sample(section << 4, next << 4, sampler, segments);
             } else {
                 add(segments, section << 4, next << 4, air.contains(section) ? Kind.AIR : Kind.SOLID);
@@ -106,6 +144,45 @@ public final class FarColumns {
         int top = highest(minY, maxY, sampler, false);
         int floor = top > minY && sampler.at(top - 1) == Kind.FLUID ? highest(minY, top, sampler, true) : top;
         return new int[] {floor, top};
+    }
+
+    /**
+     * Exact equivalent of {@link #heights(int, int, Sampler)} when {@code minY <= upperBoundMinY}: scans downward from
+     * {@code maxY - 1} and stops early if both {@code top} and {@code floor} are found strictly above
+     * {@code upperBoundMinY} (where {@code minY} could never be reached). Returns {@code null} if the scan reaches
+     * {@code upperBoundMinY} without finding solid ground, signaling the caller to compute the exact {@code minY}.
+     */
+    @javax.annotation.Nullable
+    public static int[] heightsIfAbove(int upperBoundMinY, int maxY, Sampler sampler) {
+        if (upperBoundMinY >= maxY - 1) {
+            return null;
+        }
+        int top = highestAbove(upperBoundMinY, maxY, sampler, false);
+        if (top == Integer.MIN_VALUE) {
+            return null;
+        }
+        if (sampler.at(top - 1) == Kind.FLUID) {
+            int floor = highestAbove(upperBoundMinY, top, sampler, true);
+            if (floor == Integer.MIN_VALUE) {
+                return null;
+            }
+            return new int[] {floor, top};
+        }
+        return new int[] {top, top};
+    }
+
+    private static int highestAbove(int upperBoundMinY, int maxY, Sampler sampler, boolean solidOnly) {
+        for (int y = maxY - 1; y > upperBoundMinY; y -= STEP) {
+            if (counts(sampler.at(y), solidOnly)) {
+                for (int above = Math.min(maxY - 1, y + STEP - 1); above > y; above--) {
+                    if (counts(sampler.at(above), solidOnly)) {
+                        return above + 1;
+                    }
+                }
+                return y + 1;
+            }
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static int highest(int minY, int maxY, Sampler sampler, boolean solidOnly) {
