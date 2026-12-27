@@ -148,7 +148,9 @@ public final class VanillaSectionGenerationTasks {
             throw exception;
         }
         if (session.deferFeatureCommit()) {
-            // Worker placement: the server thread commits (session.commitFeatures()).
+            // Worker placement: pre-group cross-section writes here so the server thread commits
+            // (session.commitFeatures()) with one lookup per target section.
+            region.prepareCommitOnWorker();
             session.markFeatureCommitPending();
         } else {
             region.applyRoutedWrites();

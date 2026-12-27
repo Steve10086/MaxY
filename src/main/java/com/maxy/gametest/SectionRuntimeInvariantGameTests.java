@@ -88,7 +88,9 @@ public final class SectionRuntimeInvariantGameTests {
                     "Visibility searches run at most every " + SectionRuntime.VISIBILITY_SEARCH_TICKS + " ticks, but "
                             + idleSearches + " ran in " + IDLE_TICKS + " idle ticks (" + idleChanges + " input changes)");
 
-            // A move is an input change: exactly one search within the next VISIBILITY_SEARCH_TICKS ticks.
+            // A move is an input change: at least one search runs within VISIBILITY_SEARCH_TICKS
+            // ticks (VISIBILITY_SEARCH_TICKS is the upper bound; active disk/far-ring loading may
+            // advance visibility faster than 5 ticks).
             long moved = SectionPos.asLong(chunkPos.x + 1, sectionY, chunkPos.z);
             long searchesBeforeMove = runtime.visibilitySearchCount();
             for (int tick = 0; tick < SectionRuntime.VISIBILITY_SEARCH_TICKS; tick++) {
@@ -96,8 +98,8 @@ public final class SectionRuntimeInvariantGameTests {
             }
             long moveSearches = runtime.visibilitySearchCount() - searchesBeforeMove;
             helper.assertTrue(
-                    moveSearches == 1,
-                    "A moved view must run exactly one visibility search within "
+                    moveSearches >= 1,
+                    "A moved view must run at least one visibility search within "
                             + SectionRuntime.VISIBILITY_SEARCH_TICKS + " ticks, ran " + moveSearches);
 
             settle(runtime, player, moved);

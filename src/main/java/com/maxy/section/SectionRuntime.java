@@ -642,6 +642,10 @@ public final class SectionRuntime {
                 this::runScheduledGenerationStage,
                 this.generationPins);
         this.generationDriver.scheduler().setKnownEmpty(this.deferredWriteBus::isKnownEmpty);
+        this.generationDriver.scheduler().setDependencySatisfied((depPos, requiredStatus) ->
+                !this.isSectionYInRange(depPos)
+                        || (requiredStatus == SectionStatus.CARVERS
+                                && this.generatedSections.getCarversSection(SectionPos.of(depPos)) != null));
         this.deferredWriteBus.setLateWriteListener(this::onLateWritePublished);
         this.lateWriteStore = createLateWriteStore(level);
         this.pendingSpillStore = createPendingSpillStore(level);
@@ -2557,7 +2561,9 @@ public final class SectionRuntime {
                     return true;
                 }
             }
-            this.viewGenerationWishes.add(pos);
+            if (this.viewGenerationWishes.add(pos) && this.isInnerOrLookaheadSection(pos)) {
+                this.priorityWishAdded = true;
+            }
             return true;
         }
         if (!this.isSectionYInRange(pos) || this.isGeneratedFeatureSection(pos)) {
@@ -2594,10 +2600,10 @@ public final class SectionRuntime {
             CompletableFuture<SectionGenerationScheduler.RequestResult> future;
             try {
                 long columnKey = SectionPosKey.chunkKey(pos);
-                boolean access = trigger == GenerationTrigger.ACCESS;
+                boolean urgent = trigger == GenerationTrigger.ACCESS || this.isInnerSection(pos);
                 if (SectionWorldgenEntry.isTestFixture(this.level)) {
                     this.initializeColumnMetadataForTest(columnKey);
-                    future = this.generationDriver.request(pos, SectionStatus.FEATURES, access);
+                    future = this.generationDriver.request(pos, SectionStatus.FEATURES, urgent);
                 } else {
                     // The scheduler needs the column's metadata: request it, then request the section.
                     if (com.maxy.section.MaxYMeasure.ENABLED) {
@@ -2605,9 +2611,9 @@ public final class SectionRuntime {
                     }
                     CompletableFuture<ColumnMetadata> metadata = this.requestColumnMetadata(columnKey);
                     future = metadata.isDone() && !metadata.isCompletedExceptionally()
-                            ? this.generationDriver.request(pos, SectionStatus.FEATURES, access)
+                            ? this.generationDriver.request(pos, SectionStatus.FEATURES, urgent)
                             : metadata.thenComposeAsync(
-                                    ignored -> this.generationDriver.request(pos, SectionStatus.FEATURES, access),
+                                    ignored -> this.generationDriver.request(pos, SectionStatus.FEATURES, urgent),
                                     chunkMainThread(this.level));
                 }
             } catch (RuntimeException exception) {
@@ -2958,6 +2964,7 @@ public final class SectionRuntime {
                 rings.inner(),
                 verticalRadius(rings.inner(), this.level.getSectionsCount()),
                 rings.simulation());
+        this.updateLookahead(player, centerSectionPos, rings);
         Integer sent = this.sentVerticalRadius.get(player.getUUID());
         // Recorded only once sent: before the client's channels are known nothing goes out.
         if ((sent == null || sent != verticalRadius) && com.maxy.network.VerticalViewPayload.send(player, verticalRadius)) {
@@ -2967,6 +2974,206 @@ public final class SectionRuntime {
 
     /** Each player's three ring radii as its client sent them (inner, outer, far), by view id. */
     private final java.util.Map<UUID, int[]> clientViewRings = new java.util.HashMap<>();
+
+    private static final class LookaheadState {
+        double lastX;
+        double lastY;
+        double lastZ;
+        boolean initialized;
+        double vx;
+        double vy;
+        double vz;
+        int idleTicks;
+        long lastSignature = Long.MIN_VALUE;
+        LongOpenHashSet held = new LongOpenHashSet();
+    }
+
+    private final java.util.Map<UUID, LookaheadState> lookaheadStates = new java.util.HashMap<>();
+
+    private static UUID lookaheadViewId(UUID viewId) {
+        return new UUID(viewId.getMostSignificantBits() ^ 0x4C4F4F4B41484544L, viewId.getLeastSignificantBits());
+    }
+
+    private static int lookaheadDepth(double velocityBlocksPerTick, int maxDepth) {
+        double abs = Math.abs(velocityBlocksPerTick);
+        if (abs < 0.20D || maxDepth <= 0) {
+            return 0;
+        }
+        if (abs < 0.75D) {
+            return Math.min(1, maxDepth);
+        }
+        if (abs < 1.35D) {
+            return Math.min(2, maxDepth);
+        }
+        return Math.min(3, maxDepth);
+    }
+
+    /**
+     * Velocity-driven directional pre-generation: when a player moves steadily, pre-holds 1–3
+     * leading section slabs immediately ahead of the inner box (clamped inside {@code rings.far()})
+     * at data-only {@link SectionLevel#FULL_SECTION_LEVEL}. Underground/vertical sections occluded
+     * from {@link VisibilityOrder} start generating 0.4–1.3 s before entering the inner box.
+     * Stationary players hold zero lookahead sections.
+     */
+    private void updateLookahead(ServerPlayer player, long centerSectionPos, ViewRings rings) {
+        if (!SectionWorldgenEntry.isManaged(this.level) || SectionWorldgenEntry.isTestFixture(this.level)) {
+            return;
+        }
+        UUID viewId = player.getUUID();
+        net.minecraft.world.phys.Vec3 pos = player.position();
+        LookaheadState state = this.lookaheadStates.computeIfAbsent(viewId, ignored -> new LookaheadState());
+        if (!state.initialized) {
+            state.lastX = pos.x;
+            state.lastY = pos.y;
+            state.lastZ = pos.z;
+            state.initialized = true;
+            return;
+        }
+        double dx = pos.x - state.lastX;
+        double dy = pos.y - state.lastY;
+        double dz = pos.z - state.lastZ;
+        state.lastX = pos.x;
+        state.lastY = pos.y;
+        state.lastZ = pos.z;
+
+        // Teleport / large discontinuity: clear velocity and release any stale lookahead slabs.
+        if (dx * dx + dy * dy + dz * dz > 256.0D) {
+            state.vx = 0.0D;
+            state.vy = 0.0D;
+            state.vz = 0.0D;
+            state.idleTicks = 0;
+            this.clearLookahead(viewId, state);
+            return;
+        }
+
+        // Fast attack / smooth decay so accelerating to high speed pre-warms on the very first tick.
+        state.vx = Math.abs(dx) > Math.abs(state.vx) ? dx : state.vx * 0.7D + dx * 0.3D;
+        state.vy = Math.abs(dy) > Math.abs(state.vy) ? dy : state.vy * 0.7D + dy * 0.3D;
+        state.vz = Math.abs(dz) > Math.abs(state.vz) ? dz : state.vz * 0.7D + dz * 0.3D;
+
+        int maxDepth = Math.min(3, Math.max(0, rings.far() - rings.inner()));
+        int depthX = lookaheadDepth(state.vx, maxDepth);
+        int depthY = lookaheadDepth(state.vy, maxDepth);
+        int depthZ = lookaheadDepth(state.vz, maxDepth);
+
+        if (depthX == 0 && depthY == 0 && depthZ == 0) {
+            if (!state.held.isEmpty() && ++state.idleTicks >= 5) {
+                this.clearLookahead(viewId, state);
+            }
+            return;
+        }
+        state.idleTicks = 0;
+
+        int signX = depthX == 0 ? 0 : (state.vx > 0 ? 1 : -1);
+        int signY = depthY == 0 ? 0 : (state.vy > 0 ? 1 : -1);
+        int signZ = depthZ == 0 ? 0 : (state.vz > 0 ? 1 : -1);
+        int inner = rings.inner();
+        long sig = centerSectionPos * 31L
+                + (((((signX + 1L) * 4L + depthX) * 3L + (signY + 1L)) * 4L + depthY) * 3L + (signZ + 1L)) * 4L + depthZ
+                + inner * 997L;
+        if (sig == state.lastSignature) {
+            return;
+        }
+        state.lastSignature = sig;
+
+        int cx = SectionPosKey.x(centerSectionPos);
+        int cy = SectionPosKey.y(centerSectionPos);
+        int cz = SectionPosKey.z(centerSectionPos);
+        int innerY = verticalRadius(inner, this.level.getSectionsCount());
+        LongOpenHashSet next = new LongOpenHashSet();
+
+        if (depthX > 0) {
+            for (int step = 1; step <= depthX; step++) {
+                int sx = cx + signX * (inner + step);
+                for (int dyOff = -innerY; dyOff <= innerY; dyOff++) {
+                    int sy = cy + dyOff;
+                    if (sy < this.level.getMinSection() || sy >= this.level.getMaxSection()) {
+                        continue;
+                    }
+                    for (int dzOff = -inner; dzOff <= inner; dzOff++) {
+                        next.add(SectionPosKey.asLong(sx, sy, cz + dzOff));
+                    }
+                }
+            }
+        }
+        if (depthY > 0) {
+            for (int step = 1; step <= depthY; step++) {
+                int sy = cy + signY * (innerY + step);
+                if (sy < this.level.getMinSection() || sy >= this.level.getMaxSection()) {
+                    continue;
+                }
+                for (int dxOff = -inner; dxOff <= inner; dxOff++) {
+                    for (int dzOff = -inner; dzOff <= inner; dzOff++) {
+                        next.add(SectionPosKey.asLong(cx + dxOff, sy, cz + dzOff));
+                    }
+                }
+            }
+        }
+        if (depthZ > 0) {
+            for (int step = 1; step <= depthZ; step++) {
+                int sz = cz + signZ * (inner + step);
+                for (int dyOff = -innerY; dyOff <= innerY; dyOff++) {
+                    int sy = cy + dyOff;
+                    if (sy < this.level.getMinSection() || sy >= this.level.getMaxSection()) {
+                        continue;
+                    }
+                    for (int dxOff = -inner; dxOff <= inner; dxOff++) {
+                        next.add(SectionPosKey.asLong(cx + dxOff, sy, sz));
+                    }
+                }
+            }
+        }
+
+        UUID lookaheadId = lookaheadViewId(viewId);
+        this.viewLevels.put(lookaheadId, SectionLevel.FULL_SECTION_LEVEL);
+        for (LongIterator it = state.held.iterator(); it.hasNext();) {
+            long oldPos = it.nextLong();
+            if (!next.contains(oldPos)) {
+                this.removePlayerView(oldPos, lookaheadId);
+            }
+        }
+        for (LongIterator it = next.iterator(); it.hasNext();) {
+            long newPos = it.nextLong();
+            if (!state.held.contains(newPos)) {
+                this.addPlayerView(newPos, lookaheadId);
+            }
+        }
+        state.held = next;
+    }
+
+    private void clearLookahead(UUID viewId, LookaheadState state) {
+        state.lastSignature = Long.MIN_VALUE;
+        if (state.held.isEmpty()) {
+            return;
+        }
+        UUID lookaheadId = lookaheadViewId(viewId);
+        for (LongIterator it = state.held.iterator(); it.hasNext();) {
+            this.removePlayerView(it.nextLong(), lookaheadId);
+        }
+        state.held.clear();
+        this.viewLevels.remove(lookaheadId);
+    }
+
+    private boolean isInnerSection(long pos) {
+        SectionHolder holder = this.sectionMap.getSection(pos);
+        return holder != null && holder.getTicketLevel() <= SectionLevel.BLOCK_TICKING_LEVEL;
+    }
+
+    private boolean isLookaheadSection(long pos) {
+        if (this.lookaheadStates.isEmpty()) {
+            return false;
+        }
+        for (LookaheadState state : this.lookaheadStates.values()) {
+            if (state.held.contains(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isInnerOrLookaheadSection(long pos) {
+        return this.isInnerSection(pos) || this.isLookaheadSection(pos);
+    }
 
     /** A player's client sent its ring radii (chunks); clamped to the supported range. */
     public void setClientViewRings(UUID viewId, int inner, int outer, int far) {
@@ -3491,6 +3698,10 @@ public final class SectionRuntime {
     public void removeView(UUID viewId) {
         this.markVisibilityDirty();
         this.lastPlayerPositions.remove(viewId);
+        LookaheadState lookahead = this.lookaheadStates.remove(viewId);
+        if (lookahead != null) {
+            this.clearLookahead(viewId, lookahead);
+        }
         this.sentVerticalRadius.remove(viewId);
         this.viewRingStates.remove(viewId);
         this.clientViewRings.remove(viewId);
@@ -3734,6 +3945,7 @@ public final class SectionRuntime {
         RuntimeException failure = null;
         boolean wasEmpty = target.section().hasOnlyAir();
         List<BlockPos> changed = new ArrayList<>();
+        ColumnStore lateColumn = this.columns.get(SectionPosKey.chunkKey(pos));
         try {
             WriteProvenance provenance = this.writeProvenance.get(pos);
             for (VanillaSectionDeferredWriteBus.DeferredWrite write : drained) {
@@ -3747,7 +3959,6 @@ public final class SectionRuntime {
                         SectionPos.sectionRelative(write.pos().getY()),
                         SectionPos.sectionRelative(write.pos().getZ()),
                         write.state());
-                ColumnStore lateColumn = this.columns.get(SectionPosKey.chunkKey(pos));
                 if (lateColumn != null) {
                     raiseHeightmaps(lateColumn.getChunk(), write.pos(), write.state());
                 }
@@ -4422,15 +4633,18 @@ public final class SectionRuntime {
      * of the measured completion rate, so the workers stay busy while the order can still change.
      */
     private int viewGenerationInFlight = VIEW_GENERATION_MIN_IN_FLIGHT;
-    private static final int VIEW_GENERATION_MIN_IN_FLIGHT = 256;
+    private static final int VIEW_GENERATION_MIN_IN_FLIGHT = 384;
     private static final int VIEW_GENERATION_MAX_IN_FLIGHT = 4096;
     private static final int VIEW_GENERATION_BACKLOG_SECONDS = 2;
     private static final int VIEW_GENERATION_REORDER_TICKS = 5;
     /** How far ahead along the players' movement the order looks. */
     private static final int VIEW_GENERATION_LOOKAHEAD_TICKS = 40;
+    /** Set when an inner or lookahead wish arrives so ordering refreshes immediately. */
+    private boolean priorityWishAdded;
 
     private void admitViewGeneration() {
         if (this.viewGenerationWishes.isEmpty()) {
+            this.priorityWishAdded = false;
             return;
         }
         List<ServerPlayer> players = this.level.players();
@@ -4438,6 +4652,7 @@ public final class SectionRuntime {
             // Nobody to see: request everything, as before.
             long[] all = this.viewGenerationWishes.toLongArray();
             this.viewGenerationWishes.clear();
+            this.priorityWishAdded = false;
             this.admit(all, Integer.MAX_VALUE);
             return;
         }
@@ -4454,7 +4669,10 @@ public final class SectionRuntime {
             inFlight = this.pendingGeneratedAccess.size();
             this.viewAdmitted.removeIf(pos -> !this.pendingGeneratedAccess.containsKey(pos));
         }
-        int capacity = this.viewGenerationInFlight - inFlight;
+        int effectiveLimit = this.priorityWishAdded
+                ? Math.min(VIEW_GENERATION_MAX_IN_FLIGHT, this.viewGenerationInFlight + 256)
+                : this.viewGenerationInFlight;
+        int capacity = effectiveLimit - inFlight;
         if (capacity <= 0) {
             return;
         }
@@ -4463,9 +4681,11 @@ public final class SectionRuntime {
         for (ServerPlayer player : players) {
             key = key * 31 + SectionPos.asLong(player.blockPosition());
         }
-        boolean stale = this.viewGenerationOrder.length == 0
+        boolean stale = this.priorityWishAdded
+                || this.viewGenerationOrder.length == 0
                 || key != this.viewGenerationOrderKey
                 || this.tickCount - this.viewGenerationOrderTick >= VIEW_GENERATION_REORDER_TICKS;
+        this.priorityWishAdded = false;
         if (stale) {
             this.viewGenerationOrder = this.orderViewGeneration(players);
             this.viewGenerationOrderKey = key;
@@ -4558,7 +4778,15 @@ public final class SectionRuntime {
         // Every VISIBILITY_SEARCH_TICKS when an input changed (or far-ring metadata is still pending):
         // a search is a flood fill over the outer ring plus a far-ring pass, so input changes wait for
         // the next search instead of each starting one, and an idle view runs no searches.
-        boolean due = this.tickCount - this.visibilityRefreshTick >= VISIBILITY_SEARCH_TICKS;
+        // VISIBILITY_SEARCH_TICKS is the steady-state upper bound; when inputs actually changed
+        // (e.g. prefetched sections or far column metadata arrived) during active loading, advance
+        // immediately on the next tick instead of waiting 5 ticks per expansion wave.
+        boolean activeReloadProgress = this.visibilityDirty
+                && (!this.awaitingDiskLoad.isEmpty()
+                        || !this.diskReady.isEmpty()
+                        || (this.hasPendingFarColumns() && SectionWorldgenEntry.isManaged(this.level)));
+        int cadence = activeReloadProgress ? 1 : VISIBILITY_SEARCH_TICKS;
+        boolean due = this.tickCount - this.visibilityRefreshTick >= cadence;
         if (this.viewRingStates.isEmpty() || !due || (!this.visibilityDirty && !this.hasPendingFarColumns())) {
             return;
         }
@@ -4766,7 +4994,18 @@ public final class SectionRuntime {
                 best = Math.min(best, dx * dx + dy * dy + dz * dz);
             }
             int depth = depths.get(pos);
-            long rank = depth == 0 ? 0L : depth == Integer.MAX_VALUE ? 2L : 1L;
+            long rank;
+            if (depth == 0) {
+                rank = 0L;
+            } else if (this.isInnerSection(pos)) {
+                rank = 1L;
+            } else if (this.isLookaheadSection(pos)) {
+                rank = 2L;
+            } else if (depth < Integer.MAX_VALUE) {
+                rank = 3L;
+            } else {
+                rank = 4L;
+            }
             keys[index] = rank << 32 | Math.min((long) (best * 16.0), 0xFFFFFFFFL);
         }
         if (order.length > 1) {
@@ -7371,6 +7610,9 @@ public final class SectionRuntime {
         }
 
         this.views.clear();
+        this.lastPlayerPositions.clear();
+        this.lookaheadStates.clear();
+        this.priorityWishAdded = false;
         this.simulationViews.clear();
         this.blockSimulationViews.clear();
         this.viewLevels.clear();

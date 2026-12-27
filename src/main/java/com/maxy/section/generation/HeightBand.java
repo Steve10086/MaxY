@@ -1,5 +1,6 @@
 package com.maxy.section.generation;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
@@ -11,6 +12,8 @@ import javax.annotation.Nullable;
  */
 public final class HeightBand {
     private static final ThreadLocal<Integer> TOP = new ThreadLocal<>();
+    /** Fast global guard: zero when no thread has an active height band, avoiding ThreadLocalMap misses on hot paths. */
+    private static final AtomicInteger ACTIVE_DEPTH = new AtomicInteger();
 
     private HeightBand() {
     }
@@ -18,6 +21,9 @@ public final class HeightBand {
     /** Top (exclusive) of the active band, or null for whole-column heightmaps. */
     @Nullable
     public static Integer current() {
+        if (ACTIVE_DEPTH.get() == 0) {
+            return null;
+        }
         return TOP.get();
     }
 
@@ -26,15 +32,15 @@ public final class HeightBand {
             return action.get();
         }
         Integer outer = TOP.get();
+        ACTIVE_DEPTH.incrementAndGet();
         TOP.set(top);
         try {
             return action.get();
         } finally {
-            if (outer == null) {
-                TOP.remove();
-            } else {
-                TOP.set(outer);
-            }
+            // Keep the slot in ThreadLocalMap (setting null rather than remove()) so subsequent
+            // reads on pooled worker/server threads do not fall into ThreadLocalMap.getEntryAfterMiss.
+            TOP.set(outer);
+            ACTIVE_DEPTH.decrementAndGet();
         }
     }
 }

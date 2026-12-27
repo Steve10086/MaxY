@@ -113,6 +113,124 @@ public final class VanillaSectionDeferredWriteBus {
         }
     }
 
+    /** Pre-grouped writes targeting one section, built off the server thread during feature placement. */
+    public static final class SectionWriteBatch {
+        long[] posKeys;
+        BlockState[] states;
+        @Nullable
+        CompoundTag[] blockEntities;
+        int size;
+
+        public SectionWriteBatch(int initialCapacity) {
+            int cap = Math.max(4, initialCapacity);
+            this.posKeys = new long[cap];
+            this.states = new BlockState[cap];
+        }
+
+        public void add(long posKey, BlockState state, @Nullable CompoundTag blockEntity) {
+            if (this.size == this.posKeys.length) {
+                int next = this.posKeys.length << 1;
+                this.posKeys = java.util.Arrays.copyOf(this.posKeys, next);
+                this.states = java.util.Arrays.copyOf(this.states, next);
+                if (this.blockEntities != null) {
+                    this.blockEntities = java.util.Arrays.copyOf(this.blockEntities, next);
+                }
+            }
+            if (blockEntity != null) {
+                if (this.blockEntities == null) {
+                    this.blockEntities = new CompoundTag[this.posKeys.length];
+                }
+                this.blockEntities[this.size] = blockEntity;
+            }
+            this.posKeys[this.size] = posKey;
+            this.states[this.size] = state;
+            this.size++;
+        }
+
+        public int size() {
+            return this.size;
+        }
+    }
+
+    /**
+     * Publishes pre-grouped per-section writes under a single monitor acquisition, doing one
+     * {@code marks}/{@code keysByColumn}/{@code computeIfAbsent} lookup per target section instead
+     * of per block, and notifies the late-write listener at most once per affected target section.
+     */
+    public void publishBatchGrouped(
+            Long2ObjectMap<SectionWriteBatch> grouped,
+            long sourceSection) {
+        if (grouped.isEmpty()) {
+            return;
+        }
+        Long2ObjectLinkedOpenHashMap<DeferredWrite> lateByTarget = null;
+        synchronized (this) {
+            for (Long2ObjectMap.Entry<SectionWriteBatch> groupEntry : grouped.long2ObjectEntrySet()) {
+                long sectionKey = groupEntry.getLongKey();
+                SectionWriteBatch batch = groupEntry.getValue();
+                int count = batch.size;
+                if (count == 0) {
+                    continue;
+                }
+                long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
+                boolean completed = this.marks.completed(sectionKey);
+                this.keysByColumn.add(sectionKey);
+                this.version += count;
+                this.deferredWrites += count;
+                if (completed) {
+                    this.lateWrites += count;
+                }
+                SectionWrites target = completed
+                        ? (this.parkedColumns.contains(columnKey) ? this.parkedBySection : this.lateBySection)
+                                .computeIfAbsent(sectionKey, ignored -> new SectionWrites())
+                        : this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
+                int incomingCode = WriteProvenance.sourceCode(sourceSection, sectionKey);
+                long[] posKeys = batch.posKeys;
+                BlockState[] states = batch.states;
+                CompoundTag[] blockEntities = batch.blockEntities;
+                DeferredWrite lastLate = null;
+                for (int i = 0; i < count; i++) {
+                    long posKey = posKeys[i];
+                    BlockState state = states[i];
+                    CompoundTag be = blockEntities == null ? null : blockEntities[i];
+                    DeferredWrite existing = target.get(posKey);
+                    if (existing != null
+                            && WriteProvenance.sourceCode(existing.source(), sectionKey) > incomingCode) {
+                        this.overwrittenWrites++;
+                        continue;
+                    }
+                    DeferredWrite write = new DeferredWrite(
+                            BlockPos.of(posKey), state, ++this.nextSequence, be, sourceSection);
+                    if (target.put(posKey, write) != null) {
+                        this.overwrittenWrites++;
+                    } else if (!completed) {
+                        this.pendingWrites++;
+                    }
+                    if (completed) {
+                        lastLate = write;
+                    }
+                }
+                if (!completed && this.spill != null) {
+                    this.spillCandidates.add(sectionKey);
+                }
+                if (lastLate != null) {
+                    if (lateByTarget == null) {
+                        lateByTarget = new Long2ObjectLinkedOpenHashMap<>(8);
+                    }
+                    lateByTarget.put(sectionKey, lastLate);
+                }
+            }
+        }
+        if (lateByTarget != null) {
+            LateWriteListener listener = this.lateWriteListener;
+            if (listener != null) {
+                for (Long2ObjectMap.Entry<DeferredWrite> entry : lateByTarget.long2ObjectEntrySet()) {
+                    listener.onLateWrite(SectionPos.of(entry.getLongKey()), entry.getValue());
+                }
+            }
+        }
+    }
+
     /**
      * Publishes a batch of routed feature writes under a single monitor acquisition and notifies
      * the late-write listener at most once per affected target section (instead of once per block).

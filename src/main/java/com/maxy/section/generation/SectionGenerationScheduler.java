@@ -61,6 +61,8 @@ public final class SectionGenerationScheduler {
      * would hold the whole 3x3x3 window at CARVERS).
      */
     private volatile java.util.function.LongPredicate knownEmpty = position -> false;
+    private volatile java.util.function.BiPredicate<Long, SectionStatus> dependencySatisfied =
+            (position, status) -> false;
 
     private final Long2ObjectOpenHashMap<List<Task>> tasksByPosition = new Long2ObjectOpenHashMap<>();
     private final Map<Long, Task> tasksById = new LinkedHashMap<>();
@@ -799,6 +801,14 @@ public final class SectionGenerationScheduler {
         this.knownEmpty = Objects.requireNonNull(knownEmpty, "knownEmpty");
     }
 
+    /**
+     * Fast predicate for dependencies already satisfied (out-of-range sections or CARVERS
+     * snapshots already held in the reserved generation window), skipping no-op dependency tasks.
+     */
+    public void setDependencySatisfied(java.util.function.BiPredicate<Long, SectionStatus> dependencySatisfied) {
+        this.dependencySatisfied = Objects.requireNonNull(dependencySatisfied, "dependencySatisfied");
+    }
+
     private void enqueuePlanning(Task task) {
         if (task.retired || task.planned || task.planningQueued) {
             return;
@@ -833,6 +843,9 @@ public final class SectionGenerationScheduler {
         for (Map.Entry<Long, SectionStatus> entry : requirements.entrySet()) {
             long dependencyPos = entry.getKey().longValue();
             SectionStatus requiredStatus = entry.getValue();
+            if (this.dependencySatisfied.test(dependencyPos, requiredStatus)) {
+                continue;
+            }
             Task dependencyTask = this.ensureTask(dependencyPos, requiredStatus);
             if (dependencyTask == null) {
                 continue;

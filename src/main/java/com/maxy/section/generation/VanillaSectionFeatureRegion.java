@@ -325,11 +325,58 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
         this.drainedWrites += drained.size();
     }
 
+    /** Worker-prepared per-section write groups for zero-grouping server-thread commit. */
+    @Nullable
+    private it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<VanillaSectionDeferredWriteBus.SectionWriteBatch>
+            preparedDeferredGroups;
+
+    /**
+     * Worker thread: pre-groups deferred cross-section writes by target section so the server
+     * thread's {@link #commitPlacement()} avoids per-block coordinate decoding and map lookups.
+     */
+    public void prepareCommitOnWorker() {
+        if (this.deferredStates.isEmpty()) {
+            this.preparedDeferredGroups = null;
+            return;
+        }
+        it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<VanillaSectionDeferredWriteBus.SectionWriteBatch>
+                groups = new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>(8);
+        boolean hasBlockEntities = !this.deferredBlockEntities.isEmpty();
+        for (Long2ObjectMap.Entry<BlockState> entry : this.deferredStates.long2ObjectEntrySet()) {
+            long posKey = entry.getLongKey();
+            long sectionKey = SectionPos.asLong(
+                    SectionPos.blockToSectionCoord(BlockPos.getX(posKey)),
+                    SectionPos.blockToSectionCoord(BlockPos.getY(posKey)),
+                    SectionPos.blockToSectionCoord(BlockPos.getZ(posKey)));
+            VanillaSectionDeferredWriteBus.SectionWriteBatch batch = groups.get(sectionKey);
+            if (batch == null) {
+                batch = new VanillaSectionDeferredWriteBus.SectionWriteBatch(16);
+                groups.put(sectionKey, batch);
+            }
+            net.minecraft.nbt.CompoundTag blockEntityTag = null;
+            if (hasBlockEntities) {
+                BlockEntity blockEntity = this.deferredBlockEntities.get(posKey);
+                if (blockEntity != null) {
+                    blockEntityTag = blockEntity.saveWithFullMetadata(this.registryAccess());
+                }
+            }
+            batch.add(posKey, entry.getValue(), blockEntityTag);
+        }
+        this.preparedDeferredGroups = groups;
+    }
+
     private void publishDeferredWrites() {
         if (this.deferredStates.isEmpty()) {
             return;
         }
         long sourceSection = SectionPos.asLong(this.targetPos.x, this.targetSectionY, this.targetPos.z);
+        it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<VanillaSectionDeferredWriteBus.SectionWriteBatch>
+                groups = this.preparedDeferredGroups;
+        this.preparedDeferredGroups = null;
+        if (groups != null) {
+            this.deferredWriteBus.publishBatchGrouped(groups, sourceSection);
+            return;
+        }
         if (this.deferredBlockEntities.isEmpty()) {
             this.deferredWriteBus.publishBatch(this.deferredStates, null, sourceSection);
         } else {
