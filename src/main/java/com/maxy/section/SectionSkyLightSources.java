@@ -398,6 +398,26 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.dirtyColumns.set(0, COLUMN_COUNT);
     }
 
+    public void clearDirtyColumns() {
+        this.dirtyColumns.clear();
+    }
+
+    /**
+     * Deterministic 64-bit digest of the 256 effective lowest-source Y values (incorporating both
+     * loaded-section block sources, {@link #darkTop}, and {@link #openSky}). Two loaded states of
+     * a column with the same digest produce identical sky-light sources for every block column.
+     */
+    public long effectiveDigest() {
+        long h = 0xCBF29CE484222325L;
+        int dark = this.darkTop;
+        for (int index = 0; index < COLUMN_COUNT; index++) {
+            int sy = this.openSky.get(index) ? this.sourceYs[index] : Math.max(dark, this.sourceYs[index]);
+            h ^= sy;
+            h *= 0x100000001B3L;
+        }
+        return h;
+    }
+
     public int getHighestLoadedSectionY() {
         return this.highestLoadedSectionY;
     }

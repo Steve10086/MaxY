@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ServerLevelMixin {
     @Inject(method = "isPositionTickingWithEntitiesLoaded(J)Z", at = @At("HEAD"), cancellable = true)
     private void maxy$gateScheduledTicks(long chunkKey, CallbackInfoReturnable<Boolean> cir) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -36,7 +36,7 @@ public abstract class ServerLevelMixin {
 
     @Inject(method = "shouldTickBlocksAt(J)Z", at = @At("HEAD"), cancellable = true)
     private void maxy$gateBlockTickingColumn(long chunkKey, CallbackInfoReturnable<Boolean> cir) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -51,7 +51,7 @@ public abstract class ServerLevelMixin {
             at = @At("HEAD"),
             cancellable = true)
     private void maxy$gateScheduledBlockTick(BlockPos pos, Block block, CallbackInfo ci) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -70,7 +70,7 @@ public abstract class ServerLevelMixin {
             at = @At("HEAD"),
             cancellable = true)
     private void maxy$gateScheduledFluidTick(BlockPos pos, Fluid fluid, CallbackInfo ci) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -90,7 +90,7 @@ public abstract class ServerLevelMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSections()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private LevelChunkSection[] maxy$sparseRandomTickSections(LevelChunk chunk) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return chunk.getSections();
         }
 
@@ -108,7 +108,7 @@ public abstract class ServerLevelMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionYFromSectionIndex(I)I"))
     private int maxy$sparseRandomTickSectionY(LevelChunk chunk, int index) {
-        if (Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (Config.sectionLifecycleEnabled()) {
             SectionRuntime runtime = SectionRuntime.get((ServerLevel) (Object) this);
             if (runtime != null) {
                 int sectionY = runtime.getRandomTickSectionY(index);

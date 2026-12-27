@@ -44,23 +44,56 @@ public final class VanillaSectionStructureIndex {
             .getStepTo(ChunkStatus.STRUCTURE_REFERENCES)
             .getAccumulatedRadiusOf(ChunkStatus.STRUCTURE_STARTS);
 
+    private static final long NO_STRUCTURE_IN_REGION = Long.MIN_VALUE;
+    private static final int REGION_CACHE_CAPACITY = 65_536;
+    private static final Map<net.minecraft.world.level.chunk.ChunkGeneratorStructureState,
+            Map<net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement,
+                    java.util.concurrent.ConcurrentHashMap<Long, Long>>> REGION_CACHE =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     /**
      * False when no structure set can place a start within the structure-reference radius of the column. The placement
      * checks are deterministic and load nothing; a true answer only means a start is possible. Random-spread sets are asked
-     * once per spacing-sized region (its one potential chunk): seeding a random for each of the (2r+1)^2 chunks took
-     * seconds of server thread per view start.
+     * once per spacing-sized region (its one potential chunk) and cached across columns sharing the same region, avoiding
+     * repeated LegacyRandomSource / ChunkPos allocations across adjacent columns.
      */
     public static boolean mayHaveStarts(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state, ChunkPos columnPos) {
         int radius = STRUCTURE_REFERENCE_RADIUS;
+        Map<net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement,
+                java.util.concurrent.ConcurrentHashMap<Long, Long>> byPlacement = null;
         for (net.minecraft.core.Holder<net.minecraft.world.level.levelgen.structure.StructureSet> set : state.possibleStructureSets()) {
             net.minecraft.world.level.levelgen.structure.placement.StructurePlacement placement = set.value().placement();
             if (placement instanceof net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement spread) {
+                if (byPlacement == null) {
+                    byPlacement = REGION_CACHE.computeIfAbsent(state, ignored -> new java.util.concurrent.ConcurrentHashMap<>());
+                }
+                java.util.concurrent.ConcurrentHashMap<Long, Long> regionMap =
+                        byPlacement.computeIfAbsent(spread, ignored -> new java.util.concurrent.ConcurrentHashMap<>());
                 int spacing = spread.spacing();
-                for (int regionX = Math.floorDiv(columnPos.x - radius, spacing); regionX <= Math.floorDiv(columnPos.x + radius, spacing); regionX++) {
-                    for (int regionZ = Math.floorDiv(columnPos.z - radius, spacing); regionZ <= Math.floorDiv(columnPos.z + radius, spacing); regionZ++) {
-                        ChunkPos potential = spread.getPotentialStructureChunk(state.getLevelSeed(), regionX * spacing, regionZ * spacing);
-                        if (Math.abs(potential.x - columnPos.x) <= radius && Math.abs(potential.z - columnPos.z) <= radius
-                                && placement.isStructureChunk(state, potential.x, potential.z)) {
+                int minRx = Math.floorDiv(columnPos.x - radius, spacing);
+                int maxRx = Math.floorDiv(columnPos.x + radius, spacing);
+                int minRz = Math.floorDiv(columnPos.z - radius, spacing);
+                int maxRz = Math.floorDiv(columnPos.z + radius, spacing);
+                for (int regionX = minRx; regionX <= maxRx; regionX++) {
+                    for (int regionZ = minRz; regionZ <= maxRz; regionZ++) {
+                        long regionKey = ChunkPos.asLong(regionX, regionZ);
+                        Long cached = regionMap.get(regionKey);
+                        long packed;
+                        if (cached != null) {
+                            packed = cached;
+                        } else {
+                            ChunkPos potential = spread.getPotentialStructureChunk(state.getLevelSeed(), regionX * spacing, regionZ * spacing);
+                            packed = placement.isStructureChunk(state, potential.x, potential.z)
+                                    ? potential.toLong()
+                                    : NO_STRUCTURE_IN_REGION;
+                            if (regionMap.size() >= REGION_CACHE_CAPACITY) {
+                                regionMap.clear();
+                            }
+                            regionMap.put(regionKey, packed);
+                        }
+                        if (packed != NO_STRUCTURE_IN_REGION
+                                && Math.abs(ChunkPos.getX(packed) - columnPos.x) <= radius
+                                && Math.abs(ChunkPos.getZ(packed) - columnPos.z) <= radius) {
                             return true;
                         }
                     }

@@ -7,6 +7,7 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 
 // An example config class. This is not required, but it's a good idea to have one to keep your config organized.
 // Demonstrates how to use Neo's config APIs
+@EventBusSubscriber(modid = MaxYMod.MODID)
 public class Config {
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
@@ -93,6 +94,47 @@ public class Config {
     static final ModConfigSpec SPEC = BUILDER.build();
 
     private static final boolean FORCE_VANILLA = Boolean.getBoolean("maxy.forceVanilla");
+    private static volatile boolean cachedLifecycleEnabled = true;
+    private static volatile boolean cachedBlockMaterializationEnabled = true;
+    private static volatile boolean cachedEntityMaterializationEnabled = true;
+    private static volatile boolean cachedNetworkSyncEnabled = true;
+
+    @SubscribeEvent
+    static void onLoad(ModConfigEvent.Loading event) {
+        if (event.getConfig().getSpec() == SPEC) {
+            refreshCache();
+        }
+    }
+
+    @SubscribeEvent
+    static void onReload(ModConfigEvent.Reloading event) {
+        if (event.getConfig().getSpec() == SPEC) {
+            refreshCache();
+        }
+    }
+
+    private static void refreshCache() {
+        cachedLifecycleEnabled = SECTION_LIFECYCLE_ENABLED.get();
+        cachedBlockMaterializationEnabled = SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+        cachedEntityMaterializationEnabled = SECTION_ENTITY_MATERIALIZATION_ENABLED.get();
+        cachedNetworkSyncEnabled = SECTION_NETWORK_SYNC_ENABLED.get();
+    }
+
+    public static boolean sectionLifecycleEnabled() {
+        return cachedLifecycleEnabled;
+    }
+
+    public static boolean blockMaterializationEnabled() {
+        return cachedBlockMaterializationEnabled;
+    }
+
+    public static boolean entityMaterializationEnabled() {
+        return cachedEntityMaterializationEnabled;
+    }
+
+    public static boolean networkSyncEnabled() {
+        return cachedNetworkSyncEnabled;
+    }
 
     /**
      * Test-only force switch for a vanilla generation baseline. It must also bypass every P3
@@ -100,6 +142,6 @@ public class Config {
      * and crashes the client.
      */
     public static boolean p3Enabled() {
-        return !FORCE_VANILLA && SECTION_LIFECYCLE_ENABLED.get();
+        return !FORCE_VANILLA && cachedLifecycleEnabled;
     }
 }

@@ -27,6 +27,9 @@ public final class SectionData {
     private SectionAccess access;
     private LevelChunkSection section;
     private byte[] blockLight;
+    private byte[] skyLight;
+    private boolean hasSkySourceDigest;
+    private long skySourceDigest;
     private CompoundTag attachments;
     private boolean dirty;
     private boolean persisted;
@@ -203,6 +206,39 @@ public final class SectionData {
 
     public boolean hasBlockLight() {
         return this.blockLight != null;
+    }
+
+    @Nullable
+    public byte[] getSkyLight() {
+        return this.skyLight;
+    }
+
+    public void setSkyLight(@Nullable byte[] skyLight) {
+        this.skyLight = skyLight;
+    }
+
+    public void setSkyLight(@Nullable byte[] skyLight, long sourceDigest) {
+        this.skyLight = skyLight;
+        this.hasSkySourceDigest = skyLight != null;
+        this.skySourceDigest = skyLight != null ? sourceDigest : 0L;
+    }
+
+    public void clearSkyLight() {
+        this.skyLight = null;
+        this.hasSkySourceDigest = false;
+        this.skySourceDigest = 0L;
+    }
+
+    public boolean hasSkyLight() {
+        return this.skyLight != null;
+    }
+
+    public boolean hasSkySourceDigest() {
+        return this.hasSkySourceDigest;
+    }
+
+    public long getSkySourceDigest() {
+        return this.skySourceDigest;
     }
 
     public List<Short> getPostProcessing() {

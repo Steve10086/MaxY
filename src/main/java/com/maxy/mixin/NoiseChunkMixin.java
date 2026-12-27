@@ -10,9 +10,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.maxy.section.generation.NoiseRouterDagMemo;
 import com.maxy.section.generation.PreliminarySurfaceLevels;
 
+import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseSettings;
 
 /**
@@ -27,6 +30,40 @@ public abstract class NoiseChunkMixin implements PreliminarySurfaceLevels.Target
     @Unique
     @Nullable
     private PreliminarySurfaceLevels maxy$preliminarySurfaceLevels;
+
+    @Unique
+    @Nullable
+    private NoiseRouterDagMemo.MemoVisitor maxy$memoVisitor;
+
+    @Unique
+    private DensityFunction.Visitor maxy$memo(DensityFunction.Visitor visitor) {
+        NoiseRouterDagMemo.MemoVisitor memo = this.maxy$memoVisitor;
+        if (memo == null) {
+            memo = new NoiseRouterDagMemo.MemoVisitor(visitor);
+            this.maxy$memoVisitor = memo;
+        }
+        return memo;
+    }
+
+    @WrapOperation(
+            method = "<init>",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/levelgen/NoiseRouter;mapAll(Lnet/minecraft/world/level/levelgen/DensityFunction$Visitor;)Lnet/minecraft/world/level/levelgen/NoiseRouter;"))
+    private NoiseRouter maxy$memoRouterMapAll(
+            NoiseRouter router, DensityFunction.Visitor visitor, Operation<NoiseRouter> original) {
+        return original.call(router, this.maxy$memo(visitor));
+    }
+
+    @WrapOperation(
+            method = {"<init>", "cachedClimateSampler"},
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/levelgen/DensityFunction;mapAll(Lnet/minecraft/world/level/levelgen/DensityFunction$Visitor;)Lnet/minecraft/world/level/levelgen/DensityFunction;"))
+    private DensityFunction maxy$memoFunctionMapAll(
+            DensityFunction function, DensityFunction.Visitor visitor, Operation<DensityFunction> original) {
+        return original.call(function, this.maxy$memo(visitor));
+    }
 
     @Override
     public void maxy$setPreliminarySurfaceLevels(@Nullable PreliminarySurfaceLevels levels) {

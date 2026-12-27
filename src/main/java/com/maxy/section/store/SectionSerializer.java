@@ -37,6 +37,9 @@ public final class SectionSerializer {
     public static final String BLOCK_TICKS_TAG = "block_ticks";
     public static final String FLUID_TICKS_TAG = "fluid_ticks";
     public static final String BLOCK_LIGHT_TAG = "block_light";
+    public static final String SKY_LIGHT_TAG = "sky_light";
+    public static final String SKY_LIGHT_UNIFORM_TAG = "sky_light_uniform";
+    public static final String SKY_SOURCE_DIGEST_TAG = "sky_source_digest";
     public static final String POST_PROCESSING_TAG = "post_processing";
     public static final String POST_PROCESSING_SIZE_TAG = "post_processing_size";
     public static final String ATTACHMENTS_TAG = "attachments";
@@ -82,6 +85,19 @@ public final class SectionSerializer {
 
         if (data.hasBlockLight()) {
             tag.putByteArray(BLOCK_LIGHT_TAG, data.getBlockLight());
+        }
+
+        if (data.hasSkyLight()) {
+            byte[] skyLight = data.getSkyLight();
+            int uniform = uniformLightByte(skyLight);
+            if (uniform >= 0) {
+                tag.putByte(SKY_LIGHT_UNIFORM_TAG, (byte) uniform);
+            } else {
+                tag.putByteArray(SKY_LIGHT_TAG, skyLight);
+            }
+            if (data.hasSkySourceDigest()) {
+                tag.putLong(SKY_SOURCE_DIGEST_TAG, data.getSkySourceDigest());
+            }
         }
 
         if (data.hasPostProcessing()) {
@@ -161,6 +177,24 @@ public final class SectionSerializer {
             data.setBlockLight(blockLight);
         }
 
+        byte[] skyLight = null;
+        if (tag.contains(SKY_LIGHT_UNIFORM_TAG, Tag.TAG_BYTE)) {
+            byte fill = tag.getByte(SKY_LIGHT_UNIFORM_TAG);
+            skyLight = new byte[DataLayer.SIZE];
+            if (fill != 0) {
+                java.util.Arrays.fill(skyLight, fill);
+            }
+        } else {
+            skyLight = loadLight(tag, SKY_LIGHT_TAG, sectionPos);
+        }
+        if (skyLight != null) {
+            if (tag.contains(SKY_SOURCE_DIGEST_TAG, Tag.TAG_LONG)) {
+                data.setSkyLight(skyLight, tag.getLong(SKY_SOURCE_DIGEST_TAG));
+            } else {
+                data.setSkyLight(skyLight);
+            }
+        }
+
         if (tag.contains(POST_PROCESSING_TAG, Tag.TAG_LONG_ARRAY)) {
             List<Short> positions = unpackPostProcessing(
                     tag.getLongArray(POST_PROCESSING_TAG),
@@ -195,6 +229,22 @@ public final class SectionSerializer {
         }
 
         return section;
+    }
+
+    private static int uniformLightByte(byte[] data) {
+        if (data == null || data.length != DataLayer.SIZE) {
+            return -1;
+        }
+        byte first = data[0];
+        if (first != 0 && first != (byte) 0xFF) {
+            return -1;
+        }
+        for (int i = 1; i < data.length; i++) {
+            if (data[i] != first) {
+                return -1;
+            }
+        }
+        return first & 0xFF;
     }
 
     private static LevelChunkSection sectionOf(SectionData data) {

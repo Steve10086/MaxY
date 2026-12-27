@@ -518,6 +518,10 @@ public final class SectionRuntime {
     private final SectionGenerationDriver generationDriver;
     private final Long2IntOpenHashMap generationColumnPins;
     private final Long2IntOpenHashMap skyLightRetryAtTick;
+    private final Long2IntOpenHashMap pendingDiskLoadsByChunk = new Long2IntOpenHashMap();
+    private final Long2LongOpenHashMap restoredSkyDigestByChunk = new Long2LongOpenHashMap();
+    private final Long2IntOpenHashMap skyLightDeferUntilTick = new Long2IntOpenHashMap();
+    private final LongOpenHashSet dirtySkyChunks = new LongOpenHashSet();
     private final Long2ObjectOpenHashMap<CompletableFuture<SectionGenerationScheduler.RequestResult>>
             pendingGeneratedAccess;
     private final ArrayDeque<Long> completedGeneratedAccess;
@@ -4932,7 +4936,7 @@ public final class SectionRuntime {
         boolean wasActive = this.activeCounts.containsKey(pos);
         int level = holder.getTicketLevel();
         if (level > SectionLevel.FULL_SECTION_LEVEL) {
-            this.awaitingDiskLoad.remove(pos);
+            this.removeAwaitingDiskLoad(pos);
             this.viewGenerationWishes.remove(pos);
             // The face mask stays: an unloaded section does not change, and the visibility search
             // passes through it at once when the player comes back (a change drops it:
@@ -4951,11 +4955,11 @@ public final class SectionRuntime {
                 // within a time budget when it is there (materializeFromDisk). Installed here, thousands
                 // of ring sections held the server for seconds. Ticking sections still load at once:
                 // they must be there.
-                if (this.awaitingDiskLoad.add(pos) && !this.store.prefetch(pos)) {
+                if (this.addAwaitingDiskLoad(pos) && !this.store.prefetch(pos)) {
                     this.diskReady.enqueue(pos);
                 }
             } else {
-                this.awaitingDiskLoad.remove(pos);
+                this.removeAwaitingDiskLoad(pos);
                 // Already installed: the ticking edge of a moving view crossed it, which is no load. Installing it
                 // again would mark the visibility dirty (a full search each time the edge crosses).
                 if (!this.isSectionMaterialized(pos, column)) {
@@ -5006,7 +5010,7 @@ public final class SectionRuntime {
         while (!this.diskReady.isEmpty()
                 && (installed < DISK_INSTALL_MIN_PER_TICK || System.nanoTime() - start < DISK_INSTALL_BUDGET_NANOS)) {
             long pos = this.diskReady.dequeueLong();
-            if (!this.awaitingDiskLoad.remove(pos)) {
+            if (!this.removeAwaitingDiskLoad(pos)) {
                 continue;
             }
             SectionHolder holder = this.sectionMap.getSection(pos);
@@ -5016,6 +5020,26 @@ public final class SectionRuntime {
             this.installViewSection(pos);
             installed++;
         }
+    }
+
+    private boolean addAwaitingDiskLoad(long pos) {
+        if (!this.awaitingDiskLoad.add(pos)) {
+            return false;
+        }
+        this.pendingDiskLoadsByChunk.addTo(SectionPosKey.chunkKey(pos), 1);
+        return true;
+    }
+
+    private boolean removeAwaitingDiskLoad(long pos) {
+        if (!this.awaitingDiskLoad.remove(pos)) {
+            return false;
+        }
+        long chunkKey = SectionPosKey.chunkKey(pos);
+        int prev = this.pendingDiskLoadsByChunk.addTo(chunkKey, -1);
+        if (prev <= 1) {
+            this.pendingDiskLoadsByChunk.remove(chunkKey);
+        }
+        return true;
     }
 
     /**
@@ -5663,25 +5687,36 @@ public final class SectionRuntime {
         int levelMinY = chunk.getMinBuildHeight();
         boolean empty = section.hasOnlyAir();
         for (Map.Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
-            java.util.function.Predicate<BlockState> matches = entry.getKey().isOpaque();
+            Heightmap.Types type = entry.getKey();
+            java.util.function.Predicate<BlockState> matches = type.isOpaque();
             Heightmap heightmap = entry.getValue();
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    if (isHole(metadata, entry.getKey(), x, z, levelMinY)) {
+                    int current = heightmap.getFirstAvailable(x, z);
+                    // A height strictly above this section cannot be raised or lowered by blocks inside it.
+                    if (current > maxY) {
+                        continue;
+                    }
+                    if (empty) {
+                        if (current > minY && !isHole(metadata, type, x, z, levelMinY)) {
+                            ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, levelMinY);
+                        }
+                        continue;
+                    }
+                    if (isHole(metadata, type, x, z, levelMinY)) {
                         continue;
                     }
                     // Not -1: that is a real height, above everything in a world that goes below zero.
                     int top = com.maxy.section.HeightmapScan.NONE;
-                    for (int y = 15; y >= 0 && !empty; y--) {
+                    for (int y = 15; y >= 0; y--) {
                         if (matches.test(section.getBlockState(x, y, z))) {
                             top = minY + y + 1;
                             break;
                         }
                     }
-                    int current = heightmap.getFirstAvailable(x, z);
                     if (top > current) {
                         ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z, top);
-                    } else if (current > minY && current <= maxY && top < current) {
+                    } else if (current > minY && top < current) {
                         ((com.maxy.mixin.HeightmapAccessor) heightmap).maxy$setHeight(x, z,
                                 top == com.maxy.section.HeightmapScan.NONE ? levelMinY : top);
                     }
@@ -5891,6 +5926,9 @@ public final class SectionRuntime {
         this.chunksNeedingEntityExtraction.remove(chunkKey);
         this.pendingSkyLightChunks.remove(chunkKey);
         this.skyLightRetryAtTick.remove(chunkKey);
+        this.restoredSkyDigestByChunk.remove(chunkKey);
+        this.skyLightDeferUntilTick.remove(chunkKey);
+        this.dirtySkyChunks.remove(chunkKey);
         if (((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources) {
             sources.onColumnUnloaded();
         }
@@ -6151,7 +6189,7 @@ public final class SectionRuntime {
 
                 restoreBlockEntities(chunk, pos, section, data, true);
                 SectionTicks.restore(this.level, chunk, pos, data, () -> ++this.sectionTickOrder);
-                this.restoreBlockLight(pos, data);
+                this.restoreSectionLight(pos, chunk, section, data);
 
                 this.onSkySectionLoaded(chunk, pos);
                 this.queueSkyLightFlush(chunk);
@@ -6243,6 +6281,7 @@ public final class SectionRuntime {
         restoreBlockEntities(chunk, pos, section, data, true);
         SectionTicks.restore(this.level, chunk, pos, data, () -> ++this.sectionTickOrder);
         this.restoreBlockLight(pos, data);
+        this.dirtySkyChunks.add(chunk.getPos().toLong());
 
         this.onSkySectionLoaded(chunk, pos);
         this.queueSkyLightFlush(chunk);
@@ -6487,6 +6526,7 @@ public final class SectionRuntime {
                 this.lightLifecycle.onSectionUnloading(pos, chunk, current);
             }
             ColumnSections.release(chunk, sectionY);
+            this.dirtySkyChunks.add(chunk.getPos().toLong());
             this.onSkySectionUnloaded(chunk, pos);
             this.queueSkyLightFlush(chunk);
             this.lightLifecycle.onSectionUnloaded(pos, chunk);
@@ -6544,7 +6584,7 @@ public final class SectionRuntime {
         } else {
             SectionTicks.capture(this.level, chunk, pos, data);
         }
-        this.captureBlockLight(pos, data);
+        this.captureSectionLight(pos, chunk, data);
         data.setSection(section);
         data.setAccess(null);
         data.markDirty();
@@ -6612,8 +6652,14 @@ public final class SectionRuntime {
         data.clearBlockTicks();
         data.clearFluidTicks();
         data.clearBlockLight();
+        data.clearSkyLight();
         data.clearPostProcessing();
         data.clearAttachments();
+    }
+
+    private void captureSectionLight(long pos, LevelChunk chunk, SectionData data) {
+        this.captureBlockLight(pos, data);
+        this.captureSkyLight(pos, chunk, data);
     }
 
     private void captureBlockLight(long pos, SectionData data) {
@@ -6624,6 +6670,27 @@ public final class SectionRuntime {
                 sectionPos);
         if (blockLight != null) {
             data.setBlockLight(blockLight);
+        }
+    }
+
+    private void captureSkyLight(long pos, LevelChunk chunk, SectionData data) {
+        if (!this.level.dimensionType().hasSkyLight()) {
+            return;
+        }
+        long chunkKey = chunk.getPos().toLong();
+        if (this.pendingSkyLightChunks.contains(chunkKey)) {
+            return;
+        }
+        if (!(((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources)) {
+            return;
+        }
+        SectionPos sectionPos = SectionPos.of(pos);
+        byte[] skyLight = copyStoredLightData(
+                this.level.getLightEngine().getLayerListener(LightLayer.SKY).getDataLayerData(sectionPos),
+                LightLayer.SKY,
+                sectionPos);
+        if (skyLight != null) {
+            data.setSkyLight(skyLight, sources.effectiveDigest());
         }
     }
 
@@ -6646,6 +6713,34 @@ public final class SectionRuntime {
         }
 
         return data.clone();
+    }
+
+    private void restoreSectionLight(long pos, LevelChunk chunk, LevelChunkSection section, SectionData data) {
+        this.restoreBlockLight(pos, data);
+        long chunkKey = chunk.getPos().toLong();
+        if (!this.level.dimensionType().hasSkyLight()) {
+            return;
+        }
+        if (data.hasSkyLight()) {
+            byte[] skyLight = data.getSkyLight();
+            boolean hasDigest = data.hasSkySourceDigest();
+            long digest = data.getSkySourceDigest();
+            data.clearSkyLight();
+            this.queueLightData(LightLayer.SKY, SectionPos.of(pos), skyLight);
+            if (hasDigest) {
+                if (this.restoredSkyDigestByChunk.containsKey(chunkKey)) {
+                    if (this.restoredSkyDigestByChunk.get(chunkKey) != digest) {
+                        this.dirtySkyChunks.add(chunkKey);
+                    }
+                } else {
+                    this.restoredSkyDigestByChunk.put(chunkKey, digest);
+                }
+            } else {
+                this.dirtySkyChunks.add(chunkKey);
+            }
+        } else if (section != null && !section.hasOnlyAir()) {
+            this.dirtySkyChunks.add(chunkKey);
+        }
     }
 
     private void restoreBlockLight(long pos, SectionData data) {
@@ -6759,6 +6854,9 @@ public final class SectionRuntime {
             }
 
             LevelChunkSection standIn = this.unexposedLiveSection(chunk, data);
+            if (chunk instanceof LevelChunk levelChunk && (data.getAccess() != null || standIn != null)) {
+                this.captureSkyLight(data.getPos(), levelChunk, data);
+            }
             boolean written;
             if (standIn == null) {
                 written = this.store.save(data.getPos(), force);
@@ -7165,6 +7263,10 @@ public final class SectionRuntime {
         this.chunksNeedingEntityExtraction.clear();
         this.pendingSkyLightChunks.clear();
         this.skyLightRetryAtTick.clear();
+        this.pendingDiskLoadsByChunk.clear();
+        this.restoredSkyDigestByChunk.clear();
+        this.skyLightDeferUntilTick.clear();
+        this.dirtySkyChunks.clear();
         this.pendingVisibilityChanges.clear();
         this.pendingEntityActivations.clear();
         this.pendingNetworkSections.clear();
@@ -7887,11 +7989,11 @@ public final class SectionRuntime {
     }
 
     private static boolean isBlockMaterializationEnabled() {
-        return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_BLOCK_MATERIALIZATION_ENABLED.get();
+        return Config.sectionLifecycleEnabled() && Config.blockMaterializationEnabled();
     }
 
     private static boolean isEntityMaterializationEnabled() {
-        return Config.SECTION_LIFECYCLE_ENABLED.get() && Config.SECTION_ENTITY_MATERIALIZATION_ENABLED.get();
+        return Config.sectionLifecycleEnabled() && Config.entityMaterializationEnabled();
     }
 
     private static boolean needsPostLoadProcessing(LevelChunk chunk) {
@@ -8287,25 +8389,55 @@ public final class SectionRuntime {
             return;
         }
 
-        int minBuildHeight = this.level.getMinBuildHeight();
-        int baseX = chunk.getPos().getMinBlockX();
-        int baseZ = chunk.getPos().getMinBlockZ();
-        this.diagSkyFlushes++;
-        sources.drainDirtyColumns(index -> {
-            this.diagSkyChecks++;
-            int localX = index & 15;
-            int localZ = index >> 4;
-            int sourceY = sources.getLowestSourceY(localX, localZ);
-            // Raised by the dark top: sourceY - 1 lies in an unloaded section, where the light
-            // engine skips the check; the source itself is the bottom of a loaded section.
-            int checkY = sources.getRawLowestSourceY(localX, localZ) < sourceY
-                    ? sourceY
-                    : Math.max(minBuildHeight, sourceY - 1);
-            this.level.getChunkSource().getLightEngine().checkBlock(
-                    new BlockPos(baseX + localX, checkY, baseZ + localZ));
-        });
-        if (sources.consumeFullPropagationRequest()) {
-            this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
+        // While more sections of this column are actively arriving from disk, wait briefly (at most
+        // 4 ticks) so the column's sky sources settle once before issuing sky-light updates.
+        if (this.pendingDiskLoadsByChunk.get(chunkKey) > 0) {
+            int deferUntil = this.skyLightDeferUntilTick.getOrDefault(chunkKey, -1);
+            if (deferUntil < 0) {
+                this.skyLightDeferUntilTick.put(chunkKey, (int) Math.min(Integer.MAX_VALUE, this.tickCount + 4L));
+                this.pendingSkyLightChunks.add(chunkKey);
+                return;
+            }
+            if (this.tickCount < deferUntil) {
+                this.pendingSkyLightChunks.add(chunkKey);
+                return;
+            }
+        }
+        this.skyLightDeferUntilTick.remove(chunkKey);
+
+        boolean restoredConverged = !this.dirtySkyChunks.remove(chunkKey)
+                && this.restoredSkyDigestByChunk.containsKey(chunkKey)
+                && this.restoredSkyDigestByChunk.get(chunkKey) == sources.effectiveDigest();
+        this.restoredSkyDigestByChunk.remove(chunkKey);
+
+        if (restoredConverged) {
+            // Every reloaded section of this column restored converged sky light matching the
+            // column's settled sky sources: skip the 256-column checkBlock / propagateLightSources flood.
+            sources.clearDirtyColumns();
+            if (sources.consumeFullPropagationRequest()) {
+                this.level.getChunkSource().getLightEngine().setLightEnabled(chunk.getPos(), true);
+            }
+        } else {
+            int minBuildHeight = this.level.getMinBuildHeight();
+            int baseX = chunk.getPos().getMinBlockX();
+            int baseZ = chunk.getPos().getMinBlockZ();
+            this.diagSkyFlushes++;
+            sources.drainDirtyColumns(index -> {
+                this.diagSkyChecks++;
+                int localX = index & 15;
+                int localZ = index >> 4;
+                int sourceY = sources.getLowestSourceY(localX, localZ);
+                // Raised by the dark top: sourceY - 1 lies in an unloaded section, where the light
+                // engine skips the check; the source itself is the bottom of a loaded section.
+                int checkY = sources.getRawLowestSourceY(localX, localZ) < sourceY
+                        ? sourceY
+                        : Math.max(minBuildHeight, sourceY - 1);
+                this.level.getChunkSource().getLightEngine().checkBlock(
+                        new BlockPos(baseX + localX, checkY, baseZ + localZ));
+            });
+            if (sources.consumeFullPropagationRequest()) {
+                this.level.getChunkSource().getLightEngine().propagateLightSources(chunk.getPos());
+            }
         }
 
         if (!this.hasMissingSkyLightData(chunk)) {

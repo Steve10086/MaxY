@@ -71,6 +71,7 @@
     "LightEngineAccessor",
     "NoiseChunkAccessor",
     "NoiseChunkMixin",
+    "DensityFunctionMemoMixin",
     "CountOnEveryLayerAccessor",
     "HeightRangeAccessor",
     "HeightmapPlacementAccessor",

@@ -245,7 +245,7 @@ public abstract class LevelChunkMixin {
 
     @Inject(method = "isTicking(Lnet/minecraft/core/BlockPos;)Z", at = @At("HEAD"), cancellable = true)
     private void maxy$gateBlockEntityTicking(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 

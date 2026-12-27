@@ -10,6 +10,7 @@ import com.maxy.section.SectionStatus;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import net.minecraft.core.SectionPos;
@@ -43,6 +44,8 @@ public final class VanillaSectionGeneratedWindow {
 
     private final int capacity;
     private final Long2ObjectLinkedOpenHashMap<Entry> sections = new Long2ObjectLinkedOpenHashMap<>();
+    /** Per-column index into {@link #sections} so column discard/snapshot queries run in O(sections-in-column). */
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> byColumn = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap reservations = new Long2IntOpenHashMap();
     private final Long2IntOpenHashMap demand = new Long2IntOpenHashMap();
     private long evictedDemanded;
@@ -117,6 +120,7 @@ public final class VanillaSectionGeneratedWindow {
         }
 
         this.sections.put(key, new Entry(section, status));
+        this.indexAdd(key);
         if (reserved) {
             this.reservedAbsent--;
         }
@@ -228,8 +232,30 @@ public final class VanillaSectionGeneratedWindow {
         }
     }
 
+    private void indexAdd(long key) {
+        long col = ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key));
+        LongOpenHashSet set = this.byColumn.get(col);
+        if (set == null) {
+            set = new LongOpenHashSet(8);
+            this.byColumn.put(col, set);
+        }
+        set.add(key);
+    }
+
+    private void indexRemove(long key) {
+        long col = ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key));
+        LongOpenHashSet set = this.byColumn.get(col);
+        if (set != null) {
+            set.remove(key);
+            if (set.isEmpty()) {
+                this.byColumn.remove(col);
+            }
+        }
+    }
+
     /** Bookkeeping after an entry left the map: a still-reserved position is absent again. */
     private void noteRemoved(long key) {
+        this.indexRemove(key);
         if (this.reservations.get(key) > 0) {
             this.reservedAbsent++;
         }
@@ -273,14 +299,19 @@ public final class VanillaSectionGeneratedWindow {
      */
     public synchronized Map<Integer, LevelChunkSection> carverSnapshotsInColumn(ChunkPos chunkPos) {
         long columnKey = Objects.requireNonNull(chunkPos, "chunkPos").toLong();
-        Map<Integer, LevelChunkSection> snapshots = new HashMap<>();
-        LongIterator iterator = this.sections.keySet().iterator();
+        LongOpenHashSet columnKeys = this.byColumn.get(columnKey);
+        if (columnKeys == null || columnKeys.isEmpty()) {
+            return Map.of();
+        }
+        Map<Integer, LevelChunkSection> snapshots = new HashMap<>(columnKeys.size() * 2);
+        LongIterator iterator = columnKeys.iterator();
         while (iterator.hasNext()) {
             long key = iterator.nextLong();
-            if (ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)) != columnKey) {
+            Entry entry = this.sections.get(key);
+            if (entry == null) {
                 continue;
             }
-            LevelChunkSection snapshot = carversOf(this.sections.get(key));
+            LevelChunkSection snapshot = carversOf(entry);
             if (snapshot != null) {
                 snapshots.put(SectionPos.y(key), snapshot);
             }
@@ -377,23 +408,33 @@ public final class VanillaSectionGeneratedWindow {
      */
     public synchronized int discardColumn(ChunkPos chunkPos) {
         long columnKey = Objects.requireNonNull(chunkPos, "chunkPos").toLong();
+        LongOpenHashSet columnKeys = this.byColumn.get(columnKey);
+        if (columnKeys == null || columnKeys.isEmpty()) {
+            return 0;
+        }
         int removed = 0;
-        LongIterator iterator = this.sections.keySet().iterator();
+        LongIterator iterator = columnKeys.iterator();
         while (iterator.hasNext()) {
             long key = iterator.nextLong();
-            if (ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)) != columnKey) {
+            Entry entry = this.sections.get(key);
+            if (entry == null) {
+                iterator.remove();
                 continue;
             }
-
-            Entry entry = this.sections.get(key);
             if (entry.pins == 0) {
+                this.sections.remove(key);
                 iterator.remove();
-                this.noteRemoved(key);
+                if (this.reservations.get(key) > 0) {
+                    this.reservedAbsent++;
+                }
                 this.discarded++;
                 removed++;
             } else {
                 entry.discardPending = true;
             }
+        }
+        if (columnKeys.isEmpty()) {
+            this.byColumn.remove(columnKey);
         }
         return removed;
     }
@@ -411,27 +452,37 @@ public final class VanillaSectionGeneratedWindow {
         Objects.requireNonNull(chunkPos, "chunkPos");
         Objects.requireNonNull(threshold, "threshold");
         long columnKey = chunkPos.toLong();
+        LongOpenHashSet columnKeys = this.byColumn.get(columnKey);
+        if (columnKeys == null || columnKeys.isEmpty()) {
+            return 0;
+        }
         int removed = 0;
-        LongIterator iterator = this.sections.keySet().iterator();
+        LongIterator iterator = columnKeys.iterator();
         while (iterator.hasNext()) {
             long key = iterator.nextLong();
-            if (ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)) != columnKey) {
+            Entry entry = this.sections.get(key);
+            if (entry == null) {
+                iterator.remove();
                 continue;
             }
-
-            Entry entry = this.sections.get(key);
             if (!entry.status.isBefore(threshold)) {
                 continue;
             }
 
             if (entry.pins == 0) {
+                this.sections.remove(key);
                 iterator.remove();
-                this.noteRemoved(key);
+                if (this.reservations.get(key) > 0) {
+                    this.reservedAbsent++;
+                }
                 this.discarded++;
                 removed++;
             } else {
                 entry.discardPending = true;
             }
+        }
+        if (columnKeys.isEmpty()) {
+            this.byColumn.remove(columnKey);
         }
         return removed;
     }
@@ -441,6 +492,7 @@ public final class VanillaSectionGeneratedWindow {
      */
     public synchronized void clear() {
         this.sections.clear();
+        this.byColumn.clear();
         this.reservations.clear();
         this.demand.clear();
         this.evictedDemanded = 0L;
@@ -515,6 +567,7 @@ public final class VanillaSectionGeneratedWindow {
             long key = iterator.nextLong();
             if (!this.isProtected(key) && this.demand.get(key) <= 0) {
                 iterator.remove();
+                this.indexRemove(key);
                 this.evicted++;
             }
         }
@@ -525,6 +578,7 @@ public final class VanillaSectionGeneratedWindow {
             long key = iterator.nextLong();
             if (!this.isProtected(key)) {
                 iterator.remove();
+                this.indexRemove(key);
                 this.evicted++;
                 this.evictedDemanded++;
             }

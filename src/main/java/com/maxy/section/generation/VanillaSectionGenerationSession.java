@@ -1201,12 +1201,29 @@ public final class VanillaSectionGenerationSession {
 
     public void fillTargetSectionBiomes() {
         this.targetBiomesFilled = true;
-        int quartX = SectionPos.x(this.sectionPos) * 4;
+        int chunkX = SectionPos.x(this.sectionPos);
+        int chunkZ = SectionPos.z(this.sectionPos);
+        int quartX = chunkX * 4;
         int quartY = this.sectionY * 4;
-        int quartZ = SectionPos.z(this.sectionPos) * 4;
+        int quartZ = chunkZ * 4;
+        net.minecraft.world.level.biome.BiomeSource biomeSource = this.generator.getBiomeSource();
+        net.minecraft.world.level.biome.Climate.Sampler sampler = this.randomState.sampler();
+        if (biomeSource instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multiNoise) {
+            ColumnClimate2DCache cache = ColumnClimate2DCache.of(this.column, chunkX, chunkZ, sampler);
+            if (cache != null) {
+                ColumnClimate2DCache.MutableContext ctx = new ColumnClimate2DCache.MutableContext();
+                this.targetSection.fillBiomesFromNoise(
+                        (qx, qy, qz, s) -> cache.getNoiseBiome(multiNoise, qx, qy, qz, s, ctx),
+                        sampler,
+                        quartX,
+                        quartY,
+                        quartZ);
+                return;
+            }
+        }
         this.targetSection.fillBiomesFromNoise(
-                this.generator.getBiomeSource(),
-                this.randomState.sampler(),
+                biomeSource,
+                sampler,
                 quartX,
                 quartY,
                 quartZ);

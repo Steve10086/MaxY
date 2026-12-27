@@ -109,7 +109,7 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -123,7 +123,7 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onChunkUnload(ChunkEvent.Unload event) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -144,7 +144,7 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -169,7 +169,7 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onEntityEnteringSection(EntityEvent.EnteringSection event) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
@@ -200,7 +200,7 @@ public final class SectionEvents {
 
     @SubscribeEvent
     public static void onEntityTickPre(EntityTickEvent.Pre event) {
-        if (!Config.SECTION_LIFECYCLE_ENABLED.get()) {
+        if (!Config.sectionLifecycleEnabled()) {
             return;
         }
 
