@@ -198,7 +198,7 @@ public final class ServerBenchProfiler {
         if ("Server thread".equals(name)) {
             return GROUP_SERVER;
         }
-        if (name.startsWith("Worker-Main") || name.startsWith("Worker-Bootstrap")) {
+        if (name.startsWith("Worker-Main") || name.startsWith("Worker-Bootstrap") || name.startsWith("DH-Worker")) {
             return GROUP_WORKER;
         }
         if (name.startsWith("MaxY-SectionRead")) {

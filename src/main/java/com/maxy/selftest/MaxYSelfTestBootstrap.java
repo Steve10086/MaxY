@@ -120,7 +120,18 @@ public final class MaxYSelfTestBootstrap {
                                                                                 IntegerArgumentType.getInteger(context, "chunkX"),
                                                                                 IntegerArgumentType.getInteger(context, "chunkZ"),
                                                                                 IntegerArgumentType.getInteger(context, "grid"),
-                                                                                IntegerArgumentType.getInteger(context, "stepChunks"))))))))))
+                                                                                IntegerArgumentType.getInteger(context, "stepChunks")))))))))
+                        .then(Commands.literal("dhsuite")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .executes(context -> com.maxy.selftest.bench.MaxYDhBenchSuite.runSuite(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "label"),
+                                                "all"))
+                                        .then(Commands.argument("selector", StringArgumentType.word())
+                                                .executes(context -> com.maxy.selftest.bench.MaxYDhBenchSuite.runSuite(
+                                                        context.getSource(),
+                                                        StringArgumentType.getString(context, "label"),
+                                                        StringArgumentType.getString(context, "selector")))))))
                 .then(Commands.literal("fakeview")
                         .then(Commands.literal("hold")
                                 .then(Commands.argument("x", IntegerArgumentType.integer())

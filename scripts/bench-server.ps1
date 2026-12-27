@@ -18,7 +18,7 @@ Universal profiling switches open to EVERY scenario:
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('spawn-gen', 'spawn-load', 'tp-gen', 'tp-load', 'move-x', 'move-y', 'dh', 'gendigest', 'ringorder', 'custom')]
+    [ValidateSet('spawn-gen', 'spawn-load', 'tp-gen', 'tp-load', 'move-x', 'move-y', 'dh', 'dh-suite', 'gendigest', 'ringorder', 'custom')]
     [string]$Scenario,
 
     [Parameter(Mandatory = $true)]
@@ -32,6 +32,7 @@ param(
     [int]$TpY = 120,
     [int]$TpZ = 32000,
     [string]$CustomCommand = '',
+    [string]$DhSelector = 'all',
     [string]$OutDir = '',
     [switch]$ReuseWorld,
     [switch]$ForceVanilla,
@@ -46,7 +47,13 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Gradle = Join-Path $RepoRoot 'gradlew.bat'
 $ServerDir = Join-Path $RepoRoot "run\bench-$Label"
-$BenchOutDir = if ([string]::IsNullOrWhiteSpace($OutDir)) { Join-Path $RepoRoot "run\bench-results\$Label" } else { $OutDir }
+$BenchOutDir = if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    Join-Path $RepoRoot "run\bench-results\$Label"
+} elseif ([System.IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir
+} else {
+    Join-Path $RepoRoot $OutDir
+}
 $LogDir = Join-Path $RepoRoot 'run\logs'
 New-Item -ItemType Directory -Force -Path $BenchOutDir, $LogDir | Out-Null
 
@@ -108,6 +115,7 @@ $cmd = switch ($Scenario) {
     'move-x'     { "maxy bench move ${Label}_move_x $TpX $TpY $TpZ x $Speeds $SecondsPerSpeed $inner $outer $far" }
     'move-y'     { "maxy bench move ${Label}_move_y $TpX $TpY $TpZ -y $Speeds $SecondsPerSpeed $inner $outer $far" }
     'dh'         { "maxy bench dh ${Label}_dh 0 0 6 8" }
+    'dh-suite'   { "maxy bench dhsuite ${Label}_dh $DhSelector" }
     'gendigest'  { "maxy gendigest 0 0 2 -2 10 up || maxy gendigest 0 0 2 -14 -4 up" }
     'ringorder'  { "maxy ringorder 760000 40 200000 4 0/$inner/$outer/$far" }
     'custom'     { if ([string]::IsNullOrWhiteSpace($CustomCommand)) { throw 'CustomCommand required' }; $CustomCommand }
