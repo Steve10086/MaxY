@@ -55,12 +55,16 @@ public abstract class ChunkMapMixin {
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "tick(Ljava/util/function/BooleanSupplier;)V", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$chunkMapTickStart(org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
-        this.maxy$chunkMapTickStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$chunkMapTickStart = System.nanoTime();
+        }
     }
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "tick(Ljava/util/function/BooleanSupplier;)V", at = @org.spongepowered.asm.mixin.injection.At("RETURN"))
     private void maxy$chunkMapTickEnd(org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
-        com.maxy.section.MaxYMeasure.CHUNK_MAP_TICK_NANOS.addAndGet(System.nanoTime() - this.maxy$chunkMapTickStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.CHUNK_MAP_TICK_NANOS.addAndGet(System.nanoTime() - this.maxy$chunkMapTickStart);
+        }
     }
 
     // TEMP measurement: processUnloads (all unload work of a tick) and saveChunkIfNeeded (autosave). Remove after.
@@ -69,11 +73,16 @@ public abstract class ChunkMapMixin {
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "processUnloads(Ljava/util/function/BooleanSupplier;)V", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$processUnloadsStart(org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
-        this.maxy$processUnloadsStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$processUnloadsStart = System.nanoTime();
+        }
     }
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "processUnloads(Ljava/util/function/BooleanSupplier;)V", at = @org.spongepowered.asm.mixin.injection.At("RETURN"))
     private void maxy$processUnloadsEnd(org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            return;
+        }
         long now = System.nanoTime();
         com.maxy.section.MaxYMeasure.PROCESS_UNLOADS_NANOS.addAndGet(now - this.maxy$processUnloadsStart);
         // Slack: the time left before this tick's deadline when processUnloads ends. Zero or less: the unloads used it all.
@@ -87,12 +96,16 @@ public abstract class ChunkMapMixin {
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "saveChunkIfNeeded(Lnet/minecraft/server/level/ChunkHolder;)Z", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$saveIfNeededStart(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> callback) {
-        this.maxy$saveIfNeededStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$saveIfNeededStart = System.nanoTime();
+        }
     }
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "saveChunkIfNeeded(Lnet/minecraft/server/level/ChunkHolder;)Z", at = @org.spongepowered.asm.mixin.injection.At("RETURN"))
     private void maxy$saveIfNeededEnd(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> callback) {
-        com.maxy.section.MaxYMeasure.SAVE_IF_NEEDED_NANOS.addAndGet(System.nanoTime() - this.maxy$saveIfNeededStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.SAVE_IF_NEEDED_NANOS.addAndGet(System.nanoTime() - this.maxy$saveIfNeededStart);
+        }
     }
 
     // TEMP measurement: every call of scheduleUnload (the unload completion re-enters it while the holder is not ready), with
@@ -101,6 +114,9 @@ public abstract class ChunkMapMixin {
     @org.spongepowered.asm.mixin.injection.Inject(method = "acquireGeneration(J)Lnet/minecraft/server/level/GenerationChunkHolder;", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$acquireSampled(long chunkKey,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.server.level.GenerationChunkHolder> callback) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            return;
+        }
         if (com.maxy.section.MaxYMeasure.ACQUIRE_SEEN.incrementAndGet() % 40 != 0) {
             return;
         }
@@ -117,6 +133,9 @@ public abstract class ChunkMapMixin {
     @org.spongepowered.asm.mixin.injection.Inject(method = "updateChunkScheduling(JILnet/minecraft/server/level/ChunkHolder;I)Lnet/minecraft/server/level/ChunkHolder;", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$reviveSeen(long pos, int newLevel, net.minecraft.server.level.ChunkHolder holder, int oldLevel,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.server.level.ChunkHolder> callback) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            return;
+        }
         if (holder == null && net.minecraft.server.level.ChunkLevel.isLoaded(newLevel)
                 && ((com.maxy.mixin.ChunkMapStopAccessor) (Object) this).maxy$pendingUnloads().containsKey(pos)) {
             com.maxy.section.MaxYMeasure.REVIVE_TOTAL.incrementAndGet();
@@ -145,6 +164,9 @@ public abstract class ChunkMapMixin {
     @org.spongepowered.asm.mixin.injection.Inject(method = "scheduleUnload(JLnet/minecraft/server/level/ChunkHolder;)V", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$scheduleUnloadSeen(long pos, net.minecraft.server.level.ChunkHolder holder,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo callback) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            return;
+        }
         // TEMP experiment: the holder is back in the updating map, so its old unload has nothing to do: end the chain.
         if ("1".equals(System.getenv("MAXY_UNLOAD_GUARD")) // TEMP: off by default; the far shell is measured without it
                 && ((com.maxy.mixin.ChunkMapStopAccessor) (Object) this).maxy$updatingChunkMap().get(pos) == holder) {
@@ -187,6 +209,10 @@ public abstract class ChunkMapMixin {
             method = "processUnloads(Ljava/util/function/BooleanSupplier;)V",
             at = @org.spongepowered.asm.mixin.injection.At(value = "INVOKE", target = "Ljava/lang/Runnable;run()V"))
     private void maxy$timeUnloadRunnable(Runnable runnable, com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            original.call(runnable);
+            return;
+        }
         long start = System.nanoTime();
         original.call(runnable);
         com.maxy.section.MaxYMeasure.UNLOAD_RUNNABLE_NANOS.addAndGet(System.nanoTime() - start);
@@ -195,6 +221,11 @@ public abstract class ChunkMapMixin {
 
     @WrapMethod(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z")
     private boolean maxy$saveWithSectionFlush(ChunkAccess chunk, Operation<Boolean> original) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            boolean saved = original.call(chunk);
+            this.maxy$saveDirtySections(chunk);
+            return saved;
+        }
         // TEMP measurement: absolute main-thread time of each chunk save (remove after the measurement).
         long start = System.nanoTime();
         boolean saved = original.call(chunk);

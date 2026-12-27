@@ -18,6 +18,9 @@ public abstract class MainThreadTaskMeasureMixin {
     // TEMP measurement: every poll of the executor, and the time its distance-manager update took.
     @org.spongepowered.asm.mixin.injection.Inject(method = "pollTask", at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
     private void maxy$pollStart(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         long now = System.nanoTime();
         MAXY_POLL_START.get()[0] = now;
         long last = com.maxy.section.MaxYMeasure.POLL_LAST_END;
@@ -28,6 +31,9 @@ public abstract class MainThreadTaskMeasureMixin {
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "pollTask", at = @org.spongepowered.asm.mixin.injection.At("RETURN"))
     private void maxy$pollEnd(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         long start = MAXY_POLL_START.get()[0];
         if (start != 0L) {
             long end = System.nanoTime();
@@ -44,6 +50,9 @@ public abstract class MainThreadTaskMeasureMixin {
                     target = "Lnet/minecraft/server/level/ServerChunkCache;runDistanceManagerUpdates()Z"))
     private boolean maxy$timeDistanceUpdate(net.minecraft.server.level.ServerChunkCache cache,
             com.llamalad7.mixinextras.injector.wrapoperation.Operation<Boolean> original) {
+        if (!MaxYMeasure.ENABLED) {
+            return original.call(cache);
+        }
         long start = System.nanoTime();
         boolean ran = original.call(cache);
         com.maxy.section.MaxYMeasure.recordDistance(ran, System.nanoTime() - start);
@@ -52,6 +61,10 @@ public abstract class MainThreadTaskMeasureMixin {
 
     @WrapMethod(method = "doRunTask")
     private void maxy$timeTask(Runnable task, Operation<Void> original) {
+        if (!MaxYMeasure.ENABLED) {
+            original.call(task);
+            return;
+        }
         int[] depth = MAXY_TASK_DEPTH.get();
         boolean outermost = depth[0] == 0;
         depth[0]++;

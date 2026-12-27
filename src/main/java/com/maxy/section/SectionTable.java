@@ -138,6 +138,14 @@ public final class SectionTable {
         return this.snapshot.ys.clone();
     }
 
+    /**
+     * Read-only view of the current immutable snapshot's sorted section Ys (zero-copy). Callers
+     * MUST NOT mutate the returned array. Reference identity changes whenever the table changes.
+     */
+    public int[] rawYs() {
+        return this.snapshot.ys;
+    }
+
     /** The sections from the lowest Y up (a copy). */
     public LevelChunkSection[] sections() {
         return this.snapshot.sections.clone();

@@ -19,12 +19,18 @@ public abstract class ChunkPollMeasureMixin {
     // TEMP measurement: light-change notifications posted to the chunk main-thread executor (onLightUpdate).
     @Inject(method = "onLightUpdate", at = @At("HEAD"))
     private void maxy$lightUpdate(net.minecraft.world.level.LightLayer layer, net.minecraft.core.SectionPos pos, CallbackInfo callback) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.LIGHT_UPDATES.incrementAndGet();
         MaxYMeasure.recordLight(pos.chunk().toLong());
     }
 
     @Inject(method = "pollTask", at = @At("RETURN"))
     private void maxy$polled(CallbackInfoReturnable<Boolean> callback) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         if (Boolean.TRUE.equals(callback.getReturnValue())) {
             MaxYMeasure.CHUNK_POLL_WORK.incrementAndGet();
         } else {

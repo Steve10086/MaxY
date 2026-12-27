@@ -3,8 +3,15 @@ package com.maxy.section;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** TEMP measurement counters for the vanilla comparison (remove after the measurement). */
+/** TEMP measurement counters for the vanilla comparison (disabled by default; enable with -Dmaxy.measure=true). */
 public final class MaxYMeasure {
+    /**
+     * Compile-time-optimizable gate for temporary diagnostic probes. Default false so production runs
+     * pay zero allocation, synchronization, reflection, or StackWalker overhead; pass -Dmaxy.measure=true
+     * when running diagnostic self-tests that inspect these counters.
+     */
+    public static final boolean ENABLED = Boolean.getBoolean("maxy.measure");
+
     public static final AtomicLong PREPARES = new AtomicLong();
     public static final AtomicLong READY = new AtomicLong();
     public static final AtomicLong READY_NANOS = new AtomicLong();

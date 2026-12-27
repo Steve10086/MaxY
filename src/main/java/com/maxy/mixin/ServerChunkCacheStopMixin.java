@@ -70,12 +70,16 @@ public abstract class ServerChunkCacheStopMixin {
 
     @Inject(method = "tick(Ljava/util/function/BooleanSupplier;Z)V", at = @At("HEAD"))
     private void maxy$chunkTickStart(CallbackInfo callback) {
-        this.maxy$chunkTickStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$chunkTickStart = System.nanoTime();
+        }
     }
 
     @Inject(method = "tick(Ljava/util/function/BooleanSupplier;Z)V", at = @At("RETURN"))
     private void maxy$chunkTickEnd(CallbackInfo callback) {
-        com.maxy.section.MaxYMeasure.CHUNK_TICK_NANOS.addAndGet(System.nanoTime() - this.maxy$chunkTickStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.CHUNK_TICK_NANOS.addAndGet(System.nanoTime() - this.maxy$chunkTickStart);
+        }
     }
 
     // TEMP measurement: tickChunks and runDistanceManagerUpdates inside ServerChunkCache.tick. Remove after.
@@ -84,21 +88,29 @@ public abstract class ServerChunkCacheStopMixin {
 
     @Inject(method = "tickChunks()V", at = @At("HEAD"))
     private void maxy$tickChunksStart(CallbackInfo callback) {
-        this.maxy$tickChunksStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$tickChunksStart = System.nanoTime();
+        }
     }
 
     @Inject(method = "tickChunks()V", at = @At("RETURN"))
     private void maxy$tickChunksEnd(CallbackInfo callback) {
-        com.maxy.section.MaxYMeasure.TICK_CHUNKS_NANOS.addAndGet(System.nanoTime() - this.maxy$tickChunksStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.TICK_CHUNKS_NANOS.addAndGet(System.nanoTime() - this.maxy$tickChunksStart);
+        }
     }
 
     @Inject(method = "runDistanceManagerUpdates()Z", at = @At("HEAD"))
     private void maxy$distanceStart(CallbackInfoReturnable<Boolean> callback) {
-        this.maxy$distanceStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$distanceStart = System.nanoTime();
+        }
     }
 
     @Inject(method = "runDistanceManagerUpdates()Z", at = @At("RETURN"))
     private void maxy$distanceEnd(CallbackInfoReturnable<Boolean> callback) {
-        com.maxy.section.MaxYMeasure.DISTANCE_UPDATE_NANOS.addAndGet(System.nanoTime() - this.maxy$distanceStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.DISTANCE_UPDATE_NANOS.addAndGet(System.nanoTime() - this.maxy$distanceStart);
+        }
     }
 }

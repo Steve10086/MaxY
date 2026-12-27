@@ -20,6 +20,9 @@ public abstract class GenerationTaskMeasureMixin {
 
     @Inject(method = "create", at = @At("RETURN"))
     private static void maxy$created(CallbackInfoReturnable<ChunkGenerationTask> callback) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.GEN_TASKS_CREATED.incrementAndGet();
         String description = PENDING.get();
         PENDING.remove();
@@ -32,12 +35,18 @@ public abstract class GenerationTaskMeasureMixin {
     private static void maxy$createdTarget(net.minecraft.server.level.GeneratingChunkMap map,
             net.minecraft.world.level.chunk.status.ChunkStatus status, net.minecraft.world.level.ChunkPos pos,
             CallbackInfoReturnable<ChunkGenerationTask> callback) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.recordTaskTarget(String.valueOf(status));
         PENDING.set(status + " " + pos);
     }
 
     @Inject(method = "releaseClaim", at = @At("HEAD"))
     private void maxy$released(CallbackInfo callback) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.GEN_TASKS_RELEASED.incrementAndGet();
         MaxYMeasure.LIVE_TASKS.remove(this);
     }

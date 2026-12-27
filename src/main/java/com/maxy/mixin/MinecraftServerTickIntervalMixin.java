@@ -53,6 +53,9 @@ public abstract class MinecraftServerTickIntervalMixin {
 
     @Inject(method = "tickServer", at = @At("HEAD"))
     private void maxy$tickServerStart(CallbackInfo callback) {
+        if (!com.maxy.section.MaxYMeasure.ENABLED) {
+            return;
+        }
         this.maxy$tickServerStart = System.nanoTime();
         // The deadline haveTime() uses: the delayed-task deadline when one may be pending, else the tick's own.
         com.maxy.section.MaxYMeasure.TICK_DEADLINE_NANOS.set(
@@ -61,16 +64,22 @@ public abstract class MinecraftServerTickIntervalMixin {
 
     @Inject(method = "tickServer", at = @At("RETURN"))
     private void maxy$tickServerEnd(CallbackInfo callback) {
-        com.maxy.section.MaxYMeasure.TICK_SERVER_NANOS.addAndGet(System.nanoTime() - this.maxy$tickServerStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.TICK_SERVER_NANOS.addAndGet(System.nanoTime() - this.maxy$tickServerStart);
+        }
     }
 
     @Inject(method = "waitUntilNextTick", at = @At("HEAD"))
     private void maxy$waitStart(CallbackInfo callback) {
-        this.maxy$waitStart = System.nanoTime();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            this.maxy$waitStart = System.nanoTime();
+        }
     }
 
     @Inject(method = "waitUntilNextTick", at = @At("RETURN"))
     private void maxy$waitEnd(CallbackInfo callback) {
-        com.maxy.section.MaxYMeasure.WAIT_NANOS.addAndGet(System.nanoTime() - this.maxy$waitStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.WAIT_NANOS.addAndGet(System.nanoTime() - this.maxy$waitStart);
+        }
     }
 }

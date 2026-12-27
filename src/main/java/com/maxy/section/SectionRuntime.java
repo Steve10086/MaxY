@@ -917,7 +917,9 @@ public final class SectionRuntime {
             return cached;
         }
 
-        com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        }
         if (!this.structureReadOnly) {
             this.requestStructureColumn(pos);
         }
@@ -944,7 +946,9 @@ public final class SectionRuntime {
         if (known != null) {
             return known;
         }
-        com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.neighbourMiss(chunkKey); // TEMP measurement
+        }
         if (!this.structureReadOnly) {
             this.requestNeighbourStarts(pos);
         }
@@ -1078,26 +1082,28 @@ public final class SectionRuntime {
         // Releasing it on an unfinished request left the column ungenerated, so it never completed.
         boolean newTicket = tickets.add(chunkKey);
         if (newTicket) {
-            // TEMP measurement: a new ticket on a holder still waiting to unload revives it.
-            net.minecraft.server.level.ChunkMap countedChunkMap =
-                    ((net.minecraft.server.level.ServerChunkCache) this.level.getChunkSource()).chunkMap;
-            com.maxy.section.MaxYMeasure.TICKET_ADDED.incrementAndGet();
-            if (((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$pendingUnloads().containsKey(chunkKey)) {
-                com.maxy.section.MaxYMeasure.TICKET_REVIVES.incrementAndGet();
+            if (com.maxy.section.MaxYMeasure.ENABLED) {
+                // TEMP measurement: a new ticket on a holder still waiting to unload revives it.
+                net.minecraft.server.level.ChunkMap countedChunkMap =
+                        ((net.minecraft.server.level.ServerChunkCache) this.level.getChunkSource()).chunkMap;
+                com.maxy.section.MaxYMeasure.TICKET_ADDED.incrementAndGet();
+                if (((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$pendingUnloads().containsKey(chunkKey)) {
+                    com.maxy.section.MaxYMeasure.TICKET_REVIVES.incrementAndGet();
+                }
+                // TEMP measurement: does this ticket raise the column's level (vanilla does not hold it at this level)?
+                net.minecraft.server.level.ChunkHolder before =
+                        ((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$updatingHolder(chunkKey);
+                int levelBefore = before == null ? 99 : before.getTicketLevel();
+                int playerDistance = Integer.MAX_VALUE;
+                for (net.minecraft.server.level.ServerPlayer player : this.level.players()) {
+                    ChunkPos playerChunk = player.chunkPosition();
+                    playerDistance = Math.min(playerDistance,
+                            Math.max(Math.abs(playerChunk.x - pos.x), Math.abs(playerChunk.z - pos.z)));
+                }
+                com.maxy.section.MaxYMeasure.classifyTicket(
+                        this.measureMetaColumn == Long.MIN_VALUE ? -1L : this.measureMetaColumn,
+                        target == ChunkStatus.STRUCTURE_REFERENCES, ticketLevel, levelBefore, playerDistance);
             }
-            // TEMP measurement: does this ticket raise the column's level (vanilla does not hold it at this level)?
-            net.minecraft.server.level.ChunkHolder before =
-                    ((com.maxy.mixin.ChunkMapStopAccessor) (Object) countedChunkMap).maxy$updatingHolder(chunkKey);
-            int levelBefore = before == null ? 99 : before.getTicketLevel();
-            int playerDistance = Integer.MAX_VALUE;
-            for (net.minecraft.server.level.ServerPlayer player : this.level.players()) {
-                ChunkPos playerChunk = player.chunkPosition();
-                playerDistance = Math.min(playerDistance,
-                        Math.max(Math.abs(playerChunk.x - pos.x), Math.abs(playerChunk.z - pos.z)));
-            }
-            com.maxy.section.MaxYMeasure.classifyTicket(
-                    this.measureMetaColumn == Long.MIN_VALUE ? -1L : this.measureMetaColumn,
-                    target == ChunkStatus.STRUCTURE_REFERENCES, ticketLevel, levelBefore, playerDistance);
             distanceManager.addTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
         }
         // ServerChunkCache.getChunkFuture blocks the server thread on the main thread, whatever its flag: the
@@ -1107,22 +1113,30 @@ public final class SectionRuntime {
         if (holder == null) {
             // The ticket just added creates the holder on the next distance update: ask again after one tick.
             inFlight.remove(chunkKey);
-            com.maxy.section.MaxYMeasure.holderMissing(); // TEMP measurement
+            if (com.maxy.section.MaxYMeasure.ENABLED) {
+                com.maxy.section.MaxYMeasure.holderMissing(); // TEMP measurement
+            }
             this.scheduleStructureRetry(pos, target, STRUCTURE_HOLDER_RETRY_MILLIS);
             return;
         }
-        com.maxy.section.MaxYMeasure.requestStarted(chunkKey,
-                !com.maxy.section.generation.ChunkStatusTimeline.reached(this.level, pos, 0)); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.requestStarted(chunkKey,
+                    !com.maxy.section.generation.ChunkStatusTimeline.reached(this.level, pos, 0)); // TEMP measurement
+        }
         holder.scheduleChunkGenerationTask(target, cache.chunkMap)
                 .whenCompleteAsync((result, error) -> {
                     inFlight.remove(chunkKey);
                     ChunkAccess chunk = error == null && result != null && result.isSuccess() ? result.orElse(null) : null;
-                    com.maxy.section.MaxYMeasure.requestDone(chunkKey, chunk != null); // TEMP measurement
+                    if (com.maxy.section.MaxYMeasure.ENABLED) {
+                        com.maxy.section.MaxYMeasure.requestDone(chunkKey, chunk != null); // TEMP measurement
+                    }
                     if (chunk == null) {
                         // Not generated yet (its own dependencies are not done): asked again after a delay.
                         this.structureRequestsMissing++;
-                        com.maxy.section.MaxYMeasure.structureMissing(); // TEMP measurement
-                        com.maxy.section.MaxYMeasure.recordEmpty(this.describeEmpty(target, chunkKey, holder, error, result)); // TEMP measurement
+                        if (com.maxy.section.MaxYMeasure.ENABLED) {
+                            com.maxy.section.MaxYMeasure.structureMissing(); // TEMP measurement
+                            com.maxy.section.MaxYMeasure.recordEmpty(this.describeEmpty(target, chunkKey, holder, error, result)); // TEMP measurement
+                        }
                         // "Unloaded chunk" means the holder's status is not there yet (the ticket is not applied): sooner.
                         boolean notYetAllowed = error == null && result instanceof net.minecraft.server.level.ChunkResult.Fail<ChunkAccess> fail
                                 && "Unloaded chunk".equals(fail.getError());
@@ -1141,7 +1155,9 @@ public final class SectionRuntime {
                     this.structureRequestsReady++;
                     distanceManager.removeTicket(STRUCTURE_COLUMN_TICKET, pos, ticketLevel, pos);
                     tickets.remove(chunkKey);
-                    com.maxy.section.MaxYMeasure.neighbourArrived(chunkKey); // TEMP measurement
+                    if (com.maxy.section.MaxYMeasure.ENABLED) {
+                        com.maxy.section.MaxYMeasure.neighbourArrived(chunkKey); // TEMP measurement
+                    }
                     VanillaSectionStructureIndex.ColumnStructureData data =
                             VanillaSectionStructureIndex.ColumnStructureData.from(chunk);
                     if (target == ChunkStatus.STRUCTURE_REFERENCES) {
@@ -1399,7 +1415,9 @@ public final class SectionRuntime {
         if (this.closing) {
             return;
         }
-        com.maxy.section.MaxYMeasure.RETRIES.incrementAndGet(); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.RETRIES.incrementAndGet(); // TEMP measurement
+        }
         java.util.concurrent.CompletableFuture.delayedExecutor(delayMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .execute(() -> chunkMainThread(this.level).execute(() -> {
                     if (this.closing || !this.hasLiveWaiter(pos.toLong())) {
@@ -1507,13 +1525,15 @@ public final class SectionRuntime {
         CompletableFuture<Void> ready = new CompletableFuture<>();
         runtime.pendingPrepares.put(ready, columnPos.toLong());
         ready.whenComplete((ignored, error) -> runtime.pendingPrepares.remove(ready));
-        // TEMP measurement (MaxYMeasure)
-        com.maxy.section.MaxYMeasure.PREPARES.incrementAndGet();
-        long measureStart = System.nanoTime();
-        ready.whenComplete((ignored, error) -> {
-            com.maxy.section.MaxYMeasure.READY.incrementAndGet();
-            com.maxy.section.MaxYMeasure.READY_NANOS.addAndGet(System.nanoTime() - measureStart);
-        });
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            // TEMP measurement (MaxYMeasure)
+            com.maxy.section.MaxYMeasure.PREPARES.incrementAndGet();
+            long measureStart = System.nanoTime();
+            ready.whenComplete((ignored, error) -> {
+                com.maxy.section.MaxYMeasure.READY.incrementAndGet();
+                com.maxy.section.MaxYMeasure.READY_NANOS.addAndGet(System.nanoTime() - measureStart);
+            });
+        }
         if (runtime.closing) {
             // The server started stopping after the check above: answer now, as beginClosing does for the queued ones.
             ready.completeExceptionally(
@@ -1521,7 +1541,9 @@ public final class SectionRuntime {
             return ready;
         }
         chunkMainThread(level).execute(() -> {
-            com.maxy.section.MaxYMeasure.metaOrigin(columnPos.toLong(), 0); // TEMP measurement
+            if (com.maxy.section.MaxYMeasure.ENABLED) {
+                com.maxy.section.MaxYMeasure.metaOrigin(columnPos.toLong(), 0); // TEMP measurement
+            }
             runtime.requestColumnMetadata(columnPos.toLong())
                     .whenComplete((metadata, error) -> {
                         if (error != null) {
@@ -2562,7 +2584,9 @@ public final class SectionRuntime {
                     future = this.generationDriver.request(pos, SectionStatus.FEATURES, access);
                 } else {
                     // The scheduler needs the column's metadata: request it, then request the section.
-                    com.maxy.section.MaxYMeasure.metaOrigin(columnKey, 1); // TEMP measurement
+                    if (com.maxy.section.MaxYMeasure.ENABLED) {
+                        com.maxy.section.MaxYMeasure.metaOrigin(columnKey, 1); // TEMP measurement
+                    }
                     CompletableFuture<ColumnMetadata> metadata = this.requestColumnMetadata(columnKey);
                     future = metadata.isDone() && !metadata.isCompletedExceptionally()
                             ? this.generationDriver.request(pos, SectionStatus.FEATURES, access)
@@ -3949,9 +3973,13 @@ public final class SectionRuntime {
             this.scheduleUnloads(changed);
         }
         mark = this.phaseMark(4, mark);
-        long searchStart = System.nanoTime(); // TEMP measurement (remove after the measurement)
-        this.refreshVisibility();
-        com.maxy.section.MaxYMeasure.SEARCH_NANOS.addAndGet(System.nanoTime() - searchStart);
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            long searchStart = System.nanoTime(); // TEMP measurement (remove after the measurement)
+            this.refreshVisibility();
+            com.maxy.section.MaxYMeasure.SEARCH_NANOS.addAndGet(System.nanoTime() - searchStart);
+        } else {
+            this.refreshVisibility();
+        }
         mark = this.phaseMark(5, mark);
         this.admitViewGeneration();
         mark = this.phaseMark(6, mark);
@@ -4345,9 +4373,10 @@ public final class SectionRuntime {
 
     private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet viewGenerationWishes =
             new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
-    /** Open-face masks of generated sections (VisibilityOrder.World#openFaces), dropped when they change. */
-    private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap sectionFaceMasks =
-            new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+    private static final int MAX_SECTION_FACE_MASKS = 65_536;
+    /** Open-face masks of generated sections (VisibilityOrder.World#openFaces), LRU-bounded and dropped when they change. */
+    private final it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap sectionFaceMasks =
+            new it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap();
     private boolean admittingViewGeneration;
     private long[] viewGenerationOrder = new long[0];
     private long viewGenerationOrderTick = Long.MIN_VALUE / 2;
@@ -4737,8 +4766,15 @@ public final class SectionRuntime {
                 faces = SectionFaces.of(section);
             }
         }
-        this.sectionFaceMasks.put(pos, (byte) faces);
+        this.putSectionFaceMask(pos, (byte) faces);
         return faces;
+    }
+
+    private void putSectionFaceMask(long pos, byte faces) {
+        this.sectionFaceMasks.putAndMoveToLast(pos, faces);
+        if (this.sectionFaceMasks.size() > MAX_SECTION_FACE_MASKS) {
+            this.sectionFaceMasks.removeFirstByte();
+        }
     }
 
     /**
@@ -5056,7 +5092,7 @@ public final class SectionRuntime {
         if (section == null) {
             return false;
         }
-        this.sectionFaceMasks.put(pos, (byte) SectionFaces.of(section));
+        this.putSectionFaceMask(pos, (byte) SectionFaces.of(section));
         this.markVisibilityDirty();
         return true;
     }
@@ -5725,7 +5761,9 @@ public final class SectionRuntime {
             // Lost async write or an older storage format: metadata is a pure function of the
             // seed and column, so regenerate it in the background (as ColumnMetadataStore.saveAsync documents).
             MaxYMod.LOGGER.warn("MaxY: regenerating missing column metadata for {}", chunk.getPos());
-            com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 2); // TEMP measurement
+            if (com.maxy.section.MaxYMeasure.ENABLED) {
+                com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 2); // TEMP measurement
+            }
             this.requestColumnMetadata(chunkKey).thenAcceptAsync(regenerated -> {
                 ColumnStore current = this.columns.get(chunkKey);
                 if (current != null && current.getChunk() == chunk) {
@@ -7390,7 +7428,9 @@ public final class SectionRuntime {
             return true;
         }
         // Not ready: the background request is started (or reused); the caller retries later.
-        com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 3); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.metaOrigin(chunkKey, 3); // TEMP measurement
+        }
         this.requestColumnMetadata(chunkKey);
         return false;
     }
@@ -7440,7 +7480,9 @@ public final class SectionRuntime {
             // An unloaded neighbour column vanilla has not taken to its NOISE step has no metadata
             // yet; without it the session's column context is empty and SURFACE failed on it.
             // Create it here, as a request does for its own column, a few per tick.
-            com.maxy.section.MaxYMeasure.metaOrigin(SectionPosKey.chunkKey(sectionPos), 5); // TEMP measurement
+            if (com.maxy.section.MaxYMeasure.ENABLED) {
+                com.maxy.section.MaxYMeasure.metaOrigin(SectionPosKey.chunkKey(sectionPos), 5); // TEMP measurement
+            }
             if (!this.ensureFreshColumnMetadata(SectionPosKey.chunkKey(sectionPos))) {
                 return CompletableFuture.completedFuture(deferredScheduledGeneration(
                         run,
@@ -8271,15 +8313,23 @@ public final class SectionRuntime {
             return;
         }
 
-        this.enableMissingSkyLightSections(chunk);
-        if (!this.hasMissingSkyLightData(chunk)) {
-            this.skyLightRetryAtTick.remove(chunkKey);
+        // Throttle re-enabling missing sections: onSectionLoaded already queued enableSection on
+        // the async light thread, so wait before re-issuing onSectionLoaded every tick while the
+        // light mailbox catches up.
+        int retryAt = this.skyLightRetryAtTick.getOrDefault(chunkKey, -1);
+        if (retryAt < 0) {
+            this.skyLightRetryAtTick.put(chunkKey, (int) Math.min(Integer.MAX_VALUE, this.tickCount + 4L));
+            this.pendingSkyLightChunks.add(chunkKey);
+            return;
+        }
+        if (this.tickCount < retryAt) {
+            this.pendingSkyLightChunks.add(chunkKey);
             return;
         }
 
-        int retryAt = this.skyLightRetryAtTick.getOrDefault(chunkKey, 0);
-        if (this.tickCount < retryAt) {
-            this.pendingSkyLightChunks.add(chunkKey);
+        this.enableMissingSkyLightSections(chunk);
+        if (!this.hasMissingSkyLightData(chunk)) {
+            this.skyLightRetryAtTick.remove(chunkKey);
             return;
         }
 

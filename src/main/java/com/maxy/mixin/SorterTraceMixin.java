@@ -23,6 +23,9 @@ public abstract class SorterTraceMixin {
     @Inject(method = "submit", at = @At("HEAD"))
     private void maxy$sorterArrive(ProcessorHandle<?> processor, Function<?, ?> task, long pos, IntSupplier level,
             boolean clearQueue, CallbackInfo callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         int chunkLevel = level.getAsInt();
         MaxYMeasure.sorterArrive(pos, chunkLevel, this.queues.get(processor));
         MaxYMeasure.recordMainSubmit(MaxYMeasure.processorName(processor), chunkLevel); // TEMP measurement
@@ -33,11 +36,17 @@ public abstract class SorterTraceMixin {
     @Inject(method = "lambda$pollTask$16", at = @At("HEAD"))
     private void maxy$chainContinues(ChunkTaskPriorityQueue<?> queue, ProcessorHandle<?> processor, Void ignored,
             CallbackInfo callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.chainStep16(MaxYMeasure.processorName(processor));
     }
 
     @Inject(method = "lambda$pollTask$17", at = @At("HEAD"))
     private void maxy$chainPolls(ChunkTaskPriorityQueue<?> queue, ProcessorHandle<?> processor, CallbackInfo callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.chainStep17(MaxYMeasure.processorName(processor));
     }
 
@@ -45,6 +54,10 @@ public abstract class SorterTraceMixin {
     @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "lambda$onLevelChange$10")
     private void maxy$timeLevelChange(IntSupplier level, net.minecraft.world.level.ChunkPos pos, int newLevel,
             java.util.function.IntConsumer setter, com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        if (!MaxYMeasure.ENABLED) {
+            original.call(level, pos, newLevel, setter);
+            return;
+        }
         long start = System.nanoTime();
         try {
             original.call(level, pos, newLevel, setter);
@@ -56,6 +69,10 @@ public abstract class SorterTraceMixin {
     @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "lambda$release$11")
     private void maxy$timeRelease(ProcessorHandle<?> processor, long pos, boolean clearQueue, Runnable task,
             com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        if (!MaxYMeasure.ENABLED) {
+            original.call(processor, pos, clearQueue, task);
+            return;
+        }
         long start = System.nanoTime();
         try {
             original.call(processor, pos, clearQueue, task);
@@ -67,6 +84,10 @@ public abstract class SorterTraceMixin {
     @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "lambda$submit$12")
     private void maxy$timeSubmit(ProcessorHandle<?> processor, IntSupplier level, Function<?, ?> task, long pos,
             boolean clearQueue, com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        if (!MaxYMeasure.ENABLED) {
+            original.call(processor, level, task, pos, clearQueue);
+            return;
+        }
         long start = System.nanoTime();
         try {
             original.call(processor, level, task, pos, clearQueue);
@@ -78,6 +99,10 @@ public abstract class SorterTraceMixin {
     @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "lambda$pollTask$17")
     private void maxy$timePoll(ChunkTaskPriorityQueue<?> queue, ProcessorHandle<?> processor,
             com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        if (!MaxYMeasure.ENABLED) {
+            original.call(queue, processor);
+            return;
+        }
         long start = System.nanoTime();
         try {
             original.call(queue, processor);
@@ -89,6 +114,9 @@ public abstract class SorterTraceMixin {
     // TEMP measurement: a sorter message's task starting on its processor (the server thread for main).
     @Inject(method = "lambda$message$1", at = @At("HEAD"))
     private static void maxy$messageRuns(Runnable task, ProcessorHandle<?> handle, CallbackInfo callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         MaxYMeasure.mainMessageStart();
     }
 }

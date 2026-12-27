@@ -28,6 +28,9 @@ public abstract class SorterMeasureMixin {
             CompletableFuture<?>[] futures,
             Operation<CompletableFuture<Void>> original,
             @Local(argsOnly = true) ProcessorHandle<?> processor) {
+        if (!MaxYMeasure.ENABLED) {
+            return original.call((Object) futures);
+        }
         long start = System.nanoTime();
         // The array is the one argument: passed bare, its elements would become the arguments.
         CompletableFuture<Void> all = original.call((Object) futures);

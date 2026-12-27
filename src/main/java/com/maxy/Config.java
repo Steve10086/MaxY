@@ -92,12 +92,14 @@ public class Config {
 
     static final ModConfigSpec SPEC = BUILDER.build();
 
+    private static final boolean FORCE_VANILLA = Boolean.getBoolean("maxy.forceVanilla");
+
     /**
      * Test-only force switch for a vanilla generation baseline. It must also bypass every P3
      * packet/serializer transform, otherwise a "vanilla" run still sends sparse section packets
      * and crashes the client.
      */
     public static boolean p3Enabled() {
-        return SECTION_LIFECYCLE_ENABLED.get() && !Boolean.getBoolean("maxy.forceVanilla");
+        return !FORCE_VANILLA && SECTION_LIFECYCLE_ENABLED.get();
     }
 }

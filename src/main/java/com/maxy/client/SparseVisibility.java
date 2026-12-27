@@ -53,6 +53,14 @@ public final class SparseVisibility {
     /** Dev: -Dmaxy.noSparseWalk=true turns the continuation off (A/B of what it adds). */
     private static final boolean DISABLED = Boolean.getBoolean("maxy.noSparseWalk");
 
+    private static final int SCRATCH_TRIM_LIMIT = 65_536;
+    private static LongArrayList scratchCurrent = new LongArrayList(256);
+    private static LongArrayList scratchNext = new LongArrayList(256);
+    private static final Long2IntOpenHashMap scratchVirtualIncoming = new Long2IntOpenHashMap(256);
+    static {
+        scratchVirtualIncoming.defaultReturnValue(-1);
+    }
+
     // Dev counters (per walk, summed): see statistics().
     private static long statFrames;
     private static long statCells;
@@ -180,10 +188,12 @@ public final class SparseVisibility {
         int full = Math.max(mc.options.renderDistance().get(), ViewRingSettings.outer());
         int minSection = mc.level.getMinSection();
         int maxSection = mc.level.getMaxSection();
-        LongArrayList current = new LongArrayList();
-        LongArrayList next = new LongArrayList();
-        Long2IntOpenHashMap virtualIncoming = new Long2IntOpenHashMap();
-        virtualIncoming.defaultReturnValue(-1);
+        LongArrayList current = scratchCurrent;
+        LongArrayList next = scratchNext;
+        Long2IntOpenHashMap virtualIncoming = scratchVirtualIncoming;
+        current.clear();
+        next.clear();
+        virtualIncoming.clear();
         long cells = 0;
         long visited = 0;
         long geometry = 0;
@@ -251,6 +261,18 @@ public final class SparseVisibility {
             failed = true;
             MaxYMod.LOGGER.warn("MaxY: Sodium's visibility walk hook failed", throwable);
             return;
+        } finally {
+            scratchCurrent = current;
+            scratchNext = next;
+            if (scratchCurrent.elements().length > SCRATCH_TRIM_LIMIT) {
+                scratchCurrent = new LongArrayList(256);
+            }
+            if (scratchNext.elements().length > SCRATCH_TRIM_LIMIT) {
+                scratchNext = new LongArrayList(256);
+            }
+            if (virtualIncoming.size() > SCRATCH_TRIM_LIMIT) {
+                virtualIncoming.trim(256);
+            }
         }
         synchronized (SparseVisibility.class) {
             statFrames++;

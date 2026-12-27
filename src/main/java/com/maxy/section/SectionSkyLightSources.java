@@ -215,7 +215,9 @@ public final class SectionSkyLightSources extends ChunkSkyLightSources {
         this.darkTop = this.computeDarkTop();
         this.openSky.clear();
         this.refreshOpenSky();
-        this.dirtyColumns.set(0, COLUMN_COUNT);
+        if (!this.loadedSections.isEmpty()) {
+            this.dirtyColumns.set(0, COLUMN_COUNT);
+        }
     }
 
     @Override

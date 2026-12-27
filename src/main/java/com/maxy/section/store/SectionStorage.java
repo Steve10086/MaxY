@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -56,6 +57,11 @@ public final class SectionStorage implements AutoCloseable {
      * the pending entry first.
      */
     private final Map<Long, PendingWrite> pending = new ConcurrentHashMap<>();
+    /**
+     * Section-Y layer directories known to exist on disk or have pending writes. Populated once at
+     * startup and updated on writes so absent-layer loads and DH column scans avoid directory listings.
+     */
+    private final Set<Integer> knownLayers = ConcurrentHashMap.newKeySet();
     private final ProcessorMailbox<Runnable> io;
     /** Reads and parses sections for {@link #loadAsync}, off the server thread. */
     private final ExecutorService readers;
@@ -80,12 +86,30 @@ public final class SectionStorage implements AutoCloseable {
         this.regionFiles = new MaxYRegionFiles(
                 new RegionStorageInfo(String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
                 this.dimensionRoot);
+        this.scanExistingLayers();
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-section-io-" + dimension.location());
-        this.readers = Executors.newFixedThreadPool(2, task -> {
+        int readerThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 4));
+        this.readers = Executors.newFixedThreadPool(readerThreads, task -> {
             Thread thread = new Thread(task, "MaxY-SectionRead-" + READER_THREADS.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         });
+    }
+
+    private void scanExistingLayers() {
+        if (!Files.isDirectory(this.dimensionRoot)) {
+            return;
+        }
+        try (DirectoryStream<Path> layers = Files.newDirectoryStream(this.dimensionRoot)) {
+            for (Path layer : layers) {
+                try {
+                    this.knownLayers.add(Integer.parseInt(layer.getFileName().toString()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        } catch (IOException exception) {
+            LOGGER.error("Failed to list MaxY section layers", exception);
+        }
     }
 
     public SectionStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
@@ -123,13 +147,19 @@ public final class SectionStorage implements AutoCloseable {
     public Optional<SectionData> load(long sectionPos) {
         PendingWrite write = this.pending.get(sectionPos);
         CompoundTag tag;
-        try {
-            tag = write != null
-                    ? write.tag()
-                    : this.regionFiles.read(layer(sectionPos), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
-        } catch (IOException exception) {
-            LOGGER.error("Failed to read MaxY section {}", formatPos(sectionPos), exception);
-            return Optional.empty();
+        if (write != null) {
+            tag = write.tag();
+        } else {
+            int sectionY = SectionPosKey.y(sectionPos);
+            if (!this.knownLayers.contains(sectionY)) {
+                return Optional.empty();
+            }
+            try {
+                tag = this.regionFiles.read(Integer.toString(sectionY), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
+            } catch (IOException exception) {
+                LOGGER.error("Failed to read MaxY section {}", formatPos(sectionPos), exception);
+                return Optional.empty();
+            }
         }
         if (tag == null) {
             return Optional.empty();
@@ -170,24 +200,14 @@ public final class SectionStorage implements AutoCloseable {
     }
 
     private List<SectionData> loadColumnHere(int chunkX, int chunkZ, int minSectionY, int endSectionY) {
-        if (this.closed || !Files.isDirectory(this.dimensionRoot)) {
+        if (this.closed || this.knownLayers.isEmpty()) {
             return List.of();
         }
         List<SectionData> sections = new ArrayList<>();
-        try (DirectoryStream<Path> layers = Files.newDirectoryStream(this.dimensionRoot)) {
-            for (Path layer : layers) {
-                int sectionY;
-                try {
-                    sectionY = Integer.parseInt(layer.getFileName().toString());
-                } catch (NumberFormatException exception) {
-                    continue;
-                }
-                if (sectionY >= minSectionY && sectionY < endSectionY) {
-                    this.load(SectionPosKey.asLong(chunkX, sectionY, chunkZ)).ifPresent(sections::add);
-                }
+        for (int sectionY : this.knownLayers) {
+            if (sectionY >= minSectionY && sectionY < endSectionY) {
+                this.load(SectionPosKey.asLong(chunkX, sectionY, chunkZ)).ifPresent(sections::add);
             }
-        } catch (IOException exception) {
-            LOGGER.error("Failed to list MaxY section layers", exception);
         }
         return sections;
     }
@@ -295,15 +315,22 @@ public final class SectionStorage implements AutoCloseable {
 
     /** Whether the section is written to its region file (pending writes excluded). */
     public boolean isOnDisk(long sectionPos) {
+        int sectionY = SectionPosKey.y(sectionPos);
+        if (!this.knownLayers.contains(sectionY)) {
+            return false;
+        }
         try {
             return this.regionFiles.contains(
-                    layer(sectionPos), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
+                    Integer.toString(sectionY), SectionPosKey.x(sectionPos), SectionPosKey.z(sectionPos));
         } catch (IOException exception) {
             return false;
         }
     }
 
     private void enqueue(long sectionPos, PendingWrite write) {
+        if (write.tag() != null) {
+            this.knownLayers.add(SectionPosKey.y(sectionPos));
+        }
         this.pending.put(sectionPos, write);
         this.io.tell(() -> this.writePending(sectionPos));
     }

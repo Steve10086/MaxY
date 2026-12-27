@@ -17,8 +17,8 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LayerLightSectionStorage.class)
 public abstract class LayerLightSectionStorageMixin implements SectionLightStorageAccess {
@@ -44,12 +44,11 @@ public abstract class LayerLightSectionStorageMixin implements SectionLightStora
     @Shadow
     protected abstract DataLayer getDataLayer(long sectionPos, boolean cached);
 
-    @Inject(method = "getStoredLevel", at = @At("HEAD"), cancellable = true)
-    private void maxy$guardMissingDataLayer(long levelPos, CallbackInfoReturnable<Integer> cir) {
-        long sectionPos = SectionPos.blockToSection(levelPos);
-        if (this.getDataLayer(sectionPos, true) == null) {
-            cir.setReturnValue(0);
-        }
+    @Redirect(
+            method = "getStoredLevel",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/DataLayer;get(III)I"))
+    private int maxy$guardMissingDataLayer(DataLayer layer, int x, int y, int z) {
+        return layer == null ? 0 : layer.get(x, y, z);
     }
 
     @Inject(method = "setStoredLevel", at = @At("HEAD"), cancellable = true)

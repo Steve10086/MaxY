@@ -213,6 +213,8 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 10);
-        com.maxy.section.MaxYMeasure.fullStart(chunk.getPos().toLong()); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.fullStart(chunk.getPos().toLong()); // TEMP measurement
+        }
     }
 }

@@ -59,6 +59,27 @@ public final class SkyLightColumnMixin {
             return chunk != null && chunk.getSkyLightSources() instanceof SectionSkyLightSources;
         }
 
+        @org.spongepowered.asm.mixin.Unique
+        private static final int[] MAXY_EMPTY_YS = new int[0];
+        @org.spongepowered.asm.mixin.Unique
+        private int maxy$cachedSectionX = Integer.MIN_VALUE;
+        @org.spongepowered.asm.mixin.Unique
+        private int maxy$cachedSectionZ = Integer.MIN_VALUE;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedY0;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedY1;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedY2;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedY3;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedY4;
+        @org.spongepowered.asm.mixin.Unique
+        private int[] maxy$cachedCandidates = new int[64];
+        @org.spongepowered.asm.mixin.Unique
+        private int maxy$cachedCandidateCount;
+
         @Inject(method = "removeSourcesBelow", at = @At("HEAD"), cancellable = true)
         private void maxy$removeWholeColumn(int x, int z, int minY, int bottomSectionY, CallbackInfo ci) {
             if (!this.maxy$isMaxYColumn(x, z)) {
@@ -75,9 +96,10 @@ public final class SkyLightColumnMixin {
             int sectionZ = SectionPos.blockToSectionCoord(z);
             int top = minY - 1;
             int topSection = SectionPos.blockToSectionCoord(top);
-            int[] candidates = this.maxy$candidateSections(sectionX, sectionZ);
-            if (candidates != null) {
-                for (int i = candidates.length - 1; i >= 0; i--) {
+            int candidateCount = this.maxy$candidateSections(sectionX, sectionZ);
+            if (candidateCount >= 0) {
+                int[] candidates = this.maxy$cachedCandidates;
+                for (int i = candidateCount - 1; i >= 0; i--) {
                     int sectionY = candidates[i];
                     if (sectionY > topSection) {
                         continue;
@@ -95,13 +117,17 @@ public final class SkyLightColumnMixin {
         }
 
         private void maxy$removeInSection(Stored stored, int x, int z, int sectionX, int sectionY, int sectionZ, int top) {
-            if (!stored.maxy$storingLightForSection(SectionPos.asLong(sectionX, sectionY, sectionZ))) {
+            net.minecraft.world.level.chunk.DataLayer layer =
+                    stored.maxy$getDataLayer(SectionPos.asLong(sectionX, sectionY, sectionZ), true);
+            if (layer == null || layer.isEmpty()) {
                 return;
             }
+            int localX = x & 15;
+            int localZ = z & 15;
             int bottom = SectionPos.sectionToBlockCoord(sectionY);
             for (int y = Math.min(bottom + 15, top); y >= bottom; y--) {
-                long pos = BlockPos.asLong(x, y, z);
-                if (stored.maxy$getStoredLevel(pos) == 15) {
+                if (layer.get(localX, y & 15, localZ) == 15) {
+                    long pos = BlockPos.asLong(x, y, z);
                     stored.maxy$setStoredLevel(pos, 0);
                     ((LightEngineAccessor) this).maxy$enqueueDecrease(pos, y == top ? REMOVE_TOP_SKY_SOURCE_ENTRY : REMOVE_SKY_SOURCE_ENTRY);
                 }
@@ -110,39 +136,53 @@ public final class SkyLightColumnMixin {
 
         /**
          * The section Ys of a column that can hold light data: the sections its chunk and the four beside it hold, and the
-         * one above and below each (the engine stores data for a section's neighbours). Ascending, without repeats; null
-         * when a chunk is dense, whose sections the walks then count one by one. The walks over every Y between the
-         * lowest data and the top cost a column of a height of millions a hash lookup per section: a player at the
-         * bottom of such a world kept the light thread busy with the empty sections between him and the sky.
+         * one above and below each (the engine stores data for a section's neighbours). Ascending, without repeats; stored
+         * in {@link #maxy$cachedCandidates} and returns the count, or -1 when a chunk is dense, whose sections the walks
+         * then count one by one. Cached per (sectionX, sectionZ) and validated by the 5 immutable snapshot array references.
          */
-        private int[] maxy$candidateSections(int sectionX, int sectionZ) {
+        private int maxy$candidateSections(int sectionX, int sectionZ) {
             LightChunkGetter chunkSource = ((LightEngineAccessor) this).maxy$getChunkSource();
-            int[][] lists = new int[5][];
-            int total = 0;
-            int slot = 0;
-            for (int[] offset : new int[][] {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
-                LightChunk chunk = chunkSource.getChunkForLighting(sectionX + offset[0], sectionZ + offset[1]);
-                if (chunk == null) {
-                    lists[slot++] = new int[0];
-                    continue;
-                }
-                SectionTable table = chunk instanceof net.minecraft.world.level.chunk.ChunkAccess access ? ColumnSections.table(access) : null;
-                if (table == null) {
-                    return null;
-                }
-                lists[slot] = table.ys();
-                total += lists[slot].length * 3;
-                slot++;
+            int[] y0 = maxy$chunkRawYs(chunkSource, sectionX, sectionZ);
+            if (y0 == null) {
+                return -1;
             }
-            int[] all = new int[total];
+            int[] y1 = maxy$chunkRawYs(chunkSource, sectionX + 1, sectionZ);
+            if (y1 == null) {
+                return -1;
+            }
+            int[] y2 = maxy$chunkRawYs(chunkSource, sectionX - 1, sectionZ);
+            if (y2 == null) {
+                return -1;
+            }
+            int[] y3 = maxy$chunkRawYs(chunkSource, sectionX, sectionZ + 1);
+            if (y3 == null) {
+                return -1;
+            }
+            int[] y4 = maxy$chunkRawYs(chunkSource, sectionX, sectionZ - 1);
+            if (y4 == null) {
+                return -1;
+            }
+            if (sectionX == this.maxy$cachedSectionX
+                    && sectionZ == this.maxy$cachedSectionZ
+                    && y0 == this.maxy$cachedY0
+                    && y1 == this.maxy$cachedY1
+                    && y2 == this.maxy$cachedY2
+                    && y3 == this.maxy$cachedY3
+                    && y4 == this.maxy$cachedY4) {
+                return this.maxy$cachedCandidateCount;
+            }
+            int total = (y0.length + y1.length + y2.length + y3.length + y4.length) * 3;
+            int[] all = this.maxy$cachedCandidates;
+            if (all.length < total) {
+                all = new int[Math.max(total, all.length * 2)];
+                this.maxy$cachedCandidates = all;
+            }
             int count = 0;
-            for (int[] list : lists) {
-                for (int y : list) {
-                    all[count++] = y - 1;
-                    all[count++] = y;
-                    all[count++] = y + 1;
-                }
-            }
+            count = maxy$appendExpanded(all, count, y0);
+            count = maxy$appendExpanded(all, count, y1);
+            count = maxy$appendExpanded(all, count, y2);
+            count = maxy$appendExpanded(all, count, y3);
+            count = maxy$appendExpanded(all, count, y4);
             java.util.Arrays.sort(all, 0, count);
             int unique = 0;
             for (int i = 0; i < count; i++) {
@@ -150,7 +190,34 @@ public final class SkyLightColumnMixin {
                     all[unique++] = all[i];
                 }
             }
-            return java.util.Arrays.copyOf(all, unique);
+            this.maxy$cachedSectionX = sectionX;
+            this.maxy$cachedSectionZ = sectionZ;
+            this.maxy$cachedY0 = y0;
+            this.maxy$cachedY1 = y1;
+            this.maxy$cachedY2 = y2;
+            this.maxy$cachedY3 = y3;
+            this.maxy$cachedY4 = y4;
+            this.maxy$cachedCandidateCount = unique;
+            return unique;
+        }
+
+        private static int[] maxy$chunkRawYs(LightChunkGetter chunkSource, int sectionX, int sectionZ) {
+            LightChunk chunk = chunkSource.getChunkForLighting(sectionX, sectionZ);
+            if (chunk == null) {
+                return MAXY_EMPTY_YS;
+            }
+            SectionTable table = chunk instanceof net.minecraft.world.level.chunk.ChunkAccess access ? ColumnSections.table(access) : null;
+            return table == null ? null : table.rawYs();
+        }
+
+        private static int maxy$appendExpanded(int[] dst, int count, int[] ys) {
+            for (int i = 0; i < ys.length; i++) {
+                int y = ys[i];
+                dst[count++] = y - 1;
+                dst[count++] = y;
+                dst[count++] = y + 1;
+            }
+            return count;
         }
 
         @Inject(method = "addSourcesAbove", at = @At("HEAD"), cancellable = true)
@@ -169,9 +236,11 @@ public final class SkyLightColumnMixin {
                     Math.max(this.getLowestSourceY(x, z - 1, Integer.MIN_VALUE), this.getLowestSourceY(x, z + 1, Integer.MIN_VALUE)));
             int from = Math.max(maxY, bottomSectionY);
             int fromSection = SectionPos.blockToSectionCoord(from);
-            int[] candidates = this.maxy$candidateSections(sectionX, sectionZ);
-            if (candidates != null) {
-                for (int sectionY : candidates) {
+            int candidateCount = this.maxy$candidateSections(sectionX, sectionZ);
+            if (candidateCount >= 0) {
+                int[] candidates = this.maxy$cachedCandidates;
+                for (int i = 0; i < candidateCount; i++) {
+                    int sectionY = candidates[i];
                     if (sectionY < fromSection) {
                         continue;
                     }
@@ -191,13 +260,16 @@ public final class SkyLightColumnMixin {
         }
 
         private void maxy$addInSection(Stored stored, int x, int z, long section, int from, int maxY, int neighbours) {
-            if (!stored.maxy$storingLightForSection(section)) {
+            net.minecraft.world.level.chunk.DataLayer layer = stored.maxy$getDataLayer(section, true);
+            if (layer == null) {
                 return;
             }
+            int localX = x & 15;
+            int localZ = z & 15;
             int bottom = SectionPos.sectionToBlockCoord(SectionPos.y(section));
             for (int y = Math.max(bottom, from); y <= bottom + 15; y++) {
                 long pos = BlockPos.asLong(x, y, z);
-                if (stored.maxy$getStoredLevel(pos) != 15) {
+                if (layer.get(localX, y & 15, localZ) != 15) {
                     stored.maxy$setStoredLevel(pos, 15);
                 }
                 if (y < neighbours || y == maxY) {
@@ -209,6 +281,10 @@ public final class SkyLightColumnMixin {
 
     @Mixin(LayerLightSectionStorage.class)
     public interface Stored {
+        @Invoker("getDataLayer")
+        @javax.annotation.Nullable
+        net.minecraft.world.level.chunk.DataLayer maxy$getDataLayer(long sectionPos, boolean cached);
+
         @Invoker("getStoredLevel")
         int maxy$getStoredLevel(long levelPos);
 

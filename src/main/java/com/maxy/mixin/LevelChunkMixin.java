@@ -38,17 +38,23 @@ public abstract class LevelChunkMixin {
     // registered in the level (registerTickContainerInLevel is the last step of the FULL supplier). Remove after.
     @Inject(method = "<init>(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V", at = @At("HEAD"))
     private static void maxy$fullBodyBegin(CallbackInfo callbackInfo) {
-        com.maxy.section.MaxYMeasure.beginFullBody();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.beginFullBody();
+        }
     }
 
     @Inject(method = "registerTickContainerInLevel(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("RETURN"))
     private void maxy$fullBodyEnd(net.minecraft.server.level.ServerLevel level, CallbackInfo callbackInfo) {
-        com.maxy.section.MaxYMeasure.endFullBody();
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.endFullBody();
+        }
     }
 
     @Inject(method = "setFullStatus", at = @At("HEAD"))
     private void maxy$timelineMainStart(java.util.function.Supplier<?> status, CallbackInfo ci) {
-        com.maxy.section.MaxYMeasure.fullMainStart(((LevelChunk) (Object) this).getPos().toLong()); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.fullMainStart(((LevelChunk) (Object) this).getPos().toLong()); // TEMP measurement
+        }
         LevelChunk chunk = (LevelChunk) (Object) this;
         if (chunk.getLevel() instanceof ServerLevel level) {
             com.maxy.section.generation.ChunkStatusTimeline.mark(

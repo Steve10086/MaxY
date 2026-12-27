@@ -27,6 +27,9 @@ public abstract class ChunkTaskPriorityQueueTraceMixin {
 
     @Inject(method = "pop", at = @At("HEAD"))
     private void maxy$popHead(CallbackInfoReturnable<java.util.stream.Stream<?>> callbackInfo) {
+        if (!MaxYMeasure.ENABLED) {
+            return;
+        }
         int level = this.firstQueue;
         if (level < 0 || level >= this.taskQueue.size()) {
             return;

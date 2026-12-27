@@ -60,21 +60,27 @@ public abstract class ThreadedLevelLightEngineMixin implements SectionLightEngin
 
     @Override
     public void maxy$disableSection(SectionPos pos) {
-        com.maxy.section.MaxYMeasure.LIGHT_OPS_DISABLE.incrementAndGet(); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.LIGHT_OPS_DISABLE.incrementAndGet(); // TEMP measurement
+        }
         this.maxy$sectionLightOperations.add(new long[] {pos.asLong(), 0L});
         this.maxy$schedule();
     }
 
     @Override
     public void maxy$enableSection(SectionPos pos) {
-        com.maxy.section.MaxYMeasure.LIGHT_OPS_ENABLE.incrementAndGet(); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.LIGHT_OPS_ENABLE.incrementAndGet(); // TEMP measurement
+        }
         this.maxy$sectionLightOperations.add(new long[] {pos.asLong(), MAXY_ENABLE});
         this.maxy$schedule();
     }
 
     @Override
     public void maxy$checkBlock(BlockPos pos) {
-        com.maxy.section.MaxYMeasure.LIGHT_OPS_CHECK.incrementAndGet(); // TEMP measurement
+        if (com.maxy.section.MaxYMeasure.ENABLED) {
+            com.maxy.section.MaxYMeasure.LIGHT_OPS_CHECK.incrementAndGet(); // TEMP measurement
+        }
         this.maxy$sectionLightOperations.add(new long[] {pos.asLong(), MAXY_CHECK});
         this.maxy$schedule();
     }
