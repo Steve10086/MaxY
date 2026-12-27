@@ -37,6 +37,7 @@ public final class SectionSerializer {
     public static final String BLOCK_TICKS_TAG = "block_ticks";
     public static final String FLUID_TICKS_TAG = "fluid_ticks";
     public static final String BLOCK_LIGHT_TAG = "block_light";
+    public static final String BLOCK_LIGHT_UNIFORM_TAG = "block_light_uniform";
     public static final String SKY_LIGHT_TAG = "sky_light";
     public static final String SKY_LIGHT_UNIFORM_TAG = "sky_light_uniform";
     public static final String SKY_SOURCE_DIGEST_TAG = "sky_source_digest";
@@ -84,7 +85,13 @@ public final class SectionSerializer {
         }
 
         if (data.hasBlockLight()) {
-            tag.putByteArray(BLOCK_LIGHT_TAG, data.getBlockLight());
+            byte[] blockLight = data.getBlockLight();
+            int uniform = uniformLightByte(blockLight);
+            if (uniform >= 0) {
+                tag.putByte(BLOCK_LIGHT_UNIFORM_TAG, (byte) uniform);
+            } else {
+                tag.putByteArray(BLOCK_LIGHT_TAG, blockLight);
+            }
         }
 
         if (data.hasSkyLight()) {
@@ -172,7 +179,16 @@ public final class SectionSerializer {
         loadTicks(tag.getList(BLOCK_TICKS_TAG, Tag.TAG_COMPOUND), data.getBlockTicks());
         loadTicks(tag.getList(FLUID_TICKS_TAG, Tag.TAG_COMPOUND), data.getFluidTicks());
 
-        byte[] blockLight = loadLight(tag, BLOCK_LIGHT_TAG, sectionPos);
+        byte[] blockLight = null;
+        if (tag.contains(BLOCK_LIGHT_UNIFORM_TAG, Tag.TAG_BYTE)) {
+            byte fill = tag.getByte(BLOCK_LIGHT_UNIFORM_TAG);
+            blockLight = new byte[DataLayer.SIZE];
+            if (fill != 0) {
+                java.util.Arrays.fill(blockLight, fill);
+            }
+        } else {
+            blockLight = loadLight(tag, BLOCK_LIGHT_TAG, sectionPos);
+        }
         if (blockLight != null) {
             data.setBlockLight(blockLight);
         }

@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 
@@ -112,6 +113,10 @@ public final class SectionStore {
     public boolean prefetch(long pos) {
         SectionStorage currentStorage = this.storage;
         if (currentStorage == null || this.sections.containsKey(pos) || this.missingSections.contains(pos)) {
+            return false;
+        }
+        if (!currentStorage.mayHaveSection(pos)) {
+            this.missingSections.add(pos);
             return false;
         }
         if (this.prefetching.add(pos)) {
@@ -251,6 +256,19 @@ public final class SectionStore {
         Objects.requireNonNull(consumer, "consumer");
         for (Long2ObjectMap.Entry<SectionData> entry : this.sections.long2ObjectEntrySet()) {
             consumer.accept(entry.getLongKey(), entry.getValue());
+        }
+    }
+
+    public void forEachByChunk(long chunkKey, Consumer<SectionData> consumer) {
+        LongSet positions = this.byChunk.get(chunkKey);
+        if (positions == null || positions.isEmpty()) {
+            return;
+        }
+        for (LongIterator iterator = positions.iterator(); iterator.hasNext();) {
+            SectionData data = this.sections.get(iterator.nextLong());
+            if (data != null) {
+                consumer.accept(data);
+            }
         }
     }
 

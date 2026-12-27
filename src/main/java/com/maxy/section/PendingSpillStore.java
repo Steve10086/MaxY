@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,12 +41,13 @@ import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
  * ({@link VanillaSectionDeferredWriteBus.Spill}).
  *
  * <p>Spills and deletes are queued asynchronously on {@link Util#ioPool()} via a serial {@link ProcessorMailbox}
- * with an in-memory pending overlay (matching {@link SectionStorage}), keeping all region-file I/O off the server
- * tick thread while remaining linearizable for concurrent {@link #read} calls.</p>
+ * with an in-memory pending overlay and a bounded recent-spill read cache, keeping region-file I/O off the server
+ * tick thread during continuous movement while remaining linearizable for concurrent {@link #read} calls.</p>
  */
 final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
     static final String DIRECTORY_NAME = "maxy_spilled_writes";
     private static final String KEY = "writes";
+    private static final int RECENT_CACHE_MAX = 1024;
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private final MaxYRegionFiles regionFiles;
@@ -54,8 +57,22 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
     private final ConcurrentHashMap<Long, PendingEntry> pending = new ConcurrentHashMap<>();
     /** Sections flushed to disk with non-empty data during this session. */
     private final Set<Long> knownDiskKeys = ConcurrentHashMap.newKeySet();
-    /** Section-Y layer folders already present on disk at startup (from previous sessions). */
-    private final Set<Integer> legacyLayers;
+    /**
+     * Bounded LRU of recently flushed spilled lists: sections spilled just outside a moving
+     * player's view are drained seconds later from RAM without synchronous region-file I/O.
+     */
+    private final Map<Long, List<DeferredWrite>> recentSpilled = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, List<DeferredWrite>> eldest) {
+                    return this.size() > RECENT_CACHE_MAX;
+                }
+            });
+    /**
+     * Exact region files {@code "<layer>/<r.x.z.mca>"} already present on disk at startup (from
+     * previous sessions), avoiding region-file probes for unrelated coordinates on the same Y.
+     */
+    private final Set<String> legacyRegionFiles;
 
     private record PendingEntry(List<DeferredWrite> writes, boolean needsDiskMerge) {
     }
@@ -68,30 +85,47 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
                 dimensionRoot);
         this.blocks = registries.lookupOrThrow(Registries.BLOCK);
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-spill-io-" + dimension.location());
-        this.legacyLayers = scanExistingLayers(dimensionRoot);
+        this.legacyRegionFiles = scanExistingRegions(dimensionRoot);
     }
 
-    private static Set<Integer> scanExistingLayers(Path dimensionRoot) {
-        Set<Integer> layers = ConcurrentHashMap.newKeySet();
+    private static Set<String> scanExistingRegions(Path dimensionRoot) {
+        Set<String> regions = ConcurrentHashMap.newKeySet();
         if (!Files.isDirectory(dimensionRoot)) {
-            return layers;
+            return regions;
         }
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dimensionRoot)) {
-            for (Path entry : stream) {
+        try (DirectoryStream<Path> layers = Files.newDirectoryStream(dimensionRoot)) {
+            for (Path layerDir : layers) {
+                String layerName = layerDir.getFileName().toString();
                 try {
-                    layers.add(Integer.parseInt(entry.getFileName().toString()));
+                    Integer.parseInt(layerName);
                 } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (!Files.isDirectory(layerDir)) {
+                    continue;
+                }
+                try (DirectoryStream<Path> files = Files.newDirectoryStream(layerDir, "r.*.*.mca")) {
+                    for (Path file : files) {
+                        regions.add(layerName + "/" + file.getFileName());
+                    }
                 }
             }
         } catch (IOException exception) {
-            LOGGER.warn("MaxY: failed to scan existing spill layers in {}", dimensionRoot, exception);
+            LOGGER.warn("MaxY: failed to scan existing spill regions in {}", dimensionRoot, exception);
         }
-        return layers;
+        return regions;
     }
 
     private boolean mayExistOnDisk(long sectionKey) {
-        return this.knownDiskKeys.contains(sectionKey)
-                || (!this.legacyLayers.isEmpty() && this.legacyLayers.contains(SectionPosKey.y(sectionKey)));
+        if (this.knownDiskKeys.contains(sectionKey)) {
+            return true;
+        }
+        if (this.legacyRegionFiles.isEmpty()) {
+            return false;
+        }
+        int rx = SectionPosKey.x(sectionKey) >> 5;
+        int rz = SectionPosKey.z(sectionKey) >> 5;
+        return this.legacyRegionFiles.contains(SectionPosKey.y(sectionKey) + "/r." + rx + "." + rz + ".mca");
     }
 
     private List<DeferredWrite> readFromDisk(long sectionKey) throws IOException {
@@ -108,6 +142,10 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
         PendingEntry entry = this.pending.get(sectionKey);
         if (entry != null && !entry.needsDiskMerge()) {
             return entry.writes();
+        }
+        List<DeferredWrite> cached = this.recentSpilled.get(sectionKey);
+        if (cached != null) {
+            return entry == null ? cached : VanillaSectionDeferredWriteBus.mergeLists(entry.writes(), cached, sectionKey);
         }
         if (!this.mayExistOnDisk(sectionKey)) {
             return entry == null ? List.of() : entry.writes();
@@ -127,6 +165,11 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
         List<DeferredWrite> copy = List.copyOf(newer);
         this.pending.compute(sectionKey, (ignored, existing) -> {
             if (existing == null) {
+                List<DeferredWrite> cached = this.recentSpilled.get(sectionKey);
+                if (cached != null) {
+                    List<DeferredWrite> merged = VanillaSectionDeferredWriteBus.mergeLists(copy, cached, sectionKey);
+                    return new PendingEntry(merged, false);
+                }
                 return new PendingEntry(copy, this.mayExistOnDisk(sectionKey));
             }
             List<DeferredWrite> merged = VanillaSectionDeferredWriteBus.mergeLists(copy, existing.writes(), sectionKey);
@@ -138,6 +181,11 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
     @Override
     public void write(long sectionKey, @Nullable List<DeferredWrite> writes) {
         List<DeferredWrite> copy = (writes == null || writes.isEmpty()) ? List.of() : List.copyOf(writes);
+        if (copy.isEmpty()) {
+            this.recentSpilled.remove(sectionKey);
+        } else {
+            this.recentSpilled.put(sectionKey, copy);
+        }
         this.pending.put(sectionKey, new PendingEntry(copy, false));
         this.io.tell(() -> this.flushEntry(sectionKey));
     }
@@ -159,8 +207,11 @@ final class PendingSpillStore implements VanillaSectionDeferredWriteBus.Spill {
             if (!toWrite.isEmpty()) {
                 tag = new CompoundTag();
                 PendingWriteData.writeSections(tag, KEY, Map.of(sectionKey, toWrite));
-                // Record before removing from pending so any reader that misses pending checks disk.
+                // Record before removing from pending so any reader that misses pending hits cache or disk.
+                this.recentSpilled.put(sectionKey, toWrite);
                 this.knownDiskKeys.add(sectionKey);
+            } else {
+                this.recentSpilled.remove(sectionKey);
             }
             this.regionFiles.write(layer(sectionKey), SectionPosKey.x(sectionKey), SectionPosKey.z(sectionKey), tag);
             if (tag == null) {

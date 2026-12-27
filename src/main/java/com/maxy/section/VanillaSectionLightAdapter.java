@@ -1,6 +1,9 @@
 package com.maxy.section;
 
+import java.util.function.LongPredicate;
 import java.util.function.Predicate;
+
+import javax.annotation.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -45,9 +48,26 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
 
     @Override
     public void onSectionLoaded(long pos, LevelChunk chunk, LevelChunkSection section) {
+        this.onSectionLoaded(pos, chunk, section, null, null);
+    }
+
+    @Override
+    public void onSectionLoaded(
+            long pos,
+            LevelChunk chunk,
+            LevelChunkSection section,
+            @Nullable byte[] restoredBlockLight,
+            @Nullable LongPredicate isNeighborLoaded) {
         SectionPos sectionPos = SectionPos.of(pos);
         this.lightEngine.updateSectionStatus(sectionPos, section == null || section.hasOnlyAir());
         ((SectionLightEngineAccess) (Object) this.lightEngine).maxy$enableSection(sectionPos);
+        if (restoredBlockLight != null && restoredBlockLight.length == DataLayer.SIZE) {
+            // Interior block light was restored verbatim from storage: skip the 4096-block emitter
+            // scan and only queue PRE_UPDATE checks on our own face blocks that carry light > 1
+            // (so they run after queueSectionData and propagate into any adjacent section).
+            this.checkRestoredFaceBoundaries(sectionPos, restoredBlockLight);
+            return;
+        }
         if (section != null && !section.hasOnlyAir()) {
             this.checkBlockSources(pos, section);
         }
@@ -84,6 +104,65 @@ public final class VanillaSectionLightAdapter implements SectionLightLifecycle {
                     if (state.getLightEmission(this.level, this.mutablePos) > 0) {
                         this.checkBlock(this.mutablePos);
                     }
+                }
+            }
+        }
+    }
+
+    private void checkRestoredFaceBoundaries(SectionPos sectionPos, byte[] data) {
+        boolean anyNonZero = false;
+        for (int i = 0; i < data.length; i++) {
+            if (data[i] != 0) {
+                anyNonZero = true;
+                break;
+            }
+        }
+        if (!anyNonZero) {
+            return;
+        }
+
+        DataLayer layer = new DataLayer(data);
+        int baseX = sectionPos.minBlockX();
+        int baseY = sectionPos.minBlockY();
+        int baseZ = sectionPos.minBlockZ();
+        int maxLocal = SECTION_SIZE - 1;
+
+        // Queue via vanilla lightEngine.checkBlock (PRE_UPDATE) so it executes strictly AFTER the
+        // restored DataLayer from queueSectionData is installed and after all same-tick sections
+        // are enabled. Check our own face blocks (avoiding corner/edge duplicates via bounds).
+        for (int y = 0; y < SECTION_SIZE; y++) {
+            int wy = baseY + y;
+            for (int z = 0; z < SECTION_SIZE; z++) {
+                int wz = baseZ + z;
+                if (layer.get(0, y, z) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(baseX, wy, wz));
+                }
+                if (layer.get(maxLocal, y, z) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(baseX + maxLocal, wy, wz));
+                }
+            }
+        }
+        for (int z = 0; z < SECTION_SIZE; z++) {
+            int wz = baseZ + z;
+            for (int x = 1; x < maxLocal; x++) {
+                int wx = baseX + x;
+                if (layer.get(x, 0, z) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(wx, baseY, wz));
+                }
+                if (layer.get(x, maxLocal, z) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(wx, baseY + maxLocal, wz));
+                }
+            }
+        }
+        for (int y = 1; y < maxLocal; y++) {
+            int wy = baseY + y;
+            for (int x = 1; x < maxLocal; x++) {
+                int wx = baseX + x;
+                if (layer.get(x, y, 0) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(wx, wy, baseZ));
+                }
+                if (layer.get(x, y, maxLocal) > 1) {
+                    this.lightEngine.checkBlock(new BlockPos(wx, wy, baseZ + maxLocal));
                 }
             }
         }

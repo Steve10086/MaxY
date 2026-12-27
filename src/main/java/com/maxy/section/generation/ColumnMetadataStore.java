@@ -13,6 +13,8 @@ import javax.annotation.Nullable;
  */
 public final class ColumnMetadataStore {
     private final java.util.concurrent.ConcurrentHashMap<Long, ColumnMetadata> byColumn = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<Long> prefetching = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Long> knownMissing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     @Nullable
     private final ColumnMetadataStorage storage;
 
@@ -31,6 +33,7 @@ public final class ColumnMetadataStore {
 
     public void put(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
+        this.knownMissing.remove(metadata.columnKey());
         this.byColumn.put(metadata.columnKey(), metadata);
     }
 
@@ -59,6 +62,36 @@ public final class ColumnMetadataStore {
     }
 
     /**
+     * If {@code columnKey} may exist on disk and is not in memory or known missing, starts an
+     * asynchronous read on {@code Util.backgroundExecutor()} and returns {@code true}. Returns
+     * {@code false} when the caller can proceed immediately (already in memory, no storage, or
+     * definitely absent on disk).
+     */
+    public boolean prefetchAsync(long columnKey, Runnable onComplete) {
+        if (this.byColumn.containsKey(columnKey) || this.knownMissing.contains(columnKey)) {
+            return false;
+        }
+        ColumnMetadataStorage currentStorage = this.storage;
+        if (currentStorage == null || !currentStorage.mayExistOnDisk(columnKey)) {
+            return false;
+        }
+        if (this.prefetching.add(columnKey)) {
+            net.minecraft.Util.backgroundExecutor().execute(() -> {
+                try {
+                    ColumnMetadata loaded = this.load(columnKey);
+                    if (loaded == null) {
+                        this.knownMissing.add(columnKey);
+                    }
+                } finally {
+                    this.prefetching.remove(columnKey);
+                    onComplete.run();
+                }
+            });
+        }
+        return true;
+    }
+
+    /**
      * Persists metadata and installs it in memory. Returns false when persistence is unavailable or
      * fails; callers must treat that as a column initialization failure.
      */
@@ -67,6 +100,7 @@ public final class ColumnMetadataStore {
         if (this.storage != null && !this.storage.save(metadata)) {
             return false;
         }
+        this.knownMissing.remove(metadata.columnKey());
         this.byColumn.put(metadata.columnKey(), metadata);
         return true;
     }
@@ -79,6 +113,7 @@ public final class ColumnMetadataStore {
      */
     public void saveAsync(ColumnMetadata metadata) {
         Objects.requireNonNull(metadata, "metadata");
+        this.knownMissing.remove(metadata.columnKey());
         this.byColumn.put(metadata.columnKey(), metadata);
         ColumnMetadataStorage storage = this.storage;
         if (storage != null) {
@@ -101,5 +136,7 @@ public final class ColumnMetadataStore {
 
     public void clear() {
         this.byColumn.clear();
+        this.prefetching.clear();
+        this.knownMissing.clear();
     }
 }

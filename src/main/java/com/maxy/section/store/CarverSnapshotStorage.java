@@ -1,12 +1,16 @@
 package com.maxy.section.store;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntPredicate;
 
 import javax.annotation.Nullable;
 
@@ -45,6 +49,7 @@ public final class CarverSnapshotStorage implements AutoCloseable {
     private final MaxYRegionFiles regionFiles;
     private final Registry<Biome> biomes;
     private final Map<Long, PendingWrite> pending = new ConcurrentHashMap<>();
+    private final Set<String> knownRegions;
     private final ProcessorMailbox<Runnable> io;
 
     private record PendingWrite(@Nullable CompoundTag tag) {
@@ -52,11 +57,31 @@ public final class CarverSnapshotStorage implements AutoCloseable {
 
     public CarverSnapshotStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
         Path root = Objects.requireNonNull(worldRoot, "worldRoot").resolve(DIRECTORY_NAME);
+        Path dimensionRoot = SectionStorage.dimensionRoot(root, dimension);
         this.regionFiles = new MaxYRegionFiles(
                 new RegionStorageInfo(String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
-                SectionStorage.dimensionRoot(root, dimension));
+                dimensionRoot);
         this.biomes = Objects.requireNonNull(biomes, "biomes");
+        this.knownRegions = scanRegions(dimensionRoot.resolve(LAYER));
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-carver-io-" + dimension.location());
+    }
+
+    private static Set<String> scanRegions(Path dir) {
+        Set<String> regions = ConcurrentHashMap.newKeySet();
+        if (!Files.isDirectory(dir)) {
+            return regions;
+        }
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "r.*.*.mca")) {
+            for (Path file : files) {
+                regions.add(file.getFileName().toString());
+            }
+        } catch (IOException ignored) {
+        }
+        return regions;
+    }
+
+    private static String regionKey(ChunkPos pos) {
+        return "r." + (pos.x >> 5) + "." + (pos.z >> 5) + ".mca";
     }
 
     /** The snapshots as one column record; serialized here, on the caller's thread. */
@@ -70,37 +95,69 @@ public final class CarverSnapshotStorage implements AutoCloseable {
 
     /** Queues a column's record, or deletes it when {@code tag} is null. */
     public void save(ChunkPos pos, @Nullable CompoundTag tag) {
+        if (tag != null) {
+            this.knownRegions.add(regionKey(pos));
+        }
         this.enqueue(pos.toLong(), new PendingWrite(tag));
     }
 
-    /** The column's snapshots by section Y; empty when there is no record or it cannot be read. */
-    public Map<Integer, LevelChunkSection> load(ChunkPos pos) {
+    /** Reads the raw column carver-snapshot NBT tag (safe to call off the server thread). */
+    @Nullable
+    public CompoundTag loadRawTag(ChunkPos pos) {
         long key = pos.toLong();
         PendingWrite write = this.pending.get(key);
-        CompoundTag tag;
+        if (write != null) {
+            return write.tag();
+        }
+        if (this.knownRegions.isEmpty() || !this.knownRegions.contains(regionKey(pos))) {
+            return null;
+        }
         try {
-            tag = write != null ? write.tag() : this.regionFiles.read(LAYER, pos.x, pos.z);
+            return this.regionFiles.read(LAYER, pos.x, pos.z);
         } catch (IOException exception) {
             LOGGER.error("Failed to read MaxY carver snapshots of {}", pos, exception);
+            return null;
+        }
+    }
+
+    /** Decodes only those section Ys for which {@code wantSectionY} returns true. */
+    public Map<Integer, LevelChunkSection> decodeFiltered(
+            ChunkPos pos,
+            @Nullable CompoundTag tag,
+            @Nullable IntPredicate wantSectionY) {
+        if (tag == null || tag.isEmpty()) {
             return Map.of();
         }
-        if (tag == null) {
-            return Map.of();
-        }
-        Map<Integer, LevelChunkSection> snapshots = new HashMap<>();
+        Map<Integer, LevelChunkSection> snapshots = null;
         for (String name : tag.getAllKeys()) {
             if (!name.startsWith(KEY_PREFIX)) {
                 continue;
             }
+            int sectionY;
             try {
-                snapshots.put(
-                        Integer.parseInt(name.substring(KEY_PREFIX.length())),
-                        SectionSerializer.decodeSection(tag.getByteArray(name), this.biomes));
+                sectionY = Integer.parseInt(name.substring(KEY_PREFIX.length()));
+            } catch (NumberFormatException exception) {
+                LOGGER.error("Failed to parse MaxY carver snapshot key {} of {}", name, pos, exception);
+                continue;
+            }
+            if (wantSectionY != null && !wantSectionY.test(sectionY)) {
+                continue;
+            }
+            try {
+                if (snapshots == null) {
+                    snapshots = new HashMap<>();
+                }
+                snapshots.put(sectionY, SectionSerializer.decodeSection(tag.getByteArray(name), this.biomes));
             } catch (RuntimeException exception) {
                 LOGGER.error("Failed to decode MaxY carver snapshot {} of {}", name, pos, exception);
             }
         }
-        return snapshots;
+        return snapshots == null ? Map.of() : snapshots;
+    }
+
+    /** The column's snapshots by section Y; empty when there is no record or it cannot be read. */
+    public Map<Integer, LevelChunkSection> load(ChunkPos pos) {
+        return this.decodeFiltered(pos, this.loadRawTag(pos), null);
     }
 
     /**

@@ -1238,11 +1238,13 @@ public final class SectionGenerationScheduler {
                     continue;
                 }
 
-                List<Task> dependents = cascadeDependents
+                List<Task> dependents = (cascadeDependents && !task.dependents.isEmpty())
                         ? List.copyOf(task.dependents)
                         : List.of();
                 Task predecessor = task.predecessor;
-                List<Task> dependencyTasks = List.copyOf(task.dependencyTasks.values());
+                List<Task> dependencyTasks = task.dependencyTasks.isEmpty()
+                        ? List.of()
+                        : List.copyOf(task.dependencyTasks.values());
 
                 this.cancelWaiters(task, cause);
                 if (cause != null && !task.sourceFuture.isDone()) {
@@ -1270,7 +1272,9 @@ public final class SectionGenerationScheduler {
                 }
 
                 Task predecessor = task.predecessor;
-                List<Task> dependencyTasks = List.copyOf(task.dependencyTasks.values());
+                List<Task> dependencyTasks = task.dependencyTasks.isEmpty()
+                        ? List.of()
+                        : List.copyOf(task.dependencyTasks.values());
                 this.removeTask(task, discardRetired);
                 this.pruneOrphans(dependencyTasks, predecessor, cancelQueue, retireQueue);
             }
@@ -1324,12 +1328,18 @@ public final class SectionGenerationScheduler {
             }
         }
 
-        this.planningQueue.remove(task);
-        this.readyQueue.remove(task);
-        this.deferredTasks.remove(task);
-        task.planningQueued = false;
-        task.readyQueued = false;
-        task.deferred = false;
+        if (task.planningQueued) {
+            this.planningQueue.remove(task);
+            task.planningQueued = false;
+        }
+        if (task.readyQueued) {
+            this.readyQueue.remove(task);
+            task.readyQueued = false;
+        }
+        if (task.deferred) {
+            this.deferredTasks.remove(task);
+            task.deferred = false;
+        }
 
         if (task.runFuture != null) {
             task.runFuture.cancel(false);

@@ -119,7 +119,15 @@ public abstract class ChunkSerializerMixin {
         }
 
         maxy$stripSectionPayload(tag);
-        return original.call(level, poiManager, regionStorageInfo, pos, tag);
+        ProtoChunk result = original.call(level, poiManager, regionStorageInfo, pos, tag);
+        // Section light for persisted LEVELCHUNKs is owned by SectionStore/SectionRuntime; mark
+        // light correct so vanilla's LOADING_PYRAMID does not flood sky light through an empty
+        // 8k/1M column before SectionRuntime restores the section layers.
+        result.setLightCorrect(true);
+        // Prefetch column metadata and raw carver snapshot NBT in parallel on this chunk-load
+        // worker thread so SectionRuntime.onChunkLoad hits RAM on the server thread.
+        com.maxy.section.SectionRuntime.prefetchColumnOnRead(level, pos);
+        return result;
     }
 
     /**

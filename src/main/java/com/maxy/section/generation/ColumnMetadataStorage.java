@@ -2,6 +2,7 @@ package com.maxy.section.generation;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -9,6 +10,8 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 
@@ -62,6 +65,7 @@ public final class ColumnMetadataStorage implements AutoCloseable {
     private final Path dimensionRoot;
     private final Registry<Biome> biomes;
     private final com.maxy.section.store.MaxYRegionFiles regionFiles;
+    private final Set<String> knownRegions;
 
     public ColumnMetadataStorage(Path worldRoot, ResourceKey<Level> dimension, Registry<Biome> biomes) {
         Objects.requireNonNull(worldRoot, "worldRoot");
@@ -73,6 +77,29 @@ public final class ColumnMetadataStorage implements AutoCloseable {
                 new net.minecraft.world.level.chunk.storage.RegionStorageInfo(
                         String.valueOf(worldRoot.getFileName()), dimension, DIRECTORY_NAME),
                 this.dimensionRoot);
+        this.knownRegions = scanRegions(this.dimensionRoot);
+    }
+
+    private static Set<String> scanRegions(Path dir) {
+        Set<String> regions = ConcurrentHashMap.newKeySet();
+        if (!Files.isDirectory(dir)) {
+            return regions;
+        }
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "r.*.*.mca")) {
+            for (Path file : files) {
+                regions.add(file.getFileName().toString());
+            }
+        } catch (IOException ignored) {
+        }
+        return regions;
+    }
+
+    private static String regionKey(long columnKey) {
+        return "r." + (ChunkPos.getX(columnKey) >> 5) + "." + (ChunkPos.getZ(columnKey) >> 5) + ".mca";
+    }
+
+    public boolean mayExistOnDisk(long columnKey) {
+        return !this.knownRegions.isEmpty() && this.knownRegions.contains(regionKey(columnKey));
     }
 
     public Path getDimensionRoot() {
@@ -80,6 +107,9 @@ public final class ColumnMetadataStorage implements AutoCloseable {
     }
 
     public Optional<ColumnMetadata> load(long columnKey) {
+        if (!this.mayExistOnDisk(columnKey)) {
+            return Optional.empty();
+        }
         String file = "column " + ChunkPos.getX(columnKey) + "," + ChunkPos.getZ(columnKey);
         try {
             CompoundTag tag = this.regionFiles.read("", ChunkPos.getX(columnKey), ChunkPos.getZ(columnKey));
@@ -244,6 +274,7 @@ public final class ColumnMetadataStorage implements AutoCloseable {
                 tag.put(NOISE_PROFILE_TAG, profileTag);
             }
 
+            this.knownRegions.add(regionKey(metadata.columnKey()));
             this.regionFiles.write(
                     "", ChunkPos.getX(metadata.columnKey()), ChunkPos.getZ(metadata.columnKey()), tag);
             return true;

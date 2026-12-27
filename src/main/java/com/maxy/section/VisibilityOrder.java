@@ -32,6 +32,14 @@ public final class VisibilityOrder {
 
         /** Faces of a generated section that let sight through, one bit per face (see {@link #ALL_FACES}). */
         int openFaces(long pos);
+
+        /**
+         * Single-probe combined query: returns {@code -1} if {@code pos} is unknown, otherwise its
+         * open-faces bitmask ({@code 0..ALL_FACES}). Avoids duplicate lookups per visited section.
+         */
+        default int probeFaces(long pos) {
+            return this.unknown(pos) ? -1 : this.openFaces(pos);
+        }
     }
 
     /**
@@ -159,13 +167,16 @@ public final class VisibilityOrder {
                         qDepth[tail] = 0;
                         qFaces[tail] = (byte) ALL_FACES;
                         tail++;
-                    } else if (!world.unknown(pos)) {
-                        qDx[tail] = dx;
-                        qDy[tail] = dy;
-                        qDz[tail] = dz;
-                        qDepth[tail] = 0;
-                        qFaces[tail] = (byte) world.openFaces(pos);
-                        tail++;
+                    } else {
+                        int faces = world.probeFaces(pos);
+                        if (faces >= 0) {
+                            qDx[tail] = dx;
+                            qDy[tail] = dy;
+                            qDz[tail] = dz;
+                            qDepth[tail] = 0;
+                            qFaces[tail] = (byte) faces;
+                            tail++;
+                        }
                     }
                 }
             }
@@ -200,16 +211,14 @@ public final class VisibilityOrder {
                 outDepth[visitedCount] = nextDepth;
                 visitedCount++;
                 // Entered through this face, so the neighbour's opposite face must let sight through.
-                if (!world.unknown(next)) {
-                    int nextFaces = world.openFaces(next);
-                    if ((nextFaces & (1 << (face ^ 1))) != 0) {
-                        qDx[tail] = ndx;
-                        qDy[tail] = ndy;
-                        qDz[tail] = ndz;
-                        qDepth[tail] = nextDepth;
-                        qFaces[tail] = (byte) nextFaces;
-                        tail++;
-                    }
+                int nextFaces = world.probeFaces(next);
+                if (nextFaces >= 0 && (nextFaces & (1 << (face ^ 1))) != 0) {
+                    qDx[tail] = ndx;
+                    qDy[tail] = ndy;
+                    qDz[tail] = ndz;
+                    qDepth[tail] = nextDepth;
+                    qFaces[tail] = (byte) nextFaces;
+                    tail++;
                 }
             }
         }

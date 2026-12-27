@@ -88,7 +88,7 @@ public final class SectionStorage implements AutoCloseable {
                 this.dimensionRoot);
         this.scanExistingLayers();
         this.io = ProcessorMailbox.create(Util.ioPool(), "maxy-section-io-" + dimension.location());
-        int readerThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 4));
+        int readerThreads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() / 3));
         this.readers = Executors.newFixedThreadPool(readerThreads, task -> {
             Thread thread = new Thread(task, "MaxY-SectionRead-" + READER_THREADS.incrementAndGet());
             thread.setDaemon(true);
@@ -170,6 +170,12 @@ public final class SectionStorage implements AutoCloseable {
             LOGGER.error("Failed to load MaxY section {}", formatPos(sectionPos), exception);
             return Optional.empty();
         }
+    }
+
+    /** Fast O(1) check for whether {@code sectionPos} could possibly have stored or pending data. */
+    public boolean mayHaveSection(long sectionPos) {
+        return this.knownLayers.contains(SectionPosKey.y(sectionPos))
+                || this.pending.containsKey(sectionPos);
     }
 
     /**

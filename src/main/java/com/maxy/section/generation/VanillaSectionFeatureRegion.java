@@ -326,15 +326,20 @@ public final class VanillaSectionFeatureRegion extends WorldGenRegion {
     }
 
     private void publishDeferredWrites() {
-        for (Long2ObjectMap.Entry<BlockState> entry : this.deferredStates.long2ObjectEntrySet()) {
-            BlockPos pos = BlockPos.of(entry.getLongKey());
-            BlockEntity blockEntity = this.deferredBlockEntities.get(entry.getLongKey());
-            this.deferredWriteBus.publish(
-                    SectionPos.of(pos),
-                    pos,
-                    entry.getValue(),
-                    blockEntity == null ? null : blockEntity.saveWithFullMetadata(this.registryAccess()),
-                    SectionPos.asLong(this.targetPos.x, this.targetSectionY, this.targetPos.z));
+        if (this.deferredStates.isEmpty()) {
+            return;
+        }
+        long sourceSection = SectionPos.asLong(this.targetPos.x, this.targetSectionY, this.targetPos.z);
+        if (this.deferredBlockEntities.isEmpty()) {
+            this.deferredWriteBus.publishBatch(this.deferredStates, null, sourceSection);
+        } else {
+            this.deferredWriteBus.publishBatch(
+                    this.deferredStates,
+                    posKey -> {
+                        BlockEntity blockEntity = this.deferredBlockEntities.get(posKey);
+                        return blockEntity == null ? null : blockEntity.saveWithFullMetadata(this.registryAccess());
+                    },
+                    sourceSection);
         }
     }
 

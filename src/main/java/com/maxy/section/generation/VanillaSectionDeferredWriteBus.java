@@ -10,6 +10,7 @@ import java.util.Objects;
 
 import javax.annotation.Nullable;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectFunction;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
@@ -112,6 +113,51 @@ public final class VanillaSectionDeferredWriteBus {
         }
     }
 
+    /**
+     * Publishes a batch of routed feature writes under a single monitor acquisition and notifies
+     * the late-write listener at most once per affected target section (instead of once per block).
+     */
+    public void publishBatch(
+            Long2ObjectMap<BlockState> states,
+            @Nullable Long2ObjectFunction<CompoundTag> blockEntitySerializer,
+            long sourceSection) {
+        if (states.isEmpty()) {
+            return;
+        }
+        Long2ObjectLinkedOpenHashMap<DeferredWrite> lateByTarget = null;
+        synchronized (this) {
+            for (Long2ObjectMap.Entry<BlockState> entry : states.long2ObjectEntrySet()) {
+                long posKey = entry.getLongKey();
+                BlockState state = entry.getValue();
+                Objects.requireNonNull(state, "state");
+                int bx = BlockPos.getX(posKey);
+                int by = BlockPos.getY(posKey);
+                int bz = BlockPos.getZ(posKey);
+                long sectionKey = SectionPos.asLong(
+                        SectionPos.blockToSectionCoord(bx),
+                        SectionPos.blockToSectionCoord(by),
+                        SectionPos.blockToSectionCoord(bz));
+                CompoundTag blockEntity = blockEntitySerializer == null ? null : blockEntitySerializer.get(posKey);
+                DeferredWrite late = this.publishEntryLocked(
+                        sectionKey, posKey, BlockPos.of(posKey), state, blockEntity, sourceSection);
+                if (late != null) {
+                    if (lateByTarget == null) {
+                        lateByTarget = new Long2ObjectLinkedOpenHashMap<>(8);
+                    }
+                    lateByTarget.put(sectionKey, late);
+                }
+            }
+        }
+        if (lateByTarget != null) {
+            LateWriteListener listener = this.lateWriteListener;
+            if (listener != null) {
+                for (Long2ObjectMap.Entry<DeferredWrite> entry : lateByTarget.long2ObjectEntrySet()) {
+                    listener.onLateWrite(SectionPos.of(entry.getLongKey()), entry.getValue());
+                }
+            }
+        }
+    }
+
     @Nullable
     private synchronized DeferredWrite publishInternal(
             SectionPos sectionPos,
@@ -122,8 +168,18 @@ public final class VanillaSectionDeferredWriteBus {
         Objects.requireNonNull(sectionPos, "sectionPos");
         Objects.requireNonNull(pos, "pos");
         Objects.requireNonNull(state, "state");
-        long sectionKey = sectionPos.asLong();
-        long posKey = pos.asLong();
+        return this.publishEntryLocked(
+                sectionPos.asLong(), pos.asLong(), pos.immutable(), state, blockEntity, sourceSection);
+    }
+
+    @Nullable
+    private DeferredWrite publishEntryLocked(
+            long sectionKey,
+            long posKey,
+            BlockPos immutablePos,
+            BlockState state,
+            @Nullable CompoundTag blockEntity,
+            long sourceSection) {
         this.version++;
         long columnKey = ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey));
         boolean completed = this.marks.completed(sectionKey);
@@ -136,7 +192,7 @@ public final class VanillaSectionDeferredWriteBus {
                 ? (this.parkedColumns.contains(columnKey) ? this.parkedBySection : this.lateBySection)
                         .computeIfAbsent(sectionKey, ignored -> new SectionWrites())
                 : this.pendingBySection.computeIfAbsent(sectionKey, ignored -> new SectionWrites());
-        DeferredWrite write = new DeferredWrite(pos.immutable(), state, ++this.nextSequence, blockEntity, sourceSection);
+        DeferredWrite write = new DeferredWrite(immutablePos, state, ++this.nextSequence, blockEntity, sourceSection);
         DeferredWrite existing = target.get(posKey);
         if (existing != null
                 && WriteProvenance.sourceCode(existing.source(), sectionKey)
@@ -303,6 +359,11 @@ public final class VanillaSectionDeferredWriteBus {
         this.pendingWrites -= inMemory;
         this.drainedWrites += drained.size();
         return drained;
+    }
+
+    public synchronized boolean hasLateWrites(long sectionKey) {
+        SectionWrites writes = this.lateBySection.get(sectionKey);
+        return writes != null && writes.size() > 0;
     }
 
     public synchronized List<DeferredWrite> lateWrites(SectionPos sectionPos) {

@@ -188,6 +188,9 @@ public final class SectionRuntime {
     /** Null when section persistence is disabled: CARVERS snapshots are then not persisted either. */
     @Nullable
     private final CarverSnapshotStorage carverSnapshots;
+    /** Raw carver snapshot tags prefetched off the server thread during ChunkSerializer.read. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, java.util.Optional<CompoundTag>> prefetchedCarverTags =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** Columns whose CARVERS record this session has written or restored (so it may need deleting). */
     private final LongOpenHashSet carverRecordColumns = new LongOpenHashSet();
     private final VanillaSectionDeferredWriteBus deferredWriteBus;
@@ -1828,10 +1831,19 @@ public final class SectionRuntime {
             new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
 
     /** A kind of view let go of the section: what only served the views is a candidate for release. */
+    private static final VanillaSectionGenerationPipeline SHARED_PIPELINE =
+            new VanillaSectionGenerationPipeline();
+
     private void viewsReleased(long pos) {
         this.deferredWriteBus.offerSpill(pos);
         if (this.store.isKnownMissing(pos)) {
             this.missingNotes.add(pos);
+        }
+        if (!this.isWithinAnyView(pos) && !this.isForcedChunk(pos)) {
+            this.viewGenerationWishes.remove(pos);
+            if (this.viewAdmitted.remove(pos) && this.isGenerationPending(pos)) {
+                this.cancelGeneratedSection(pos);
+            }
         }
     }
 
@@ -3297,6 +3309,9 @@ public final class SectionRuntime {
         long chunkKey = ChunkPos.asLong(columnX, columnZ);
         ColumnMetadata metadata = this.peekColumnMetadata(chunkKey);
         if (metadata == null) {
+            if (this.columnMetadata.prefetchAsync(chunkKey, this::markVisibilityDirtyFromWorker)) {
+                return null;
+            }
             if (!this.ensureFreshColumnMetadata(chunkKey)) {
                 return null;
             }
@@ -3699,10 +3714,10 @@ public final class SectionRuntime {
     }
 
     public int applyPendingLateWrites(long pos) {
-        SectionPos sectionPos = SectionPos.of(pos);
-        if (this.deferredWriteBus.lateWrites(sectionPos).isEmpty()) {
+        if (!this.deferredWriteBus.hasLateWrites(pos)) {
             return 0;
         }
+        SectionPos sectionPos = SectionPos.of(pos);
 
         LateWriteTarget target = this.lateWriteTarget(pos);
         if (target == null) {
@@ -4205,7 +4220,11 @@ public final class SectionRuntime {
      * A visibility input changed since the last search (see {@link #markVisibilityDirty}). The search runs only
      * when this is set: design 4.4, with no dirty input there is no full search.
      */
-    private boolean visibilityDirty;
+    private volatile boolean visibilityDirty;
+
+    private void markVisibilityDirtyFromWorker() {
+        this.visibilityDirty = true;
+    }
     /** Reusable dense BFS scratch buffers for {@link #refreshVisibility()}. */
     private final VisibilityOrder.Scratch visibilityScratch = new VisibilityOrder.Scratch();
     /** The tick the earliest outer-ring grace expires: the search runs then even if nothing else changed. */
@@ -4380,7 +4399,14 @@ public final class SectionRuntime {
     private static final int MAX_SECTION_FACE_MASKS = 65_536;
     /** Open-face masks of generated sections (VisibilityOrder.World#openFaces), LRU-bounded and dropped when they change. */
     private final it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap sectionFaceMasks =
-            new it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap();
+            createFaceMaskMap();
+
+    private static it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap createFaceMaskMap() {
+        it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap map =
+                new it.unimi.dsi.fastutil.longs.Long2ByteLinkedOpenHashMap();
+        map.defaultReturnValue((byte) -1);
+        return map;
+    }
     private boolean admittingViewGeneration;
     private long[] viewGenerationOrder = new long[0];
     private long viewGenerationOrderTick = Long.MIN_VALUE / 2;
@@ -4546,14 +4572,25 @@ public final class SectionRuntime {
         VisibilityOrder.World world = new VisibilityOrder.World() {
             @Override
             public boolean unknown(long pos) {
-                return !SectionRuntime.this.isSectionLoaded(pos) && !SectionRuntime.this.hasKnownFaces(pos)
-                        && !SectionRuntime.this.isDeclaredAir(pos);
+                return this.probeFaces(pos) < 0;
             }
 
             @Override
             public int openFaces(long pos) {
-                return SectionRuntime.this.isSectionLoaded(pos) || SectionRuntime.this.hasKnownFaces(pos)
-                        ? SectionRuntime.this.openFaces(pos) : VisibilityOrder.ALL_FACES;
+                int faces = this.probeFaces(pos);
+                return faces >= 0 ? faces : VisibilityOrder.ALL_FACES;
+            }
+
+            @Override
+            public int probeFaces(long pos) {
+                byte cached = SectionRuntime.this.sectionFaceMasks.get(pos);
+                if (cached >= 0) {
+                    return cached;
+                }
+                if (SectionRuntime.this.isSectionLoaded(pos) || SectionRuntime.this.hasKnownFaces(pos)) {
+                    return SectionRuntime.this.openFaces(pos);
+                }
+                return SectionRuntime.this.isDeclaredAir(pos) ? VisibilityOrder.ALL_FACES : -1;
             }
         };
         // One view: its depths are the merged depths (no per-entry merge). Several views: the minimum per section.
@@ -4966,6 +5003,11 @@ public final class SectionRuntime {
                     this.installViewSection(pos);
                 }
             }
+        } else if (level <= SectionLevel.FULL_SECTION_LEVEL) {
+            // Column is still loading asynchronously in ChunkMap: start prefetching saved section
+            // data in parallel on reader threads so inner/outer/far sections are ready in RAM when
+            // onChunkLoad fires (avoiding synchronous disk reads on the server thread).
+            this.store.prefetch(pos);
         }
 
         this.updateActiveCaches(pos, holder, column);
@@ -4998,9 +5040,19 @@ public final class SectionRuntime {
      * {@link #DISK_INSTALL_MIN_PER_TICK}; the rest wait for the next tick.
      */
     private void materializeFromDisk() {
-        int arrived = this.diskReady.size();
-        this.store.drainPrefetched(this.awaitingDiskLoad::contains, this.diskReady::enqueue);
-        if (this.diskReady.size() > arrived) {
+        boolean[] anyPrefetched = {false};
+        this.store.drainPrefetched(
+                pos -> {
+                    SectionHolder holder = this.sectionMap.getSection(pos);
+                    return holder != null && holder.isDataLevel();
+                },
+                pos -> {
+                    anyPrefetched[0] = true;
+                    if (this.awaitingDiskLoad.contains(pos)) {
+                        this.diskReady.enqueue(pos);
+                    }
+                });
+        if (anyPrefetched[0]) {
             // The search passes through sections whose data is in memory (hasKnownFaces): it can
             // reach further now, without waiting for them to be installed.
             this.visibilityDirty = true;
@@ -5139,9 +5191,13 @@ public final class SectionRuntime {
         LinkedHashSet<Long> blockTickingSections = this.blockTickingByChunk.get(chunkKey);
         boolean wasBlockTicking = blockTickingSections != null && blockTickingSections.contains(pos);
         if (blockTicking) {
-            this.blockTickingByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(pos);
+            if (!wasBlockTicking) {
+                this.blockTickingByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(pos);
+                this.randomTickCache.remove(chunkKey);
+            }
         } else if (wasBlockTicking) {
             this.removeChunkEntry(this.blockTickingByChunk, chunkKey, pos);
+            this.randomTickCache.remove(chunkKey);
         }
 
         if (active != wasActive) {
@@ -5174,6 +5230,7 @@ public final class SectionRuntime {
         }
 
         this.blockTickingByChunk.remove(chunkKey);
+        this.randomTickCache.remove(chunkKey);
     }
 
     private void scheduleUnloads(Set<Long> changed) {
@@ -5844,7 +5901,9 @@ public final class SectionRuntime {
         }
 
         this.installSkyLightSources(chunk);
-        this.queueSkyLightFlush(chunk);
+        if (!SectionWorldgenEntry.isManaged(this.level) || chunk.getHighestFilledSectionIndex() >= 0) {
+            this.queueSkyLightFlush(chunk);
+        }
 
         for (SectionHolder holder : this.sectionMap.getByChunk(chunkKey)) {
             long pos = holder.getPos();
@@ -5929,6 +5988,7 @@ public final class SectionRuntime {
         this.restoredSkyDigestByChunk.remove(chunkKey);
         this.skyLightDeferUntilTick.remove(chunkKey);
         this.dirtySkyChunks.remove(chunkKey);
+        this.prefetchedCarverTags.remove(chunkKey);
         if (((ChunkAccessAccessor) chunk).maxy$getSkyLightSources() instanceof SectionSkyLightSources sources) {
             sources.onColumnUnloaded();
         }
@@ -6022,21 +6082,48 @@ public final class SectionRuntime {
      * them. Sections already installed (in memory or on disk) are skipped: their FULL data is the
      * result, and a snapshot must not make FEATURES run again.
      */
+    /**
+     * Called from {@code ChunkSerializer.read} (off the server thread) for reloaded LEVELCHUNKs:
+     * preloads column metadata and raw carver-snapshot NBT in parallel so {@link #onChunkLoad}
+     * does not perform synchronous region-file I/O on the server thread.
+     */
+    public static void prefetchColumnOnRead(ServerLevel level, ChunkPos pos) {
+        SectionRuntime runtime = get(level);
+        if (runtime == null || !SectionWorldgenEntry.isManaged(level)) {
+            return;
+        }
+        long chunkKey = pos.toLong();
+        runtime.columnMetadata.load(chunkKey);
+        if (runtime.carverSnapshots != null) {
+            CompoundTag raw = runtime.carverSnapshots.loadRawTag(pos);
+            runtime.prefetchedCarverTags.put(chunkKey, java.util.Optional.ofNullable(raw));
+        }
+    }
+
     private void restoreCarverSnapshots(ChunkPos chunkPos) {
         if (this.carverSnapshots == null) {
             return;
         }
-        Map<Integer, LevelChunkSection> snapshots = this.carverSnapshots.load(chunkPos);
-        if (!snapshots.isEmpty()) {
-            this.carverRecordColumns.add(chunkPos.toLong());
+        long chunkKey = chunkPos.toLong();
+        java.util.Optional<CompoundTag> prefetched = this.prefetchedCarverTags.remove(chunkKey);
+        CompoundTag raw = prefetched != null ? prefetched.orElse(null) : this.carverSnapshots.loadRawTag(chunkPos);
+        if (raw == null || raw.isEmpty()) {
+            return;
         }
+        this.carverRecordColumns.add(chunkKey);
+        SectionStorage storage = this.store.getStorage();
+        Map<Integer, LevelChunkSection> snapshots = this.carverSnapshots.decodeFiltered(
+                chunkPos,
+                raw,
+                sectionY -> {
+                    SectionPos pos = SectionPos.of(chunkPos.x, sectionY, chunkPos.z);
+                    long key = pos.asLong();
+                    return !this.generatedSections.containsAtLeast(pos, SectionStatus.CARVERS)
+                            && this.store.get(key) == null
+                            && (storage == null || !storage.isOnDisk(key));
+                });
         for (Map.Entry<Integer, LevelChunkSection> entry : snapshots.entrySet()) {
             SectionPos pos = SectionPos.of(chunkPos.x, entry.getKey(), chunkPos.z);
-            if (this.generatedSections.containsAtLeast(pos, SectionStatus.CARVERS)
-                    || this.store.get(pos.asLong()) != null
-                    || this.store.getStorage().isOnDisk(pos.asLong())) {
-                continue;
-            }
             this.generatedSections.publish(pos, entry.getValue(), SectionStatus.CARVERS);
         }
     }
@@ -6177,6 +6264,7 @@ public final class SectionRuntime {
 
                 if (current != section) {
                     ColumnSections.install(chunk, sectionY, section);
+                    this.randomTickCache.remove(SectionPosKey.chunkKey(pos));
                 }
 
                 if (data == null) {
@@ -6189,12 +6277,12 @@ public final class SectionRuntime {
 
                 restoreBlockEntities(chunk, pos, section, data, true);
                 SectionTicks.restore(this.level, chunk, pos, data, () -> ++this.sectionTickOrder);
-                this.restoreSectionLight(pos, chunk, section, data);
+                byte[] restoredBlockLight = this.restoreSectionLight(pos, chunk, section, data);
 
                 this.onSkySectionLoaded(chunk, pos);
                 this.queueSkyLightFlush(chunk);
 
-                this.lightLifecycle.onSectionLoaded(pos, chunk, section);
+                this.lightLifecycle.onSectionLoaded(pos, chunk, section, restoredBlockLight, this::isSectionLoaded);
                 if (this.hasNetworkContent(data, section)) {
                     this.queueSectionNetwork(chunk, pos, false);
                 }
@@ -6226,6 +6314,7 @@ public final class SectionRuntime {
         this.updateGeneratedSectionStage(pos, stage);
 
         ColumnSections.install(chunk, SectionPosKey.y(pos), generated);
+        this.randomTickCache.remove(SectionPosKey.chunkKey(pos));
 
         if (data == null) {
             data = this.store.load(pos);
@@ -6526,6 +6615,7 @@ public final class SectionRuntime {
                 this.lightLifecycle.onSectionUnloading(pos, chunk, current);
             }
             ColumnSections.release(chunk, sectionY);
+            this.randomTickCache.remove(chunk.getPos().toLong());
             this.dirtySkyChunks.add(chunk.getPos().toLong());
             this.onSkySectionUnloaded(chunk, pos);
             this.queueSkyLightFlush(chunk);
@@ -6715,11 +6805,12 @@ public final class SectionRuntime {
         return data.clone();
     }
 
-    private void restoreSectionLight(long pos, LevelChunk chunk, LevelChunkSection section, SectionData data) {
-        this.restoreBlockLight(pos, data);
+    @Nullable
+    private byte[] restoreSectionLight(long pos, LevelChunk chunk, LevelChunkSection section, SectionData data) {
+        byte[] restoredBlockLight = this.restoreBlockLight(pos, data);
         long chunkKey = chunk.getPos().toLong();
         if (!this.level.dimensionType().hasSkyLight()) {
-            return;
+            return restoredBlockLight;
         }
         if (data.hasSkyLight()) {
             byte[] skyLight = data.getSkyLight();
@@ -6741,15 +6832,19 @@ public final class SectionRuntime {
         } else if (section != null && !section.hasOnlyAir()) {
             this.dirtySkyChunks.add(chunkKey);
         }
+        return restoredBlockLight;
     }
 
-    private void restoreBlockLight(long pos, SectionData data) {
+    @Nullable
+    private byte[] restoreBlockLight(long pos, SectionData data) {
         SectionPos sectionPos = SectionPos.of(pos);
         if (data.hasBlockLight()) {
             byte[] blockLight = data.getBlockLight();
             data.clearBlockLight();
             queueLightData(LightLayer.BLOCK, sectionPos, blockLight);
+            return data.isPersisted() ? blockLight : null;
         }
+        return null;
     }
 
     private void queueLightData(LightLayer lightLayer, SectionPos sectionPos, @Nullable byte[] data) {
@@ -6846,16 +6941,16 @@ public final class SectionRuntime {
 
     private SectionSaveResult saveSectionsForChunkDetailed(ChunkAccess chunk, boolean force) {
         long chunkKey = chunk.getPos().toLong();
-        int saved = 0;
-        LongOpenHashSet failed = new LongOpenHashSet();
-        for (SectionData data : this.store.getByChunk(chunkKey)) {
+        int[] saved = {0};
+        LongOpenHashSet[] failed = {null};
+        this.store.forEachByChunk(chunkKey, data -> {
             if (!data.isDirty() && (!force || data.getAccess() == null)) {
-                continue;
+                return;
             }
 
             LevelChunkSection standIn = this.unexposedLiveSection(chunk, data);
             if (chunk instanceof LevelChunk levelChunk && (data.getAccess() != null || standIn != null)) {
-                this.captureSkyLight(data.getPos(), levelChunk, data);
+                this.captureSectionLight(data.getPos(), levelChunk, data);
             }
             boolean written;
             if (standIn == null) {
@@ -6869,13 +6964,16 @@ public final class SectionRuntime {
                 }
             }
             if (written) {
-                saved++;
+                saved[0]++;
             } else {
-                failed.add(data.getPos());
+                if (failed[0] == null) {
+                    failed[0] = new LongOpenHashSet();
+                }
+                failed[0].add(data.getPos());
             }
-        }
+        });
 
-        return new SectionSaveResult(saved, failed);
+        return new SectionSaveResult(saved[0], failed[0] == null ? new LongOpenHashSet() : failed[0]);
     }
 
     /**
@@ -6990,21 +7088,43 @@ public final class SectionRuntime {
         return this.distanceManager.getTicketCount(sectionPos);
     }
 
+    private static final LevelChunkSection[] EMPTY_RANDOM_TICK_SECTIONS = new LevelChunkSection[0];
+    private static final int[] EMPTY_RANDOM_TICK_YS = new int[0];
+
+    private record RandomTickSections(LevelChunkSection[] sections, int[] sectionYs) {
+    }
+
+    private final Long2ObjectOpenHashMap<RandomTickSections> randomTickCache = new Long2ObjectOpenHashMap<>();
+
     public LevelChunkSection[] getSectionsForRandomTick(LevelChunk chunk) {
-        this.randomTickSectionYs.set(new int[0]);
         this.randomTickCalls++;
-        Set<Long> blockTicking = this.blockTickingByChunk.get(chunk.getPos().toLong());
-        if (blockTicking == null || blockTicking.isEmpty()) {
-            return new LevelChunkSection[0];
+        long chunkKey = chunk.getPos().toLong();
+        RandomTickSections cached = this.randomTickCache.get(chunkKey);
+        if (cached != null) {
+            this.randomTickSectionYs.set(cached.sectionYs());
+            this.randomTickSections += cached.sections().length;
+            return cached.sections();
         }
 
-        List<Long> positions = new ArrayList<>(blockTicking);
-        positions.sort((first, second) -> Integer.compare(SectionPosKey.y(first), SectionPosKey.y(second)));
-        LevelChunkSection[] result = new LevelChunkSection[positions.size()];
-        int[] sectionYs = new int[positions.size()];
+        Set<Long> blockTicking = this.blockTickingByChunk.get(chunkKey);
+        if (blockTicking == null || blockTicking.isEmpty()) {
+            this.randomTickSectionYs.set(EMPTY_RANDOM_TICK_YS);
+            return EMPTY_RANDOM_TICK_SECTIONS;
+        }
+
+        int size = blockTicking.size();
+        int[] ys = new int[size];
+        int n = 0;
+        for (long pos : blockTicking) {
+            ys[n++] = SectionPosKey.y(pos);
+        }
+        Arrays.sort(ys, 0, n);
+
+        LevelChunkSection[] result = new LevelChunkSection[n];
+        int[] sectionYs = new int[n];
         int count = 0;
-        for (long pos : positions) {
-            int sectionY = SectionPosKey.y(pos);
+        for (int i = 0; i < n; i++) {
+            int sectionY = ys[i];
             int index = sectionIndex(chunk, sectionY);
             if (index < 0) {
                 continue;
@@ -7021,7 +7141,10 @@ public final class SectionRuntime {
         }
 
         if (count == 0) {
-            return new LevelChunkSection[0];
+            RandomTickSections empty = new RandomTickSections(EMPTY_RANDOM_TICK_SECTIONS, EMPTY_RANDOM_TICK_YS);
+            this.randomTickCache.put(chunkKey, empty);
+            this.randomTickSectionYs.set(EMPTY_RANDOM_TICK_YS);
+            return EMPTY_RANDOM_TICK_SECTIONS;
         }
 
         if (count < result.length) {
@@ -7029,6 +7152,7 @@ public final class SectionRuntime {
             sectionYs = Arrays.copyOf(sectionYs, count);
         }
 
+        this.randomTickCache.put(chunkKey, new RandomTickSections(result, sectionYs));
         this.randomTickSectionYs.set(sectionYs);
         this.randomTickSections += count;
         return result;
@@ -7259,6 +7383,7 @@ public final class SectionRuntime {
         this.activeCounts.clear();
         this.activeByChunk.clear();
         this.blockTickingByChunk.clear();
+        this.randomTickCache.clear();
         this.chunksNeedingReextraction.clear();
         this.chunksNeedingEntityExtraction.clear();
         this.pendingSkyLightChunks.clear();
@@ -7280,6 +7405,7 @@ public final class SectionRuntime {
         this.generationColumns.clear();
         this.structureColumns.clear();
         this.columnMetadata.clear();
+        this.prefetchedCarverTags.clear();
         this.deferredWriteBus.clear();
         this.generationDriver.cancelAll();
         this.generationFinishes.clear();
@@ -7413,6 +7539,7 @@ public final class SectionRuntime {
             this.queueVisibility(pos, Visibility.HIDDEN);
         }
         this.removeChunkEntry(this.blockTickingByChunk, chunkKey, pos);
+        this.randomTickCache.remove(chunkKey);
     }
 
     private void reextractPendingChunks(long startNanos, long budgetNanos) {
@@ -7627,6 +7754,8 @@ public final class SectionRuntime {
             fromStatus = SectionStatus.CARVERS;
         }
         SectionStatus effectiveFrom = fromStatus;
+        LevelChunkSection seedToCopy = null;
+        boolean seedHasNoise = false;
         if (fromStatus.isOrAfter(SectionStatus.NOISE)) {
             LevelChunkSection seed = fromStatus == SectionStatus.CARVERS
                     ? this.generatedSections.getCarversSection(SectionPos.of(sectionPos))
@@ -7637,14 +7766,15 @@ public final class SectionRuntime {
                 // Work on a copy: the window's object stays the CARVERS snapshot that
                 // neighbouring FEATURES read, so their result does not depend on whether this
                 // section ran FEATURES first.
-                session.replaceTargetSection(copySection(seed), fromStatus.isOrAfter(SectionStatus.NOISE));
+                seedToCopy = seed;
+                seedHasNoise = true;
                 session.resumeFrom(fromStatus);
             }
         } else if (fromStatus.isAfter(SectionStatus.EMPTY)) {
             session.resumeFrom(fromStatus);
         }
 
-        VanillaSectionGenerationPipeline pipeline = new VanillaSectionGenerationPipeline();
+        VanillaSectionGenerationPipeline pipeline = SHARED_PIPELINE;
         SectionStatus from = effectiveFrom;
         boolean useWorkers = generator == null
                 && finalStateSource == null
@@ -7653,6 +7783,9 @@ public final class SectionRuntime {
                 && targetStatus.isAfter(SectionStatus.BIOMES)
                 && from.isBefore(targetStatus);
         if (!useWorkers) {
+            if (seedToCopy != null) {
+                session.replaceTargetSection(copySection(seedToCopy), seedHasNoise);
+            }
             SectionGenerationExecutor.SectionGenerationResult generated =
                     pipeline.generate(session, from, targetStatus).execution();
             return CompletableFuture.completedFuture(this.finishScheduledGenerationStage(
@@ -7681,6 +7814,9 @@ public final class SectionRuntime {
                 ? SectionStatus.FEATURES
                 : targetStatus.isAfter(SectionStatus.CARVERS) ? SectionStatus.CARVERS : targetStatus;
         if (!workerStart.isBefore(workerTarget)) {
+            if (seedToCopy != null) {
+                session.replaceTargetSection(copySection(seedToCopy), seedHasNoise);
+            }
             // Nothing left for a worker (e.g. FEATURES from a snapshot whose structures are not
             // resolved yet): run the rest here, as before.
             SectionGenerationExecutor.SectionGenerationResult generated = mergeStageResults(
@@ -7691,9 +7827,15 @@ public final class SectionRuntime {
         }
         SectionGenerationExecutor.SectionGenerationResult mainHead = head;
         List<SectionStatus> reused = reusedStatuses;
+        LevelChunkSection workerSeed = seedToCopy;
+        boolean workerSeedHasNoise = seedHasNoise;
         CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> workerPart = CompletableFuture.supplyAsync(
-                Util.wrapThreadWithTaskName("maxy_section_gen", () ->
-                        pipeline.generate(session, workerStart, workerTarget).execution()),
+                Util.wrapThreadWithTaskName("maxy_section_gen", () -> {
+                    if (workerSeed != null) {
+                        session.replaceTargetSection(copySection(workerSeed), workerSeedHasNoise);
+                    }
+                    return pipeline.generate(session, workerStart, workerTarget).execution();
+                }),
                 Util.backgroundExecutor());
         CompletableFuture<SectionGenerationExecutor.SectionGenerationResult> whole = workerPart
                 .thenApplyAsync(body -> {
@@ -8390,11 +8532,11 @@ public final class SectionRuntime {
         }
 
         // While more sections of this column are actively arriving from disk, wait briefly (at most
-        // 4 ticks) so the column's sky sources settle once before issuing sky-light updates.
+        // 12 ticks) so the column's sky sources settle once before issuing sky-light updates.
         if (this.pendingDiskLoadsByChunk.get(chunkKey) > 0) {
             int deferUntil = this.skyLightDeferUntilTick.getOrDefault(chunkKey, -1);
             if (deferUntil < 0) {
-                this.skyLightDeferUntilTick.put(chunkKey, (int) Math.min(Integer.MAX_VALUE, this.tickCount + 4L));
+                this.skyLightDeferUntilTick.put(chunkKey, (int) Math.min(Integer.MAX_VALUE, this.tickCount + 12L));
                 this.pendingSkyLightChunks.add(chunkKey);
                 return;
             }
@@ -8408,7 +8550,9 @@ public final class SectionRuntime {
         boolean restoredConverged = !this.dirtySkyChunks.remove(chunkKey)
                 && this.restoredSkyDigestByChunk.containsKey(chunkKey)
                 && this.restoredSkyDigestByChunk.get(chunkKey) == sources.effectiveDigest();
-        this.restoredSkyDigestByChunk.remove(chunkKey);
+        if (restoredConverged || this.pendingDiskLoadsByChunk.get(chunkKey) <= 0) {
+            this.restoredSkyDigestByChunk.remove(chunkKey);
+        }
 
         if (restoredConverged) {
             // Every reloaded section of this column restored converged sky light matching the

@@ -175,7 +175,7 @@ public abstract class ChunkStatusTasksMixin {
         }
     }
 
-    @Inject(method = "initializeLight", at = @At("HEAD"))
+    @Inject(method = "initializeLight", at = @At("HEAD"), cancellable = true)
     private static void maxy$timeline7(
             WorldGenContext context,
             ChunkStep step,
@@ -183,9 +183,16 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 7);
+        if (SectionWorldgenEntry.isManaged(context.level()) && chunk.getHighestFilledSectionIndex() == -1) {
+            if (chunk instanceof net.minecraft.world.level.chunk.ProtoChunk proto) {
+                proto.setLightEngine(context.lightEngine());
+            }
+            context.lightEngine().setLightEnabled(chunk.getPos(), true);
+            cir.setReturnValue(CompletableFuture.completedFuture(chunk));
+        }
     }
 
-    @Inject(method = "light", at = @At("HEAD"))
+    @Inject(method = "light", at = @At("HEAD"), cancellable = true)
     private static void maxy$timeline8(
             WorldGenContext context,
             ChunkStep step,
@@ -193,6 +200,10 @@ public abstract class ChunkStatusTasksMixin {
             ChunkAccess chunk,
             CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         com.maxy.section.generation.ChunkStatusTimeline.mark(context.level(), chunk.getPos(), 8);
+        if (SectionWorldgenEntry.isManaged(context.level()) && chunk.getHighestFilledSectionIndex() == -1) {
+            chunk.setLightCorrect(true);
+            cir.setReturnValue(CompletableFuture.completedFuture(chunk));
+        }
     }
 
     @Inject(method = "generateSpawn", at = @At("HEAD"))
