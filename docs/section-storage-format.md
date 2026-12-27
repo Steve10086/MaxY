@@ -142,3 +142,38 @@ long[i] = short[4i] | short[4i+1] << 16 | short[4i+2] << 32 | short[4i+3] << 48
 ## P1/P2 Closure (2026-11-09)
 
 P1/P2 gate is closed. Evidence: 111/111 unit tests; 74/74 GameTests; client autotest PASS_WITH_WARNINGS failures=0 verifyProblems=0; /maxy selftest 26 passed / 0 failed; persisttest setup -> restart -> check PASS; loadtest 500 PASS. Sodium/Iris compatibility is manual-only initial in-game acceptance and is not part of the automated gate; no P4/standalone claim. P3 is next; P4/P5 and H3 residuals remain. Historical sections above are retained.
+
+---
+
+## 1.0.0 / 1.1.0 存储演进补充（当前生产格式）
+
+> 本节取代上文 S1/S2 单文件 `.nbt` 描述，记录 1.0.0 迁入 Region 文件及 1.1.0 新增的索引与光照压缩字段。历史段落保留供追溯。
+
+### 1. Region 文件布局（`MaxYRegionFiles`）
+
+生产存储不再每区段建独立 `.nbt` 文件，而是按区段 Y 分层使用原版 `RegionFile`（每文件 32×32 区段槽位）：
+
+```text
+<worldRoot>/maxy_sections/<dimension namespace>/<dimension path>/<sectionY>/r.<rx>.<rz>.mca
+```
+
+- 仅当某个 `<sectionY>` 存在数据时才创建对应目录和 `.mca` 文件，与世界总高度解耦。
+- `MaxYRegionFiles` 在 1.1.0 采用 `tableLock`（保护最大 256 个打开文件 LRU 与最大 4096 条缺失负缓存）+ 每 `RegionFile` 细粒度通道锁；解压缩与 NBT 解析在锁外由 `MaxY-SectionRead-*` 线程池（`min(8, max(2, cpus/3))`）并发执行。
+- 写入经由串行邮箱 `maxy-section-io-*` 异步落盘，调用方线程先行序列化并通过 `pending` 表保障读写一致性。
+
+### 2. 1.1.0 新增 NBT 可选字段（`maxy_format = 1`，向下兼容）
+
+除表 3 原有字段外，`SectionSerializer` 新增以下可选字段（不存在时向下兼容 1.0.0 存档）：
+
+| 键 | 类型 | 内容与兼容语义 |
+|---|---|---|
+| `block_light_uniform` | Byte | 当 2048 字节 `block_light` 全为同一字节值时，仅写入该单字节以替代 `block_light` 数组；读取时展开为 2048 字节数组。 |
+| `sky_light` | ByteArray | 非均匀的 `LightLayer.SKY` 2048 字节原始数据。 |
+| `sky_light_uniform` | Byte | 均匀 `sky_light` 的单字节压缩形式，语义同 `block_light_uniform`。 |
+| `sky_source_digest` | Long | 该区段保存时的列天空光遮挡源摘要；重载时若摘要与当前列一致，可直接复用已持久化天空光，避免重算。 |
+
+### 3. 1.1.0 内存索引与 DH 快速恢复路径
+
+- **`knownLayers`**：启动时扫描现存 `<sectionY>` 目录并随写入更新，用于 `SectionStorage.load` 与 `mayHaveSection` 快速短路。
+- **`regionLayers`**：按 `ChunkPos.asLong(rx, rz)` 索引每个 region 实际拥有的 `sectionY` 集合（启动扫描 `r.<rx>.<rz>.mca` 文件名并随写入更新）。`loadColumn` 与 `loadColumnSections` 对无记录 region 零分配、零切线程 O(1) 返回空列表；有记录 region 仅探测本 region 实际存在的 Y 层。
+- **`loadColumnSections` / `SectionSerializer.loadFullSectionOnly`**：专供 `ColumnSections.restoreSaved`（Distant Horizons 远景叠加）使用，仅验证 `status == full` 并解码 `section` 方块/群系载荷，跳过方块实体、实体、计划刻、光照与附件。
