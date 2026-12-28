@@ -18,7 +18,7 @@ Universal profiling switches open to EVERY scenario:
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('spawn-gen', 'spawn-load', 'tp-gen', 'tp-load', 'move-x', 'move-y', 'dh', 'dh-suite', 'gendigest', 'ringorder', 'custom')]
+    [ValidateSet('spawn-gen', 'spawn-load', 'tp-gen', 'tp-load', 'move-x', 'move-y', 'dh', 'dh-suite', 'dh-real', 'gendigest', 'ringorder', 'custom')]
     [string]$Scenario,
 
     [Parameter(Mandatory = $true)]
@@ -36,6 +36,8 @@ param(
     [string]$OutDir = '',
     [switch]$ReuseWorld,
     [switch]$ForceVanilla,
+    [switch]$WithDh,
+    [string]$DhModJar = '..\maxy-dh\neoforge\build\libs\DistantHorizons-neoforge-3.3.3-1.21.1.jar',
     [string]$LevelSeed = '',
     [switch]$ProfileJfr,
     [switch]$ProfileHeap,
@@ -83,6 +85,17 @@ if (-not $effectiveReuse) {
 }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $ServerDir 'config') | Out-Null
+$modsDir = Join-Path $ServerDir 'mods'
+if ($WithDh -or $Scenario -eq 'dh-real') {
+    New-Item -ItemType Directory -Force -Path $modsDir | Out-Null
+    $resolvedDhJar = if ([System.IO.Path]::IsPathRooted($DhModJar)) { $DhModJar } else { Join-Path $RepoRoot $DhModJar }
+    if (-not (Test-Path -LiteralPath $resolvedDhJar)) {
+        throw "Distant Horizons mod jar not found: $resolvedDhJar"
+    }
+    Copy-Item -LiteralPath $resolvedDhJar -Destination $modsDir -Force
+} elseif (Test-Path -LiteralPath $modsDir) {
+    Remove-Item -LiteralPath $modsDir -Recurse -Force
+}
 Get-ChildItem -Path (Join-Path $RepoRoot 'run\config\*.toml') -ErrorAction SilentlyContinue |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $ServerDir 'config') -Force }
 Set-Content -LiteralPath (Join-Path $ServerDir 'config\maxy-view-rings.properties') -Value "#MaxY view rings in chunks`nfar=$far`nouter=$outer" -Encoding UTF8
@@ -116,6 +129,7 @@ $cmd = switch ($Scenario) {
     'move-y'     { "maxy bench move ${Label}_move_y $TpX $TpY $TpZ -y $Speeds $SecondsPerSpeed $inner $outer $far" }
     'dh'         { "maxy bench dh ${Label}_dh 0 0 6 8" }
     'dh-suite'   { "maxy bench dhsuite ${Label}_dh $DhSelector" }
+    'dh-real'    { "maxy bench dhreal ${Label}_dhreal $DhSelector" }
     'gendigest'  { "maxy gendigest 0 0 2 -2 10 up || maxy gendigest 0 0 2 -14 -4 up" }
     'ringorder'  { "maxy ringorder 760000 40 200000 4 0/$inner/$outer/$far" }
     'custom'     { if ([string]::IsNullOrWhiteSpace($CustomCommand)) { throw 'CustomCommand required' }; $CustomCommand }

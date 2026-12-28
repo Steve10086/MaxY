@@ -3,6 +3,7 @@ package com.maxy.mixin;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import org.spongepowered.asm.mixin.Final;
@@ -29,8 +30,10 @@ import com.seibel.distanthorizons.core.wrapperInterfaces.block.IBlockStateWrappe
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IBiomeWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IServerLevelWrapper;
 
+import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -46,6 +49,14 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
     /** Blocks of the biome's surface block on top of the ground: a step this high still looks like the surface. */
     @Unique
     private static final int MAXY_SKIN = 4;
+
+    /**
+     * Vertical margin per detail level (in blocks) around a {@link VerticalPages#PAGE_HEIGHT} boundary within which
+     * the adjacent page is also emitted. Scaling with {@code detailLevel} guarantees monotonically nested page
+     * coverage ({@code parentPages ⊇ childPages}) across LOD transitions without emitting spurious pages at {@code d=0}.
+     */
+    @Unique
+    private static final int MAXY_PAGE_MARGIN_PER_DETAIL = 32;
 
     /** Whether the installed Distant Horizons cuts tall levels into vertical pages (our build; the official one does not). */
     @Unique
@@ -68,10 +79,8 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
     @Final
     private IBlockStateWrapper snowBlock;
 
-    @Shadow
-    private IBlockStateWrapper getSurfaceBlockState(IBiomeWrapper biome, int blockX, int blockZ) {
-        throw new AssertionError();
-    }
+    @Unique
+    private final ConcurrentHashMap<Holder<Biome>, IBlockStateWrapper> maxy$surfaceBlocks = new ConcurrentHashMap<>();
 
     @Inject(method = "generateSurface", at = @At("HEAD"), cancellable = true)
     private void maxy$generate(int chunkPosMinX, int chunkPosMinZ, int posX, int posZ, byte detailLevel,
@@ -111,10 +120,22 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                         chunkPosMinX * 16 + 2 * x * step, chunkPosMinZ * 16 + 2 * z * step, range[0], range[1]);
                 sampled.add(column.segments());
                 if (paged) {
+                    int pageMargin = detailLevel * MAXY_PAGE_MARGIN_PER_DETAIL;
                     for (int section : column.surface()) {
                         int y = section * 16 - level.getMinBuildHeight();
                         if (y >= 0 && y < level.getHeight()) {
-                            pages.set(y / VerticalPages.PAGE_HEIGHT);
+                            int page = y / VerticalPages.PAGE_HEIGHT;
+                            pages.set(page);
+                            if (pageMargin > 0) {
+                                int rem = y % VerticalPages.PAGE_HEIGHT;
+                                if (rem < pageMargin && page > 0) {
+                                    pages.set(page - 1);
+                                }
+                                if (rem + 16 > VerticalPages.PAGE_HEIGHT - pageMargin
+                                        && (page + 1) * VerticalPages.PAGE_HEIGHT < level.getHeight()) {
+                                    pages.set(page + 1);
+                                }
+                            }
                         }
                     }
                 }
@@ -178,9 +199,9 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
             FarColumns.Segment segment = column.get(i);
             FarColumns.Segment above = i + 1 < column.size() ? column.get(i + 1) : null;
             boolean open = above == null || above.kind() == FarColumns.Kind.AIR;
-            IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(sampler.noiseBiome(
-                    QuartPos.fromBlock(x), QuartPos.fromBlock(segment.top() - 1), QuartPos.fromBlock(z)),
-                    this.serverLevelWrapper);
+            Holder<Biome> biomeHolder = sampler.noiseBiome(
+                    QuartPos.fromBlock(x), QuartPos.fromBlock(segment.top() - 1), QuartPos.fromBlock(z));
+            IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(biomeHolder, this.serverLevelWrapper);
             int bottom = segment.bottom() - minY;
             int top = segment.top() - minY;
             switch (segment.kind()) {
@@ -203,7 +224,8 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
                 }
                 case SOLID -> {
                     IBlockStateWrapper block = open && biome.isColdBiome()
-                            ? this.snowBlock : this.getSurfaceBlockState(biome, x, z);
+                            ? this.snowBlock
+                            : this.maxy$surfaceBlock(sampler, biomeHolder, x, segment.top() - 1, z);
                     int light = above != null && above.kind() == FarColumns.Kind.FLUID
                             ? Math.max(0, 15 - (above.top() - above.bottom())) : 15;
                     int skin = Math.max(bottom, top - MAXY_SKIN);
@@ -217,5 +239,16 @@ public abstract class DistantHorizonsRoughGeneratorMixin {
             }
         }
         return points;
+    }
+
+    @Unique
+    private IBlockStateWrapper maxy$surfaceBlock(
+            FarColumnSampler sampler, Holder<Biome> biomeHolder, int x, int surfaceY, int z) {
+        IBlockStateWrapper cached = this.maxy$surfaceBlocks.get(biomeHolder);
+        if (cached != null) {
+            return cached;
+        }
+        return this.maxy$surfaceBlocks.computeIfAbsent(biomeHolder, b -> BlockStateWrapper.fromBlockState(
+                sampler.surfaceBlock(b, x, surfaceY, z), this.serverLevelWrapper));
     }
 }

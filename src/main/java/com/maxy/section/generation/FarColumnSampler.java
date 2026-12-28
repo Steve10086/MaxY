@@ -1,6 +1,9 @@
 package com.maxy.section.generation;
 
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.annotation.Nullable;
 
@@ -44,6 +47,14 @@ public final class FarColumnSampler {
     private static final int PRELIM_CACHE_SIZE = 128;
     private static final int PRELIM_CACHE_MASK = PRELIM_CACHE_SIZE - 1;
 
+    /**
+     * Per-{@link RandomState} cache mapping each biome to its representative surface block, resolved once via
+     * {@link SurfaceRuleProbe} in O(1) without generating chunks. Uses {@link WeakHashMap} so entries
+     * are collected when a world/server unloads.
+     */
+    private static final Map<RandomState, ConcurrentHashMap<Holder<Biome>, BlockState>> SURFACE_BLOCK_CACHES =
+            new WeakHashMap<>();
+
     /** A sampled column, and the surface sections it was declared with. */
     public record Column(int[] surface, List<FarColumns.Segment> segments) {
     }
@@ -62,7 +73,9 @@ public final class FarColumnSampler {
     private final boolean[] prelimValid = new boolean[PRELIM_CACHE_SIZE];
     private final Aquifer.FluidPicker fluids;
     private final NoiseSettings noise;
+    private final NoiseGeneratorSettings settings;
     private final BlockState ground;
+    private final ConcurrentHashMap<Holder<Biome>, BlockState> surfaceBlockCache;
     @Nullable
     private final ColumnNoiseWindow window;
     @Nullable
@@ -114,9 +127,11 @@ public final class FarColumnSampler {
         this.density = this.bank.wrap(this.randomState.router().finalDensity());
         this.densityPositive = FarDensitySign.compile(this.density);
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
+        this.settings = settings;
         this.fluids = ColumnHeightmapSampler.fluidPicker(settings);
         this.noise = settings.noiseSettings();
         this.ground = settings.defaultBlock();
+        this.surfaceBlockCache = surfaceBlockCacheFor(this.randomState);
         this.window = MaxYApi.columnNoiseWindow(generator);
         if (this.window instanceof VanillaColumnWindows vcw && vcw.isVanillaVerified()) {
             this.vanillaWindow = vcw;
@@ -176,6 +191,30 @@ public final class FarColumnSampler {
     /** What the ground is made of below its surface blocks. */
     public BlockState ground() {
         return this.ground;
+    }
+
+    /**
+     * Resolves a representative surface {@link BlockState} for {@code biome} directly from the generator's
+     * {@link SurfaceRules.RuleSource} in O(1) without constructing or generating any chunks, and caches the result
+     * unconditionally per biome and {@link RandomState}.
+     *
+     * <p>This avoids Distant Horizons' {@code DhRoughSurfaceGenerator.getSurfaceBlockState} fallback, which
+     * synchronously generates 4x4 full-height chunks on cache misses and never caches cave/small biomes that do
+     * not dominate the top surface of those 16 chunks.</p>
+     */
+    public BlockState surfaceBlock(Holder<Biome> biome, int x, int surfaceY, int z) {
+        BlockState cached = this.surfaceBlockCache.get(biome);
+        if (cached != null) {
+            return cached;
+        }
+        return this.surfaceBlockCache.computeIfAbsent(biome, b -> SurfaceRuleProbe.resolveSurfaceBlock(
+                this.level, this.generator, this.randomState, this.settings, this.ground, b, x, surfaceY, z));
+    }
+
+    private static ConcurrentHashMap<Holder<Biome>, BlockState> surfaceBlockCacheFor(RandomState randomState) {
+        synchronized (SURFACE_BLOCK_CACHES) {
+            return SURFACE_BLOCK_CACHES.computeIfAbsent(randomState, ignored -> new ConcurrentHashMap<>());
+        }
     }
 
     /**

@@ -131,6 +131,17 @@ public final class MaxYSelfTestBootstrap {
                                                 .executes(context -> com.maxy.selftest.bench.MaxYDhBenchSuite.runSuite(
                                                         context.getSource(),
                                                         StringArgumentType.getString(context, "label"),
+                                                        StringArgumentType.getString(context, "selector"))))))
+                        .then(Commands.literal("dhreal")
+                                .then(Commands.argument("label", StringArgumentType.word())
+                                        .executes(context -> com.maxy.selftest.bench.MaxYDhRealBench.runSuite(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "label"),
+                                                "all"))
+                                        .then(Commands.argument("selector", StringArgumentType.word())
+                                                .executes(context -> com.maxy.selftest.bench.MaxYDhRealBench.runSuite(
+                                                        context.getSource(),
+                                                        StringArgumentType.getString(context, "label"),
                                                         StringArgumentType.getString(context, "selector")))))))
                 .then(Commands.literal("fakeview")
                         .then(Commands.literal("hold")

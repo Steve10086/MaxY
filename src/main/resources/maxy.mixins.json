@@ -110,6 +110,7 @@
     "TieredNoiseMixin$Carvers",
     "TieredNoiseMixin$FluidPicker",
     "SurfaceContextSharedNoiseMixin",
+    "SurfaceRulesContextAccessor",
     "SurfaceSystemMixin",
     "WorldCarverMixin",
     "WorldCarverInvoker",

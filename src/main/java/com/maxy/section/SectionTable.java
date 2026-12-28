@@ -55,6 +55,43 @@ public final class SectionTable {
         return slot >= 0 ? current.sections[slot] : null;
     }
 
+    /**
+     * The section at {@code sectionY}, or the vertically nearest held section when {@code sectionY} is unloaded
+     * (null only when the table is completely empty). Zero-allocation binary search on the immutable snapshot.
+     */
+    @Nullable
+    public LevelChunkSection nearest(int sectionY) {
+        Snapshot current = this.snapshot;
+        int len = current.ys.length;
+        if (len == 0) {
+            return null;
+        }
+        if (current.contiguous) {
+            int slot = sectionY - current.baseY;
+            if (slot <= 0) {
+                return current.sections[0];
+            }
+            if (slot >= len) {
+                return current.sections[len - 1];
+            }
+            return current.sections[slot];
+        }
+        int slot = Arrays.binarySearch(current.ys, sectionY);
+        if (slot >= 0) {
+            return current.sections[slot];
+        }
+        int ins = -slot - 1;
+        if (ins <= 0) {
+            return current.sections[0];
+        }
+        if (ins >= len) {
+            return current.sections[len - 1];
+        }
+        int belowDist = sectionY - current.ys[ins - 1];
+        int aboveDist = current.ys[ins] - sectionY;
+        return belowDist <= aboveDist ? current.sections[ins - 1] : current.sections[ins];
+    }
+
     /** The section at {@code sectionY}, created by {@code factory} when the column holds none there. */
     public LevelChunkSection getOrCreate(int sectionY, IntFunction<LevelChunkSection> factory) {
         LevelChunkSection existing = this.get(sectionY);

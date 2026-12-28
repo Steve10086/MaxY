@@ -15,6 +15,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.maxy.section.ColumnSections;
 import com.maxy.section.SectionTable;
 import com.maxy.section.TakenSections;
+import com.seibel.distanthorizons.common.wrappers.block.BiomeWrapper;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.IBiomeWrapper;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 
 import java.util.function.BiConsumer;
 
@@ -42,6 +45,10 @@ public abstract class DistantHorizonsChunkMixin {
     private ChunkAccess chunk;
 
     @Shadow
+    @Final
+    private ILevelWrapper wrappedLevel;
+
+    @Shadow
     private int minNonEmptyHeight;
 
     @Shadow
@@ -65,6 +72,36 @@ public abstract class DistantHorizonsChunkMixin {
         LevelChunkSection section = this.maxy$taken == null ? null : this.maxy$taken.get(pos.getY() >> 4);
         return section == null ? original.call(accessed, pos)
                 : section.getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+    }
+
+    /**
+     * Reads biomes directly from the snapshotted held sections so off-thread {@code LodDataBuilder.createFromChunk}
+     * never triggers full 3D climate-noise recomputation on unloaded air sections inside a 512-block vertical page.
+     * Unloaded sections fall back to the vertically nearest held section (and our DH build discards unloaded sections
+     * via {@link #getKnownSectionYs} anyway).
+     */
+    @Inject(method = "getBiome", at = @At("HEAD"), cancellable = true)
+    private void maxy$biome(int relX, int blockY, int relZ, CallbackInfoReturnable<IBiomeWrapper> cir) {
+        if (this.maxy$taken == null) {
+            return;
+        }
+        int sectionY = blockY >> 4;
+        LevelChunkSection section = this.maxy$taken.get(sectionY);
+        int qx = (relX >> 2) & 3;
+        int qz = (relZ >> 2) & 3;
+        if (section != null) {
+            cir.setReturnValue(BiomeWrapper.getBiomeWrapper(
+                    section.getNoiseBiome(qx, (blockY >> 2) & 3, qz), this.wrappedLevel));
+            return;
+        }
+        SectionTable all = this.maxy$taken.all();
+        LevelChunkSection nearest = all.nearest(sectionY);
+        if (nearest != null) {
+            int[] ys = all.rawYs();
+            int qy = sectionY < ys[0] ? 0 : (sectionY > ys[ys.length - 1] ? 3 : ((blockY >> 2) & 3));
+            cir.setReturnValue(BiomeWrapper.getBiomeWrapper(
+                    nearest.getNoiseBiome(qx, qy, qz), this.wrappedLevel));
+        }
     }
 
     @WrapOperation(method = "getWorldBlockLightPosList", at = @At(value = "INVOKE",
