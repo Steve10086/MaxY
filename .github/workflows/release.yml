@@ -15,6 +15,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_modrinth:
+        description: 'Skip syncing this release to Modrinth'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -29,28 +34,78 @@ jobs:
           path: maxY
           fetch-depth: 0
 
-      - name: Resolve release version
+      - name: Resolve release metadata & Modrinth config
         id: ver
         shell: bash
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          MODRINTH_PROJECT_ID: ${{ vars.MODRINTH_PROJECT_ID || secrets.MODRINTH_PROJECT_ID }}
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             RAW="${{ inputs.version }}"
             VERSION="${RAW#v}"
             TAG="v${VERSION}"
             PRERELEASE="${{ inputs.prerelease }}"
+            SKIP_MODRINTH="${{ inputs.skip_modrinth }}"
           else
             TAG="${GITHUB_REF_NAME}"
             VERSION="${TAG#v}"
+            SKIP_MODRINTH="false"
             if [[ "$VERSION" == *-* ]]; then
               PRERELEASE="true"
             else
               PRERELEASE="false"
             fi
           fi
+
+          if [[ "$VERSION" == *alpha* ]]; then
+            VERSION_TYPE="alpha"
+          elif [[ "$PRERELEASE" == "true" ]]; then
+            VERSION_TYPE="beta"
+          else
+            VERSION_TYPE="release"
+          fi
+
+          MC_VERSION="$(grep -E '^minecraft_version=' maxY/gradle.properties | head -n1 | cut -d= -f2 | tr -d '\r')"
+          if [[ -z "$MC_VERSION" ]]; then
+            MC_VERSION="1.21.1"
+          fi
+
+          # Prepare changelog file for both GitHub Release and Modrinth
+          CHANGELOG_FILE="maxY/build/modrinth-changelog.md"
+          mkdir -p maxY/build
+          NOTES_DOC="maxY/docs/release-notes-${VERSION}.md"
+          if [[ -f "$NOTES_DOC" ]]; then
+            cp "$NOTES_DOC" "$CHANGELOG_FILE"
+          else
+            PREV_TAG="$(git -C maxY describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            {
+              echo "## MaxY ${VERSION}"
+              echo ""
+              if [[ -n "$PREV_TAG" ]]; then
+                git -C maxY log --pretty=format:"- %s (%h)" "${PREV_TAG}..HEAD"
+              else
+                git -C maxY log -n 20 --pretty=format:"- %s (%h)"
+              fi
+              echo ""
+            } > "$CHANGELOG_FILE"
+          fi
+
+          MODRINTH_ENABLED="false"
+          if [[ "$SKIP_MODRINTH" != "true" && -n "$MODRINTH_TOKEN" && -n "$MODRINTH_PROJECT_ID" ]]; then
+            MODRINTH_ENABLED="true"
+          elif [[ "$SKIP_MODRINTH" != "true" ]]; then
+            echo "::warning::Modrinth sync skipped (set repository Secret MODRINTH_TOKEN and Variable/Secret MODRINTH_PROJECT_ID to enable)."
+          fi
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Building MaxY ${VERSION} (tag=${TAG}, prerelease=${PRERELEASE})"
+          echo "version_type=${VERSION_TYPE}" >> "$GITHUB_OUTPUT"
+          echo "mc_version=${MC_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "changelog_file=${CHANGELOG_FILE}" >> "$GITHUB_OUTPUT"
+          echo "modrinth_enabled=${MODRINTH_ENABLED}" >> "$GITHUB_OUTPUT"
+          echo "Building MaxY ${VERSION} (tag=${TAG}, mc=${MC_VERSION}, type=${VERSION_TYPE}, modrinth=${MODRINTH_ENABLED})"
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -123,3 +178,20 @@ jobs:
           files: |
             maxY/build/libs/maxy-${{ steps.ver.outputs.version }}.jar
             maxY/build/libs/maxy-${{ steps.ver.outputs.version }}.jar.sha256
+
+      - name: Publish to Modrinth
+        if: steps.ver.outputs.modrinth_enabled == 'true'
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          modrinth-id: ${{ vars.MODRINTH_PROJECT_ID || secrets.MODRINTH_PROJECT_ID }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-featured: ${{ steps.ver.outputs.version_type == 'release' }}
+          modrinth-unfeature-mode: subset
+          files: maxY/build/libs/maxy-${{ steps.ver.outputs.version }}.jar
+          name: MaxY ${{ steps.ver.outputs.version }}
+          version: ${{ steps.ver.outputs.version }}
+          version-type: ${{ steps.ver.outputs.version_type }}
+          loaders: neoforge
+          game-versions: ${{ steps.ver.outputs.mc_version }}
+          changelog-file: ${{ steps.ver.outputs.changelog_file }}
+          fail-mode: fail
